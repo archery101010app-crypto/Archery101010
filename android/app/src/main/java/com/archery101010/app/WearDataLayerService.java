@@ -313,7 +313,7 @@ public class WearDataLayerService extends WearableListenerService {
 
             String latestPairingCode = prefs.getString("lastWatchPairingCode", "");
             String latestSessionToken = prefs.getString("lastWatchSessionToken", "");
-            if (latestPairingCode != null && latestPairingCode.matches("^[0-9]{6}$")) {
+            if (latestPairingCode != null && latestPairingCode.matches("^([0-9]{3}|[0-9]{6})$")) {
                 state.put("pairingCode", latestPairingCode);
             }
             if (latestSessionToken != null && latestSessionToken.matches("^[A-Za-z0-9_-]{32,64}$")) {

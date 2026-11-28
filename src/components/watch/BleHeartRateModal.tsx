@@ -539,9 +539,9 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
                 </span>
                 <span
                   dir="ltr"
-                  className="text-[19px] font-extrabold tracking-[0.12em] text-[#FFE500] tabular-nums leading-none"
+                  className="text-[20px] font-extrabold tracking-[0.18em] text-[#FFE500] tabular-nums leading-none"
                 >
-                  {`${cloudStatus.pairingCode.slice(0, 3)} ${cloudStatus.pairingCode.slice(3)}`}
+                  {cloudStatus.pairingCode}
                 </span>
               </div>
               <button

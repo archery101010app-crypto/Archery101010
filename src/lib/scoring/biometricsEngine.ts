@@ -140,9 +140,9 @@ const WATCH_CLIENT_SESSION_KEY = "archery_watch_client_session_v2";
 const WATCH_CLIENT_DEVICE_ID_KEY = "archery_watch_client_device_id";
 const PENDING_WATCH_CMDS_SESSION_KEY = "archery_pending_watch_cmds";
 const PENDING_WATCH_CMD_TTL_MS = 60_000;
-const WATCH_PAIRING_OPEN_MS = 115_000;
+const WATCH_PAIRING_OPEN_MS = 14 * 60 * 1000;
 const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
-const PAIRING_CODE_RE = /^[0-9]{6}$/;
+const PAIRING_CODE_RE = /^[0-9]{3}$/;
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -907,6 +907,16 @@ function ensureGlobalNativeWatchDispatcher(): void {
 if (typeof window !== "undefined") {
   rehydratePendingWatchCommandsFromSession();
   ensureGlobalNativeWatchDispatcher();
+  let lastVisibilityRefreshMs = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || activeWatchClientCode) return;
+    const now = Date.now();
+    if (now - lastVisibilityRefreshMs < 15_000) return;
+    lastVisibilityRefreshMs = now;
+    if (auth.currentUser?.uid) {
+      refreshPhoneWatchPairingWindow(auth.currentUser.uid, !cloudPairingStatusState.watchLinked).catch(() => {});
+    }
+  });
 }
 
 // 70h TTL (safely inside Firestore Rules 72h cap) so archers' codes stay valid across consecutive days
@@ -1265,11 +1275,17 @@ function startPhonePairingSnapshotListener(
 }
 
 async function allocateFreshPairingCode(ownerHash: string): Promise<string> {
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const candidate = String(Math.floor(100000 + Math.random() * 900000));
+  const now = Date.now();
+  for (let attempt = 0; attempt < 15; attempt++) {
+    const candidate = String(Math.floor(100 + Math.random() * 900));
     try {
       const existing = await getDoc(doc(db, "watch_pairings", candidate));
-      if (!existing.exists() || existing.data()?.ownerHash === ownerHash) {
+      if (!existing.exists()) {
+        return candidate;
+      }
+      const d = existing.data() || {};
+      const openUntil = Number(d.pairingOpenUntil) || 0;
+      if (d.ownerHash === ownerHash || (openUntil > 0 && openUntil <= now)) {
         return candidate;
       }
     } catch (err: any) {
@@ -1278,13 +1294,13 @@ async function allocateFreshPairingCode(ownerHash: string): Promise<string> {
         errCode === "permission-denied" ||
         String(err?.message || "").toLowerCase().includes("missing or insufficient permissions");
       if (isPermDenied) {
-        // Another user owns a claimed/expired watch_pairings doc at this 6-digit code; retry!
+        // Another user owns an active watch_pairings doc at this 3-digit code; retry!
         continue;
       }
       return candidate;
     }
   }
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(Math.floor(100 + Math.random() * 900));
 }
 
 async function writeOrRefreshWatchPairingDoc(
@@ -1302,8 +1318,10 @@ async function writeOrRefreshWatchPairingDoc(
   }
   const pairingRef = doc(db, "watch_pairings", code);
   const now = Date.now();
+  const watchRecentlyActive =
+    lastObservedWatchHeartbeatAt > 0 && now - lastObservedWatchHeartbeatAt <= 60_000;
 
-  if (!reopenIfClaimed) {
+  if (!reopenIfClaimed && watchRecentlyActive) {
     try {
       const existing = await getDoc(pairingRef);
       if (existing.exists()) {
@@ -1320,16 +1338,18 @@ async function writeOrRefreshWatchPairingDoc(
 
   const createdAt = activePhonePairingCreatedAt > 0 ? activePhonePairingCreatedAt : now;
   activePhonePairingCreatedAt = createdAt;
+  const openUntilMs = now + WATCH_PAIRING_OPEN_MS;
 
   await setDoc(pairingRef, {
     pairingCode: code,
     sessionToken,
     ownerHash,
-    pairingOpenUntil: now + WATCH_PAIRING_OPEN_MS,
+    pairingOpenUntil: openUntilMs,
     claimed: false,
     watchDeviceId: "",
     createdAt,
-    updatedAt: now
+    updatedAt: now,
+    expireAt: Timestamp.fromMillis(openUntilMs)
   });
   return true;
 }
@@ -1822,9 +1842,9 @@ function mapCloudDocToSnapshot(data: Record<string, any>): BiometricSessionSnaps
 export async function connectWatchClientToPairingCode(
   code: string
 ): Promise<{ ok: boolean; snapshot?: BiometricSessionSnapshot; error?: string }> {
-  const cleanCode = String(code || "").replace(/\D/g, "").slice(0, 6);
+  const cleanCode = String(code || "").replace(/\D/g, "").slice(0, 3);
   if (!PAIRING_CODE_RE.test(cleanCode)) {
-    return { ok: false, error: "Ingresa un código válido de 6 dígitos" };
+    return { ok: false, error: "Ingresa un código válido de 3 dígitos" };
   }
 
   const cached = readCachedWatchClientSession();

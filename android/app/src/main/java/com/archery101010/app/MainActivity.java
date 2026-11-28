@@ -1797,7 +1797,7 @@ public class MainActivity extends BridgeActivity {
                     pEd.apply();
                 } catch (Exception ignored) {}
             }
-            if (lastWatchPairingCode != null && lastWatchPairingCode.matches("^[0-9]{6}$")) {
+            if (lastWatchPairingCode != null && lastWatchPairingCode.matches("^([0-9]{3}|[0-9]{6})$")) {
                 obj.put("pairingCode", lastWatchPairingCode);
                 if (nestedPayload != null) {
                     nestedPayload.put("pairingCode", lastWatchPairingCode);

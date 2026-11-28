@@ -110,8 +110,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     @Published var showFinishConfirmation: Bool = false
     @Published var showUnlinkedSaveWarning: Bool = false
 
-    // 6-Digit -> 256-Bit Cloud Sync state
-    @Published var pairingDigits: [Int] = [1, 0, 0, 0, 0, 0]
+    // 3-Digit -> 256-Bit Cloud Sync state
+    @Published var pairingDigits: [Int] = [1, 0, 0]
     @Published var hasPairingCode: Bool = false
     @Published var pairingCode: String = ""
     @Published var cloudSessionToken: String = ""
@@ -330,11 +330,9 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     // MARK: - Validation Helpers
 
     private static func isValidPairingCode(_ code: String) -> Bool {
-        guard code.count == 6 else { return false }
-        let bytes = Array(code.utf8)
-        guard bytes[0] >= 49 && bytes[0] <= 57 else { return false } // '1'..'9'
-        for i in 1..<6 {
-            if bytes[i] < 48 || bytes[i] > 57 { return false }
+        guard code.count == 3 else { return false }
+        for b in code.utf8 {
+            if b < 48 || b > 57 { return false }
         }
         return true
     }
@@ -1062,15 +1060,14 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         sendCommandToPhone(cmdDict)
     }
 
-    // MARK: - 6-Digit Pairing UI & 256-Bit Token Handshake (AUD-FB-01, AUD-WATCH-03, AUD-WATCH-07)
+    // MARK: - 3-Digit Pairing UI & 256-Bit Token Handshake (AUD-FB-01, AUD-WATCH-03, AUD-WATCH-07)
 
     func parsePairingDigits(_ code: String) {
         let chars = Array(code)
-        guard chars.count == 6 else { return }
-        for i in 0..<6 {
+        guard chars.count == 3 else { return }
+        for i in 0..<3 {
             var d = Int(String(chars[i])) ?? ((i == 0) ? 1 : 0)
             if d < 0 || d > 9 { d = (i == 0) ? 1 : 0 }
-            if i == 0 && d == 0 { d = 1 }
             pairingDigits[i] = d
         }
     }
@@ -1079,14 +1076,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         guard delta != 0 else { return }
         let step = delta > 0 ? 1 : -1
         let cur = pairingDigits[editDigitPos]
-        if editDigitPos == 0 {
-            var nextFirst = cur + step
-            if nextFirst > 9 { nextFirst = 1 }
-            if nextFirst < 1 { nextFirst = 9 }
-            pairingDigits[0] = nextFirst
-        } else {
-            pairingDigits[editDigitPos] = (cur + step + 10) % 10
-        }
+        pairingDigits[editDigitPos] = (cur + step + 10) % 10
         isEditingCode = true
         cloudStatusMessage = ""
         markUserActivity(isWriteAction: true)
@@ -3257,14 +3247,14 @@ struct CloudCodeWatchScreen: View {
                 return vm.cloudStatusMessage
             }
             if vm.isEditingCode {
-                return "\(vm.tr("EDITAR", "EDIT")) \(vm.editDigitPos + 1)/6"
+                return "\(vm.tr("EDITAR", "EDIT")) \(vm.editDigitPos + 1)/3"
             }
             if vm.isCloudSynced {
                 return vm.tr("CÓDIGO NUBE · SYNC", "CLOUD CODE · SYNC")
             }
             return vm.hasPairingCode
                 ? vm.tr("CÓDIGO NUBE", "CLOUD CODE")
-                : vm.tr("INGRESA 6 DÍGITOS", "ENTER 6 DIGITS")
+                : vm.tr("INGRESA 3 DÍGITOS", "ENTER 3 DIGITS")
         }()
 
         ScrollView(.vertical, showsIndicators: false) {
@@ -3276,8 +3266,8 @@ struct CloudCodeWatchScreen: View {
                     isAlertPill: hasError
                 )
 
-                HStack(spacing: 3) {
-                    ForEach(0..<6, id: \.self) { idx in
+                HStack(spacing: 6) {
+                    ForEach(0..<3, id: \.self) { idx in
                         let isSel = (idx == vm.editDigitPos)
                         Button(action: {
                             if vm.editDigitPos == idx && vm.isEditingCode {
@@ -3290,22 +3280,22 @@ struct CloudCodeWatchScreen: View {
                             }
                         }) {
                             Text("\(vm.pairingDigits[idx])")
-                                .font(.system(size: 16, weight: .black, design: .rounded).monospacedDigit())
+                                .font(.system(size: 20, weight: .black, design: .rounded).monospacedDigit())
                                 .foregroundColor(isSel ? .white : Color(red: 1, green: 229/255, blue: 0))
-                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .frame(maxWidth: .infinity, minHeight: 40)
                                 .background(
                                     isSel
                                         ? Color(red: 8/255, green: 21/255, blue: 35/255)
                                         : Color(red: 11/255, green: 14/255, blue: 21/255)
                                 )
-                                .cornerRadius(6)
+                                .cornerRadius(8)
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
+                                    RoundedRectangle(cornerRadius: 8)
                                         .stroke(
                                             isSel
                                                 ? Color(red: 0, green: 168/255, blue: 243/255)
                                                 : Color(red: 1, green: 229/255, blue: 0).opacity(0.8),
-                                            lineWidth: 1.2
+                                            lineWidth: 1.3
                                         )
                                 )
                         }
@@ -3327,11 +3317,11 @@ struct CloudCodeWatchScreen: View {
 
                     Button(action: {
                         vm.isEditingCode = true
-                        vm.editDigitPos = (vm.editDigitPos + 1) % 6
+                        vm.editDigitPos = (vm.editDigitPos + 1) % 3
                         vm.markUserActivity(isWriteAction: true)
                         WKInterfaceDevice.current().play(.click)
                     }) {
-                        Text("\(vm.tr("DÍGITO", "DIGIT")) \(vm.editDigitPos + 1)/6")
+                        Text("\(vm.tr("DÍGITO", "DIGIT")) \(vm.editDigitPos + 1)/3")
                             .font(.system(size: 9, weight: .heavy, design: .rounded).monospacedDigit())
                             .foregroundColor(.white)
                             .lineLimit(1)

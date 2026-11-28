@@ -148,7 +148,7 @@ public class WearWatchListenerService extends WearableListenerService {
             String incomingPairingCode = obj.optString("pairingCode", rootObj.optString("pairingCode", "")).trim();
             String incomingSessionToken = obj.optString("sessionToken", rootObj.optString("sessionToken", "")).trim();
             boolean validToken = incomingSessionToken.matches("^[A-Za-z0-9_-]{32,64}$");
-            if (incomingPairingCode.matches("^[0-9]{6}$")) {
+            if (incomingPairingCode.matches("^[0-9]{3}$")) {
                 String prevPairingCode = prefs.getString("pairingCode", "");
                 editor.putString("pairingCode", incomingPairingCode);
                 editor.putString("cloudPairingCode", incomingPairingCode);

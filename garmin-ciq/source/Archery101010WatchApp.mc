@@ -49,7 +49,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.179";
+    hidden const BOOT_GUARD_VER = "2.180";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -247,8 +247,8 @@ class Archery101010WatchView extends WatchUi.View {
     public var mFinishWarnUntilMs as Lang.Number = 0;
     public var mConfirmExitUntilMs as Lang.Number = 0;
 
-    // 6-Digit Pairing -> 256-Bit Session Token Handshake state (AUD-FB-01, AUD-GAR-05)
-    public var pairingDigits as Lang.Array<Lang.Number> = [1, 0, 1, 0, 1, 0];
+    // 3-Digit Pairing -> 256-Bit Session Token Handshake state (AUD-FB-01, AUD-GAR-05)
+    public var pairingDigits as Lang.Array<Lang.Number> = [1, 0, 0];
     public var hasPairingCode as Lang.Boolean = false;
     public var pairingCode as Lang.String = "";
     public var mCodeEditedByUser as Lang.Boolean = false;
@@ -611,11 +611,11 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function isValidPairingCode(code as Lang.String) as Lang.Boolean {
-        if (code.length() != 6) {
+        if (code.length() != 3) {
             return false;
         }
         var chars = code.toCharArray();
-        for (var i = 0; i < 6; i++) {
+        for (var i = 0; i < 3; i++) {
             var n = chars[i].toNumber();
             if (n < 48 || n > 57) {
                 return false;
@@ -816,7 +816,7 @@ class Archery101010WatchView extends WatchUi.View {
                 parsePairingDigitsFromString(savedCode);
             }
             var savedTok = Application.Storage.getValue("cloudSessionToken");
-            if (savedTok != null && savedTok instanceof Lang.String && isValidSessionToken(savedTok)) {
+            if (hasPairingCode && savedTok != null && savedTok instanceof Lang.String && isValidSessionToken(savedTok)) {
                 mCloudSessionToken = savedTok;
             }
             var savedSeq = Application.Storage.getValue("cmdSeq");
@@ -913,21 +913,20 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function parsePairingDigitsFromString(codeStr as Lang.String) as Void {
-        if (codeStr.length() != 6) {
+        if (codeStr.length() != 3) {
             return;
         }
         var chars = codeStr.toCharArray();
-        for (var i = 0; i < 6; i++) {
+        for (var i = 0; i < 3; i++) {
             var d = chars[i].toNumber() - 48;
             if (d < 0 || d > 9) { d = (i == 0) ? 1 : 0; }
-            if (i == 0 && d == 0) { d = 1; }
             pairingDigits[i] = d;
         }
     }
 
     function commitPairingDigits() as Void {
         var built = "";
-        for (var i = 0; i < 6; i++) {
+        for (var i = 0; i < 3; i++) {
             built = built + pairingDigits[i].toString();
         }
         // Always reset sessionToken when pairingCode changes or when re-claiming an unlinked/expired code
@@ -936,7 +935,7 @@ class Archery101010WatchView extends WatchUi.View {
         hasPairingCode = true;
         mCodeEditedByUser = true;
         isEditingCode = false;
-        if (codeChanged || !isValidSessionToken(mCloudSessionToken) || mCloudErrorState.equals("EXPIRED") || mCloudErrorState.equals("INVALID")) {
+        if (codeChanged || !isCloudSynced || !isValidSessionToken(mCloudSessionToken) || mCloudErrorState.length() > 0) {
             mCloudSessionToken = "";
             isCloudSynced = false;
             mCloudSyncOk = false;
@@ -961,14 +960,7 @@ class Archery101010WatchView extends WatchUi.View {
         markUserActivity(true);
         mCodeEditedByUser = true;
         var cur = pairingDigits[editDigitPos];
-        if (editDigitPos == 0) {
-            var nextFirst = cur + delta;
-            if (nextFirst > 9) { nextFirst = 1; }
-            if (nextFirst < 1) { nextFirst = 9; }
-            pairingDigits[0] = nextFirst;
-        } else {
-            pairingDigits[editDigitPos] = (cur + delta + 10) % 10;
-        }
+        pairingDigits[editDigitPos] = (cur + delta + 10) % 10;
         safeVibrate([new Attention.VibeProfile(35, 25)]);
         WatchUi.requestUpdate();
     }
@@ -1304,6 +1296,26 @@ class Archery101010WatchView extends WatchUi.View {
                 } else if (!nextBleSig.equals(mLastBleStateSig)) {
                     mLastBleStateSig = nextBleSig;
                     mLastActivityMs = System.getTimer();
+                }
+
+                if (data.hasKey("pairingCode") && data["pairingCode"] != null) {
+                    var incCode = data["pairingCode"].toString();
+                    if (isValidPairingCode(incCode)) {
+                        pairingCode = incCode;
+                        hasPairingCode = true;
+                        mCodeEditedByUser = true;
+                        mHandshakeBlockedCode = "";
+                        parsePairingDigitsFromString(incCode);
+                    }
+                }
+                if (data.hasKey("sessionToken") && data["sessionToken"] != null) {
+                    var incTok = data["sessionToken"].toString();
+                    if (isValidSessionToken(incTok)) {
+                        mCloudSessionToken = incTok;
+                        isCloudSynced = true;
+                        mCloudSyncOk = true;
+                        mCloudErrorState = "";
+                    }
                 }
 
                 if (!bleAct) {
@@ -2523,29 +2535,55 @@ class Archery101010WatchView extends WatchUi.View {
                 WatchUi.requestUpdate();
                 return;
             }
-            mPendingClaimToken = tok;
             ensureWatchDeviceId();
+            var alreadyClaimed = (fields instanceof Lang.Dictionary) ? extractFsBool(fields, "claimed", false) : false;
+            var existingDevId = (fields instanceof Lang.Dictionary) ? extractFsString(fields, "watchDeviceId", "") : "";
+            if (alreadyClaimed && existingDevId.equals(mWatchDeviceId)) {
+                mHandshakeInFlight = false;
+                mPendingClaimToken = "";
+                mCloudSessionToken = tok;
+                mCloudErrorState = "";
+                mHandshakeBlockedCode = "";
+                isCloudSynced = true;
+                mCloudSyncOk = true;
+                mLastRemoteStateSig = "";
+                saveStateToStorage();
+                sendTelemetryPing();
+                WatchUi.requestUpdate();
+                return;
+            }
+            mPendingClaimToken = tok;
             var nowMsStr = (Time.now().value().toLong() * 1000l + (System.getTimer() % 1000)).toString();
-            var claimUrl =
-                "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_pairings/" +
-                pairingCode +
-                "?updateMask.fieldPaths=claimed&updateMask.fieldPaths=watchDeviceId&updateMask.fieldPaths=watchSource&updateMask.fieldPaths=updatedAt&currentDocument.exists=true";
+            var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
             var claimFields = {
                 "claimed" => { "booleanValue" => true },
                 "watchDeviceId" => { "stringValue" => mWatchDeviceId },
                 "watchSource" => { "stringValue" => "GARMIN_CIQ" },
                 "updatedAt" => { "integerValue" => nowMsStr }
             };
+            var commitBody = {
+                "writes" => [
+                    {
+                        "update" => {
+                            "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_pairings/" + pairingCode,
+                            "fields" => claimFields
+                        },
+                        "updateMask" => {
+                            "fieldPaths" => ["claimed", "watchDeviceId", "watchSource", "updatedAt"]
+                        },
+                        "currentDocument" => { "exists" => true }
+                    }
+                ]
+            };
             var options = {
                 :method => Communications.HTTP_REQUEST_METHOD_POST,
                 :headers => {
-                    "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON,
-                    "X-HTTP-Method-Override" => "PATCH"
+                    "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
                 },
                 :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
             };
             try {
-                Communications.makeWebRequest(claimUrl, { "fields" => claimFields }, options, method(:onPairingClaimResponse));
+                Communications.makeWebRequest(commitUrl, commitBody, options, method(:onPairingClaimResponse));
             } catch (ex) {
                 mHandshakeInFlight = false;
                 mPendingClaimToken = "";
@@ -2580,11 +2618,11 @@ class Archery101010WatchView extends WatchUi.View {
             mHandshakeBlockedCode = "";
             isCloudSynced = true;
             mCloudSyncOk = true;
+            mLastRemoteStateSig = "";
             saveStateToStorage();
             if (mPendingCmdQueue.size() > 0) {
                 flushNextQueuedCommand();
             } else {
-                pollFirestoreCloud();
                 sendTelemetryPing();
             }
             WatchUi.requestUpdate();
@@ -2620,31 +2658,42 @@ class Archery101010WatchView extends WatchUi.View {
             "watchSource", "watchDeviceId", "updatedAt"
         ] as Lang.Array<Lang.String>;
 
-        var maskQuery = "";
+        var maskPaths = [] as Lang.Array<Lang.String>;
         for (var i = 0; i < allowedKeys.size(); i++) {
             var key = allowedKeys[i];
             if (docFields.hasKey(key)) {
-                maskQuery = maskQuery + ((maskQuery.length() == 0) ? "?" : "&") + "updateMask.fieldPaths=" + key;
+                maskPaths.add(key);
             }
         }
-        maskQuery = maskQuery + "&currentDocument.exists=true";
+        if (maskPaths.size() == 0) {
+            mPatchInFlight = false;
+            return;
+        }
 
-        var url =
-            "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_sessions/" +
-            mCloudSessionToken +
-            maskQuery;
+        var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
+        var commitBody = {
+            "writes" => [
+                {
+                    "update" => {
+                        "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_sessions/" + mCloudSessionToken,
+                        "fields" => docFields
+                    },
+                    "updateMask" => { "fieldPaths" => maskPaths },
+                    "currentDocument" => { "exists" => true }
+                }
+            ]
+        };
 
         var options = {
             :method => Communications.HTTP_REQUEST_METHOD_POST,
             :headers => {
-                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON,
-                "X-HTTP-Method-Override" => "PATCH"
+                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
             },
             :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
         };
 
         try {
-            Communications.makeWebRequest(url, { "fields" => docFields }, options, method(:onCloudPatchResponse));
+            Communications.makeWebRequest(commitUrl, commitBody, options, method(:onCloudPatchResponse));
         } catch (ex) {
             mPatchInFlight = false;
             mInFlightCmdId = "";
@@ -2684,6 +2733,8 @@ class Archery101010WatchView extends WatchUi.View {
             }
             if (mPendingCmdQueue.size() > 0) {
                 flushNextQueuedCommand();
+            } else if (mLastRemoteStateSig.length() == 0) {
+                pollFirestoreCloud();
             }
             WatchUi.requestUpdate();
             return;
@@ -2691,6 +2742,8 @@ class Archery101010WatchView extends WatchUi.View {
 
         mInFlightCmdId = "";
         if (responseCode == 401 || responseCode == 403 || responseCode == 404) {
+            mPendingCmdQueue = [] as Lang.Array<Lang.Dictionary>;
+            saveQueueToStorage();
             handleCloudSessionExpiredOrInvalid(responseCode);
             return;
         }
@@ -2721,33 +2774,14 @@ class Archery101010WatchView extends WatchUi.View {
             flushNextQueuedCommand();
             return;
         }
-
-        var maskParams =
-            "?mask.fieldPaths=sessionId" +
-            "&mask.fieldPaths=sessionActive" +
-            "&mask.fieldPaths=analysisMode" +
-            "&mask.fieldPaths=analysisCalibrationJson" +
-            "&mask.fieldPaths=arrowsCount" +
-            "&mask.fieldPaths=totalScore" +
-            "&mask.fieldPaths=roundScoreMax" +
-            "&mask.fieldPaths=currentEnd" +
-            "&mask.fieldPaths=totalEnds" +
-            "&mask.fieldPaths=arrowsPerEnd" +
-            "&mask.fieldPaths=distanceM" +
-            "&mask.fieldPaths=gpsActive" +
-            "&mask.fieldPaths=currentEndArrows" +
-            "&mask.fieldPaths=lastWatchCmdId" +
-            "&mask.fieldPaths=calibrateZeroAt" +
-            "&mask.fieldPaths=zeroGravityVec" +
-            "&mask.fieldPaths=bowPoundageLbs" +
-            "&mask.fieldPaths=bowType" +
-            "&mask.fieldPaths=autoDetectEnabled" +
-            "&mask.fieldPaths=updatedAt";
+        var now = System.getTimer();
+        if (mPatchInFlight && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 12000) {
+            return;
+        }
 
         var url =
             "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_sessions/" +
-            mCloudSessionToken +
-            maskParams;
+            mCloudSessionToken;
 
         var options = {
             :method => Communications.HTTP_REQUEST_METHOD_GET,
@@ -3895,7 +3929,7 @@ class Archery101010WatchView extends WatchUi.View {
         var maxPillTxtW = isMono ? (w - 76) : (152.0 * s).toNumber();
 
         var pairHeader = isEditingCode
-            ? (tr("EDITAR ", "EDIT ") + (editDigitPos + 1).toString() + "/6")
+            ? (tr("EDITAR ", "EDIT ") + (editDigitPos + 1).toString() + "/3")
             : (isCloudSynced
                 ? tr("VINCULADO", "SYNCED")
                 : (mCloudErrorState.equals("EXPIRED")
@@ -3912,7 +3946,7 @@ class Archery101010WatchView extends WatchUi.View {
 
         if (dc.getTextWidthInPixels(pairHeader, fMicro) > maxPillTxtW) {
             pairHeader = isEditingCode
-                ? ("EDIT " + (editDigitPos + 1).toString() + "/6")
+                ? ("EDIT " + (editDigitPos + 1).toString() + "/3")
                 : (isCloudSynced
                     ? tr("VINCULADO", "SYNCED")
                     : (mCloudErrorState.equals("EXPIRED")
@@ -3925,12 +3959,12 @@ class Archery101010WatchView extends WatchUi.View {
         }
         drawArchery101010Header(dc, w, h, s, pairHeader, false, isMono);
 
-        var dBoxW = isMono ? (isCompactMono ? 22 : 24) : (23.0 * s).toNumber();
-        var dBoxH = isMono ? (isCompactMono ? 27 : 31) : (38.0 * s).toNumber();
-        var dGap = isMono ? 3 : (4.0 * s).toNumber();
-        var dTotalW = (dBoxW * 6) + (dGap * 5);
+        var dBoxW = isMono ? (isCompactMono ? 36 : 40) : (42.0 * s).toNumber();
+        var dBoxH = isMono ? (isCompactMono ? 29 : 33) : (42.0 * s).toNumber();
+        var dGap = isMono ? 6 : (8.0 * s).toNumber();
+        var dTotalW = (dBoxW * 3) + (dGap * 2);
         var dStartX = cx - (dTotalW / 2);
-        var dStartY = isMono ? 62 : (69.0 * s).toNumber();
+        var dStartY = isMono ? 61 : (67.0 * s).toNumber();
 
         lastDigitStartX = dStartX;
         lastDigitStartY = dStartY;
@@ -3938,7 +3972,7 @@ class Archery101010WatchView extends WatchUi.View {
         lastDigitH = dBoxH;
         lastDigitGap = dGap;
 
-        for (var di = 0; di < 6; di++) {
+        for (var di = 0; di < 3; di++) {
             var dx = dStartX + di * (dBoxW + dGap);
             var isCurDigit = isEditingCode && (di == editDigitPos);
             var dFill = isMono
@@ -4100,11 +4134,15 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             mView.requestSafeFinishSession();
         } else if (mView.screenIdx == 4) {
             if (!mView.isEditingCode) {
-                mView.isEditingCode = true;
-                mView.editDigitPos = 0;
-                mView.markUserActivity(true);
-                WatchUi.requestUpdate();
-            } else if (mView.editDigitPos < 5) {
+                if (mView.hasPairingCode && !mView.isCloudSynced) {
+                    mView.commitPairingDigits();
+                } else {
+                    mView.isEditingCode = true;
+                    mView.editDigitPos = 0;
+                    mView.markUserActivity(true);
+                    WatchUi.requestUpdate();
+                }
+            } else if (mView.editDigitPos < 2) {
                 mView.mCodeEditedByUser = true;
                 mView.editDigitPos = mView.editDigitPos + 1;
                 mView.markUserActivity(true);
@@ -4368,12 +4406,14 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             var dStartX = mView.lastDigitStartX;
             var dStartY = mView.lastDigitStartY;
 
-            if (ty >= dStartY && ty <= (dStartY + dBoxH)) {
-                for (var di = 0; di < 6; di++) {
+            if (ty >= (dStartY - 4) && ty <= (dStartY + dBoxH + 4)) {
+                for (var di = 0; di < 3; di++) {
                     var dx = dStartX + di * (dBoxW + dGap);
-                    if (tx >= dx && tx <= (dx + dBoxW)) {
+                    if (tx >= (dx - 3) && tx <= (dx + dBoxW + 3)) {
+                        var wasEditing = mView.isEditingCode;
                         mView.isEditingCode = true;
-                        if (mView.editDigitPos == di) {
+                        mView.mCodeEditedByUser = true;
+                        if (wasEditing && mView.editDigitPos == di) {
                             mView.adjustSelectedCodeDigit(1);
                         } else {
                             mView.editDigitPos = di;
@@ -4393,14 +4433,14 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
                     mView.adjustSelectedCodeDigit(1);
                 } else {
                     mView.mCodeEditedByUser = true;
-                    mView.editDigitPos = (mView.editDigitPos + 1) % 6;
+                    mView.editDigitPos = (mView.editDigitPos + 1) % 3;
                     mView.markUserActivity(true);
                     WatchUi.requestUpdate();
                 }
                 return true;
             }
 
-            // AUD-GAR-05: Never auto-submit placeholder "101010" before user edits; enter digit-edit mode first!
+            // AUD-GAR-05: Never auto-submit placeholder "100" before user edits; enter digit-edit mode first!
             if (ty >= (mView.lastPairSaveY - 3) && ty <= (mView.lastPairSaveY + mView.lastPairSaveH + 6)) {
                 if (mView.isEditingCode) {
                     mView.commitPairingDigits();
@@ -4409,16 +4449,8 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
                     mView.editDigitPos = 0;
                     mView.markUserActivity(true);
                     WatchUi.requestUpdate();
-                } else if (mView.mCloudErrorState.equals("EXPIRED") || mView.mCloudErrorState.equals("INVALID")) {
-                    mView.isEditingCode = true;
-                    mView.editDigitPos = 0;
-                    mView.markUserActivity(true);
-                    WatchUi.requestUpdate();
                 } else {
-                    mView.mHandshakeBlockedCode = "";
-                    mView.markUserActivity(true);
-                    mView.pollFirestoreCloud();
-                    WatchUi.requestUpdate();
+                    mView.commitPairingDigits();
                 }
                 return true;
             }

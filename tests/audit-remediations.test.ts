@@ -1014,7 +1014,7 @@ describe("M6 Audit Remediations — firebase.json & firestore.rules Structural S
     assert.match(rules, /match\s+\/watch_pairings\/\{pairingCode\}/);
     assert.match(rules, /match\s+\/watch_sessions\/\{sessionToken\}/);
     assert.match(rules, /sessionToken\.matches\('\^\[A-Za-z0-9_-\]\{32,64\}\$'\)/);
-    assert.match(rules, /pairingOpenUntil\s*<=\s*request\.time\.toMillis\(\)\s*\+\s*120000/);
+    assert.match(rules, /pairingOpenUntil\s*<=\s*request\.time\.toMillis\(\)\s*\+\s*900000/);
     assert.match(rules, /analysisShotJson.*3500|3500/);
 
     assert.match(rules, /match\s+\/store_receipt_claims\/\{claimId\}/);

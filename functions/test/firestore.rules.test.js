@@ -79,7 +79,7 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
     await testEnv.clearFirestore();
   });
 
-  it("AUD-FB-01: watch_pairings enforces zero PII, <=120s TTL, and single-use claim", async () => {
+  it("AUD-FB-01: watch_pairings enforces zero PII, <=900s TTL, 3-digit codes, and single-use claim", async () => {
     const ownerUid = "u-watch-owner";
     const ownerHash = sha256Hex(ownerUid);
     const sessionToken = "tok_" + "a".repeat(40);
@@ -88,10 +88,10 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
     const anonDb = unauthedDb();
     const otherDb = authedDb("u-attacker");
 
-    // 1. Reject pairing with userId / PII or TTL > 120s
+    // 1. Reject pairing with userId / PII or TTL > 900s
     await assertFails(
-      setDoc(doc(ownerDb, "watch_pairings", "123456"), {
-        pairingCode: "123456",
+      setDoc(doc(ownerDb, "watch_pairings", "482"), {
+        pairingCode: "482",
         sessionToken,
         ownerHash,
         userId: ownerUid,
@@ -100,22 +100,22 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
       })
     );
     await assertFails(
-      setDoc(doc(ownerDb, "watch_pairings", "123456"), {
-        pairingCode: "123456",
+      setDoc(doc(ownerDb, "watch_pairings", "482"), {
+        pairingCode: "482",
         sessionToken,
         ownerHash,
-        pairingOpenUntil: now + 300_000,
+        pairingOpenUntil: now + 1_200_000,
         claimed: false
       })
     );
 
-    // 2. Valid pairing create succeeds
+    // 2. Valid 3-digit pairing create succeeds
     await assertSucceeds(
-      setDoc(doc(ownerDb, "watch_pairings", "123456"), {
-        pairingCode: "123456",
+      setDoc(doc(ownerDb, "watch_pairings", "482"), {
+        pairingCode: "482",
         sessionToken,
         ownerHash,
-        pairingOpenUntil: now + 90_000,
+        pairingOpenUntil: now + 840_000,
         claimed: false,
         watchDeviceId: ""
       })
@@ -126,21 +126,21 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
     await assertFails(getDocs(query(collection(ownerDb, "watch_pairings"), limit(5))));
 
     // 4. Unauthenticated get allowed while active & unclaimed; missing code denied
-    await assertSucceeds(getDoc(doc(anonDb, "watch_pairings", "123456")));
-    await assertFails(getDoc(doc(anonDb, "watch_pairings", "654321")));
+    await assertSucceeds(getDoc(doc(anonDb, "watch_pairings", "482")));
+    await assertFails(getDoc(doc(anonDb, "watch_pairings", "951")));
 
     // 5. Unauthenticated watch claims once; second claim fails
     await assertSucceeds(
-      updateDoc(doc(anonDb, "watch_pairings", "123456"), {
+      updateDoc(doc(anonDb, "watch_pairings", "482"), {
         claimed: true,
-        watchDeviceId: "garmin-fr965-1",
+        watchDeviceId: "garmin-fr570-1",
         watchSource: "GARMIN_CIQ",
         updatedAt: now
       })
     );
-    await assertFails(getDoc(doc(anonDb, "watch_pairings", "123456")));
+    await assertFails(getDoc(doc(anonDb, "watch_pairings", "482")));
     await assertFails(
-      updateDoc(doc(anonDb, "watch_pairings", "123456"), {
+      updateDoc(doc(anonDb, "watch_pairings", "482"), {
         claimed: true,
         watchDeviceId: "evil-watch",
         watchSource: "WEB_WATCH",
@@ -148,20 +148,26 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
       })
     );
 
-    // 6. Non-owner cannot read or delete
-    await assertFails(getDoc(doc(otherDb, "watch_pairings", "123456")));
-    await assertFails(deleteDoc(doc(otherDb, "watch_pairings", "123456")));
-    await assertSucceeds(deleteDoc(doc(ownerDb, "watch_pairings", "123456")));
+    // 6. Non-owner cannot read active claimed doc or delete
+    await assertFails(getDoc(doc(otherDb, "watch_pairings", "482")));
+    await assertFails(deleteDoc(doc(otherDb, "watch_pairings", "482")));
+    await assertSucceeds(deleteDoc(doc(ownerDb, "watch_pairings", "482")));
   });
 
-  it("AUD-FB-01: watch_sessions/{sessionToken} blocks 6-digit IDs, restricts watch updates & binds watchDeviceId", async () => {
+  it("AUD-FB-01: watch_sessions/{sessionToken} blocks short pairing IDs, restricts watch updates & binds watchDeviceId", async () => {
     const ownerUid = "u-owner";
     const token = "sess_" + "B9".repeat(20);
     const now = Date.now();
     const ownerDb = authedDb(ownerUid);
     const anonDb = unauthedDb();
 
-    // 6-digit doc ID denied even for owner
+    // 3-digit or 6-digit doc ID denied even for owner
+    await assertFails(
+      setDoc(doc(ownerDb, "watch_sessions", "482"), {
+        userId: ownerUid,
+        expiresAt: now + 3600_000
+      })
+    );
     await assertFails(
       setDoc(doc(ownerDb, "watch_sessions", "123456"), {
         userId: ownerUid,
@@ -169,11 +175,11 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
       })
     );
 
-    // 256-bit sessionToken doc ID allowed for owner
+    // 256-bit sessionToken doc ID allowed for owner with 3-digit pairingCode
     await assertSucceeds(
       setDoc(doc(ownerDb, "watch_sessions", token), {
         sessionToken: token,
-        pairingCode: "123456",
+        pairingCode: "482",
         userId: ownerUid,
         arrowsCount: 6,
         totalScore: 54,

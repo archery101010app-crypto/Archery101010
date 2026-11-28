@@ -1825,9 +1825,9 @@ export default function SmartwatchMiniApp({
   const handleStandaloneConnectSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     requestMotionPermissionFromUserGesture();
-    const clean = standaloneCodeInput.replace(/\D/g, "").slice(0, 6);
-    if (clean.length !== 6) {
-      setStandaloneLinkError(tx("Ingresa los 6 dígitos", "Enter all 6 digits"));
+    const clean = standaloneCodeInput.replace(/\D/g, "").slice(0, 3);
+    if (clean.length !== 3) {
+      setStandaloneLinkError(tx("Ingresa los 3 dígitos", "Enter all 3 digits"));
       return;
     }
     setStandaloneLinking(true);
@@ -2082,7 +2082,7 @@ export default function SmartwatchMiniApp({
             <span>
               {linkedCode
                 ? `${tx("VINCULADO", "SYNCED")} · ${linkedCode}`
-                : tx("CÓDIGO NUBE · 6 DÍGITOS", "CLOUD CODE · 6 DIGITS")}
+                : tx("CÓDIGO NUBE · 3 DÍGITOS", "CLOUD CODE · 3 DIGITS")}
             </span>
           </button>
 
@@ -2097,27 +2097,27 @@ export default function SmartwatchMiniApp({
           )}
         </div>
 
-        {/* Clean OLED 6-Digit Cloud Pairing Input Card */}
+        {/* Clean OLED 3-Digit Cloud Pairing Input Card */}
         {showStandaloneLinkPanel && (
           <form
             onSubmit={handleStandaloneConnectSubmit}
             className="w-full max-w-[284px] bg-[#07090E] border border-white/10 rounded-[18px] p-3 flex flex-col items-center gap-2"
           >
             <div className="text-[8.5px] font-extrabold tracking-[0.12em] text-[#8E96A4] uppercase text-center">
-              {tx("CÓDIGO NUBE · 6 DÍGITOS", "CLOUD CODE · 6 DIGITS")}
+              {tx("CÓDIGO NUBE · 3 DÍGITOS", "CLOUD CODE · 3 DIGITS")}
             </div>
             <input
               type="text"
               inputMode="numeric"
               pattern="[0-9]*"
-              maxLength={6}
+              maxLength={3}
               value={standaloneCodeInput}
               onChange={(e) => {
                 setStandaloneLinkError("");
-                setStandaloneCodeInput(e.target.value.replace(/\D/g, "").slice(0, 6));
+                setStandaloneCodeInput(e.target.value.replace(/\D/g, "").slice(0, 3));
               }}
-              placeholder="000000"
-              className="w-full bg-[#020305] border border-white/15 focus:border-[#00A8F3] rounded-[10px] py-2 px-3 text-center font-sans text-[20px] font-extrabold tracking-[0.28em] text-[#FFE500] placeholder:text-white/15 outline-none tabular-nums"
+              placeholder="000"
+              className="w-full bg-[#020305] border border-white/15 focus:border-[#00A8F3] rounded-[10px] py-2 px-3 text-center font-sans text-[22px] font-extrabold tracking-[0.32em] text-[#FFE500] placeholder:text-white/15 outline-none tabular-nums"
             />
             {standaloneLinkError && (
               <div className="text-[8.5px] font-bold text-[#FF1E1E] text-center">
@@ -2336,7 +2336,7 @@ export default function SmartwatchMiniApp({
                   disabled={isRegeneratingCode || !auth.currentUser?.uid}
                   className="w-[24px] h-[24px] rounded-[8px] bg-[#121722] border border-white/18 text-white flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition disabled:opacity-40"
                   title={tx("Generar nuevo código", "Generate new code")}
-                  aria-label={tx("Generar nuevo código de 6 dígitos", "Generate new 6-digit code")}
+                  aria-label={tx("Generar nuevo código de 3 dígitos", "Generate new 3-digit code")}
                 >
                   <RefreshCw
                     size={11}
@@ -2347,10 +2347,8 @@ export default function SmartwatchMiniApp({
               </div>
 
               <div className="flex items-center justify-between gap-1.5">
-                <span className="font-sans text-[21px] font-black tracking-[0.10em] text-[#FFE500] tabular-nums leading-none">
-                  {pairingCode && pairingCode.length === 6
-                    ? `${pairingCode.slice(0, 3)} ${pairingCode.slice(3)}`
-                    : pairingCode || "------"}
+                <span className="font-sans text-[22px] font-black tracking-[0.18em] text-[#FFE500] tabular-nums leading-none">
+                  {pairingCode || "---"}
                 </span>
                 {pairingCode && (
                   <button

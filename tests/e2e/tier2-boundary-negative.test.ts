@@ -360,8 +360,8 @@ describe("Tier 2 — F4: Firebase Firestore Security Rules & Auth Isolation (Opt
     const pairingsGetRule = pairingsGetMatch[1];
     assert.match(
       pairingsGetRule,
-      /pairingCode\.matches\('\^\[0-9\]\{6\}\$'\)/,
-      "watch_pairings allow get must validate 6-digit pairingCode"
+      /pairingCode\.matches\('\^\(\[0-9\]\{3\}\|\[0-9\]\{6\}\)\$'\)/,
+      "watch_pairings allow get must validate 3-digit (or legacy 6-digit) pairingCode"
     );
     assert.match(
       pairingsGetRule,

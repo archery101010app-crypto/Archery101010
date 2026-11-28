@@ -299,13 +299,13 @@ service cloud.firestore {
     //   - updatedAt: number / timestamp (optional)
     //
     // Collection: watch_pairings
-    // Document ID: {pairingCode} (6-digit numeric pairing code: ^[0-9]{6}$)
-    // Ephemeral, PII-free, single-use handshake (<= 120s TTL; zero userId, biometrics, or scores)
+    // Document ID: {pairingCode} (3-digit or legacy 6-digit numeric pairing code: ^([0-9]{3}|[0-9]{6})$)
+    // Ephemeral, PII-free, single-use handshake (<= 900s / 15m TTL; zero userId, biometrics, or scores)
     // Fields:
-    //   - pairingCode: string (required, matches ^[0-9]{6}$ and doc ID)
+    //   - pairingCode: string (required, matches ^([0-9]{3}|[0-9]{6})$ and doc ID)
     //   - sessionToken: string (required, 256-bit token ^[A-Za-z0-9_-]{32,64}$)
-    //   - ownerHash: string (required, lowercase SHA-256 hex of owner UID) [Immutable]
-    //   - pairingOpenUntil: number (required, epoch ms <= request.time + 120s)
+    //   - ownerHash: string (required, lowercase SHA-256 hex of owner UID; immutable while active, recyclable after expiry)
+    //   - pairingOpenUntil: number (required, epoch ms <= request.time + 900s)
     //   - claimed: bool (required, false on create/reset, true on watch claim)
     //   - watchDeviceId: string (optional, 0-80 chars; required 1-80 chars on claim)
     //   - watchSource: string (optional; 'GARMIN_CIQ' | 'WEAR_OS' | 'WATCHOS' | 'WEB_WATCH' on claim)
@@ -317,7 +317,7 @@ service cloud.firestore {
     // Document ID: {sessionToken} (256-bit high-entropy token: ^[A-Za-z0-9_-]{32,64}$)
     // Fields:
     //   - sessionToken: string (optional in body, matches doc ID)
-    //   - pairingCode: string (optional, 6-digit numeric code ^[0-9]{6}$)
+    //   - pairingCode: string (optional, 3-digit or 6-digit numeric code ^([0-9]{3}|[0-9]{6})$)
     //   - userId: string (required, 1-128 chars) [Immutable]
     //   - watchTokenHash: string (optional, 0-128 chars)
     //   - pairingOpenUntil: number / timestamp (optional, >= 0)
@@ -1444,7 +1444,7 @@ service cloud.firestore {
 
     function isValidWatchPairing(data, pairingCode) {
       let ttl = data.get('expireAt', null);
-      return pairingCode.matches('^[0-9]{6}$') &&
+      return pairingCode.matches('^([0-9]{3}|[0-9]{6})$') &&
         data.keys().hasAll(['pairingCode', 'sessionToken', 'ownerHash', 'pairingOpenUntil', 'claimed']) &&
         data.keys().hasOnly([
           'pairingCode', 'sessionToken', 'ownerHash', 'pairingOpenUntil',
@@ -1492,7 +1492,7 @@ service cloud.firestore {
         (data.get('sessionToken', null) == null ||
           (data.sessionToken is string && data.sessionToken == sessionToken)) &&
         (data.get('pairingCode', null) == null ||
-          (data.pairingCode is string && data.pairingCode.matches('^[0-9]{6}$'))) &&
+          (data.pairingCode is string && data.pairingCode.matches('^([0-9]{3}|[0-9]{6})$'))) &&
         validString(data.userId, 1, 128) &&
         exp != null &&
         validOptionalNumberOrTimestamp(data, 'expiresAt') &&
@@ -2168,46 +2168,51 @@ service cloud.firestore {
          isSuperAdmin());
     }
 
-    // 12a. Watch Pairings Collection (Ephemeral 6-Digit Single-Use Handshake <= 120s, Zero PII/Scores)
+    // 12a. Watch Pairings Collection (Ephemeral 3-Digit / Legacy 6-Digit Single-Use Handshake <= 15m, Zero PII/Scores)
     match /watch_pairings/{pairingCode} {
-      // Strictly forbid listing/enumerating active 6-digit pairing codes
+      // Strictly forbid listing/enumerating active pairing codes
       allow list: if false;
 
-      // Unauthenticated watch may ONLY get an unclaimed, active (<= 120s) pairing doc to claim sessionToken;
-      // authenticated owner (via SHA-256 ownerHash) or superadmin may read/check collision cleanly.
-      allow get: if pairingCode.matches('^[0-9]{6}$') && (
+      // Unauthenticated watch may ONLY get an unclaimed, active (<= 15m) pairing doc to claim sessionToken;
+      // authenticated users may read missing/own/expired slots for collision-free 3-digit recycling while active claimed docs remain private.
+      allow get: if pairingCode.matches('^([0-9]{3}|[0-9]{6})$') && (
         (resource != null &&
           resource.data.pairingOpenUntil > request.time.toMillis() &&
           resource.data.get('claimed', false) != true) ||
         (isAuthenticated() && (
           resource == null ||
           resource.data.ownerHash == watchOwnerHash(request.auth.uid) ||
+          resource.data.pairingOpenUntil <= request.time.toMillis() ||
           isSuperAdmin()
         ))
       );
 
-      // Authenticated owner creates a 6-digit pairing handshake (<= 120s TTL, claimed == false, 256-bit sessionToken)
+      // Authenticated owner creates a 3-digit or 6-digit pairing handshake (<= 15m TTL, claimed == false, 256-bit sessionToken)
       allow create: if isAuthenticated() &&
-        pairingCode.matches('^[0-9]{6}$') &&
+        pairingCode.matches('^([0-9]{3}|[0-9]{6})$') &&
         request.resource.data.ownerHash == watchOwnerHash(request.auth.uid) &&
         request.resource.data.pairingOpenUntil > request.time.toMillis() &&
-        request.resource.data.pairingOpenUntil <= request.time.toMillis() + 120000 &&
+        request.resource.data.pairingOpenUntil <= request.time.toMillis() + 900000 &&
         request.resource.data.claimed == false &&
         request.resource.data.get('watchDeviceId', '') == '' &&
         isValidWatchPairing(request.resource.data, pairingCode);
 
       // Either:
-      // (a) Authenticated owner refreshes/resets pairing window (claimed: false, ownerHash immutable)
+      // (a) Authenticated user refreshes own pairing window OR recycles an expired pairing slot (claimed: false, <= 15m TTL)
       // (b) Unauthenticated watch performs single-use atomic claim (claimed: false -> true)
-      allow update: if pairingCode.matches('^[0-9]{6}$') &&
+      allow update: if pairingCode.matches('^([0-9]{3}|[0-9]{6})$') &&
         isValidWatchPairing(request.resource.data, pairingCode) && (
           (isAuthenticated() &&
-            (resource.data.ownerHash == watchOwnerHash(request.auth.uid) || isSuperAdmin()) &&
-            request.resource.data.ownerHash == resource.data.ownerHash &&
             request.resource.data.pairingOpenUntil > request.time.toMillis() &&
-            request.resource.data.pairingOpenUntil <= request.time.toMillis() + 120000 &&
+            request.resource.data.pairingOpenUntil <= request.time.toMillis() + 900000 &&
             request.resource.data.claimed == false &&
-            request.resource.data.get('watchDeviceId', '') == '') ||
+            request.resource.data.get('watchDeviceId', '') == '' &&
+            (
+              ((resource.data.ownerHash == watchOwnerHash(request.auth.uid) || isSuperAdmin()) &&
+                request.resource.data.ownerHash == resource.data.ownerHash) ||
+              (resource.data.pairingOpenUntil <= request.time.toMillis() &&
+                request.resource.data.ownerHash == watchOwnerHash(request.auth.uid))
+            )) ||
           (resource.data.get('claimed', false) != true &&
             resource.data.pairingOpenUntil > request.time.toMillis() &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['claimed', 'watchDeviceId', 'watchSource', 'updatedAt']) &&

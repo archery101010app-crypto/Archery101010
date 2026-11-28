@@ -1859,7 +1859,7 @@ export async function deleteUserAccount(uid: string): Promise<void> {
             deleteByQuery("active_duels", "creatorUid"),
             deleteByQuery("active_duels", "playerUid"),
             deleteByQuery("watch_sessions", "userId"),
-            /^[0-9]{6}$/.test(savedPairingCode)
+            /^([0-9]{3}|[0-9]{6})$/.test(savedPairingCode)
               ? deleteDoc(doc(db, "watch_pairings", savedPairingCode)).catch(() => {})
               : Promise.resolve(),
             /^[0-9]{6}$/.test(savedPairingCode)

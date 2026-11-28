@@ -720,7 +720,7 @@ function createHandlers(customDeps = {}) {
       const watchSource = typeof body.watchSource === "string" ? body.watchSource.trim() : "";
 
       if (
-        !/^[0-9]{6}$/.test(pairingCode) ||
+        !/^([0-9]{3}|[0-9]{6})$/.test(pairingCode) ||
         watchDeviceId.length < 1 ||
         watchDeviceId.length > 80 ||
         !ALLOWED_WATCH_SOURCES.has(watchSource)

@@ -823,8 +823,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     private int distanceMeters = 18;
     private float drawWeightLbs = 38f;
 
-    // 6-Digit Cloud Pairing -> 256-Bit Session Token Handshake state
-    private final int[] pairingDigits = new int[]{1, 0, 1, 0, 1, 0};
+    // 3-Digit Cloud Pairing -> 256-Bit Session Token Handshake state
+    private final int[] pairingDigits = new int[]{1, 0, 0};
     private boolean hasPairingCode = false;
     private String pairingCode = "";
     private String cloudSessionToken = "";
@@ -861,7 +861,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         if (isDirectBluetoothPhoneLinkLive()) {
             return false;
         }
-        return hasPairingCode && pairingCode.length() == 6 && !isEditingCode && !isTerminalCloudErrorStatus();
+        return hasPairingCode && pairingCode.length() == 3 && !isEditingCode && !isTerminalCloudErrorStatus();
     }
 
     // Connection & sync race-condition guards
@@ -1166,7 +1166,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                         markUserActivity(true);
                         triggerHaptic(20);
                         if (canvasView != null) canvasView.invalidate();
-                    } else if (editDigitPos < 5) {
+                    } else if (editDigitPos < 2) {
                         editDigitPos++;
                         markUserActivity(true);
                         triggerHaptic(20);
@@ -1286,13 +1286,13 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         }
         currentSessionId = prefs.getString("currentSessionId", "");
         String savedCode = prefs.getString("cloudPairingCode", prefs.getString("pairingCode", ""));
-        if (savedCode != null && savedCode.matches("^[0-9]{6}$")) {
+        if (savedCode != null && savedCode.matches("^[0-9]{3}$")) {
             pairingCode = savedCode;
             hasPairingCode = true;
             parsePairingDigitsFromString(savedCode);
         }
         String savedToken = prefs.getString("cloudSessionToken", "");
-        if (isValidSessionTokenFormat(savedToken)) {
+        if (hasPairingCode && isValidSessionTokenFormat(savedToken)) {
             cloudSessionToken = savedToken;
         }
         try {
@@ -1358,7 +1358,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 }
             }, 450L);
         }
-        if (hasPairingCode && pairingCode.length() == 6) {
+        if (hasPairingCode && pairingCode.length() == 3) {
             pollFirestoreCloud();
             flushPendingCloudCommandsAsync();
         }
@@ -1680,7 +1680,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             String incomingSessionToken = obj.optString("sessionToken", rootObj.optString("sessionToken", "")).trim();
             boolean hasIncomingValidToken = isValidSessionTokenFormat(incomingSessionToken);
             String earlyPairingCode = obj.optString("pairingCode", rootObj.optString("pairingCode", "")).trim();
-            boolean pairingChanged = earlyPairingCode.matches("^[0-9]{6}$")
+            boolean pairingChanged = earlyPairingCode.matches("^[0-9]{3}$")
                     && (!hasPairingCode || !earlyPairingCode.equals(pairingCode));
             if (pairingChanged) {
                 pairingCode = earlyPairingCode;
@@ -2000,25 +2000,17 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void parsePairingDigitsFromString(String codeStr) {
-        if (codeStr == null || codeStr.length() != 6) return;
-        for (int i = 0; i < 6; i++) {
+        if (codeStr == null || codeStr.length() != 3) return;
+        for (int i = 0; i < 3; i++) {
             int d = codeStr.charAt(i) - '0';
             if (d < 0 || d > 9) d = (i == 0) ? 1 : 0;
-            if (i == 0 && d == 0) d = 1;
             pairingDigits[i] = d;
         }
     }
 
     private void adjustSelectedCodeDigit(int delta) {
         int cur = pairingDigits[editDigitPos];
-        if (editDigitPos == 0) {
-            int nextFirst = cur + delta;
-            if (nextFirst > 9) nextFirst = 1;
-            if (nextFirst < 1) nextFirst = 9;
-            pairingDigits[0] = nextFirst;
-        } else {
-            pairingDigits[editDigitPos] = (cur + delta + 10) % 10;
-        }
+        pairingDigits[editDigitPos] = (cur + delta + 10) % 10;
         isEditingCode = true;
         syncBackNavigationCallback();
         markUserActivity(true);
@@ -2027,8 +2019,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void commitPairingDigits() {
-        StringBuilder sb = new StringBuilder(6);
-        for (int i = 0; i < 6; i++) {
+        StringBuilder sb = new StringBuilder(3);
+        for (int i = 0; i < 3; i++) {
             sb.append(pairingDigits[i]);
         }
         String nextCode = sb.toString();
@@ -2163,7 +2155,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         if (isValidSessionTokenFormat(cloudSessionToken) && code != null && code.equals(pairingCode)) {
             return cloudSessionToken;
         }
-        if (code == null || !code.matches("^[0-9]{6}$")) {
+        if (code == null || !code.matches("^[0-9]{3}$")) {
             return "";
         }
         if (isTerminalCloudErrorStatus()) {
@@ -2297,7 +2289,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void syncCommandWithFirestoreCloud(final String commandJson) {
-        if (!hasPairingCode || pairingCode.length() != 6 || commandJson == null) return;
+        if (!hasPairingCode || pairingCode.length() != 3 || commandJson == null) return;
         try {
             JSONObject probe = new JSONObject(commandJson);
             String eventType = probe.optString("type", "");
@@ -2321,13 +2313,13 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void flushPendingCloudCommandsAsync() {
-        if (!hasPairingCode || pairingCode.length() != 6) return;
+        if (!hasPairingCode || pairingCode.length() != 3) return;
         final String code = pairingCode;
         cloudExecutor.execute(() -> drainPendingCloudCommandsBlocking(code));
     }
 
     private void drainPendingCloudCommandsBlocking(final String code) {
-        if (!hasPairingCode || code == null || code.length() != 6 || isTerminalCloudErrorStatus()) return;
+        if (!hasPairingCode || code == null || code.length() != 3 || isTerminalCloudErrorStatus()) return;
         while (true) {
             final String nextCommandJson;
             synchronized (pendingCloudCommands) {
@@ -2547,7 +2539,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void pollFirestoreCloud() {
-        if (!hasPairingCode || pairingCode.length() != 6 || isTerminalCloudErrorStatus() || isDirectBluetoothPhoneLinkLive()) return;
+        if (!hasPairingCode || pairingCode.length() != 3 || isTerminalCloudErrorStatus() || isDirectBluetoothPhoneLinkLive()) return;
         if (!cloudPollInFlight.compareAndSet(false, true)) return;
         lastCloudPollMs = System.currentTimeMillis();
         final String code = pairingCode;
@@ -2831,7 +2823,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void touchWatchHeartbeatInFirestore(final String code, final long nowMs) {
-        if (code == null || code.length() != 6 || isTerminalCloudErrorStatus() || isDirectBluetoothPhoneLinkLive()) return;
+        if (code == null || code.length() != 3 || isTerminalCloudErrorStatus() || isDirectBluetoothPhoneLinkLive()) return;
         if (!cloudHeartbeatInFlight.compareAndSet(false, true)) return;
         cloudExecutor.execute(() -> {
             try {
@@ -3119,7 +3111,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         if (watchDeviceId != null && !watchDeviceId.isEmpty()) {
             editor.putString("watchDeviceId", watchDeviceId);
         }
-        if (hasPairingCode && pairingCode.length() == 6) {
+        if (hasPairingCode && pairingCode.length() == 3) {
             editor.putString("pairingCode", pairingCode);
             editor.putString("cloudPairingCode", pairingCode);
         }
@@ -4898,7 +4890,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     syncTelemetryToPhone();
                     sendToPhone("/archery101010/ping", "{\"type\":\"PING\"}", false);
                     sendToPhone("{\"type\":\"REQUEST_STATE\"}");
-                    if (hasPairingCode && pairingCode.length() == 6) {
+                    if (hasPairingCode && pairingCode.length() == 3) {
                         if (isTerminalCloudErrorStatus()) {
                             cloudLinkStatus = "LINKING";
                         }
@@ -4922,11 +4914,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     return;
                 }
             } else if (screenIndex == 4) {
-                for (int di = 0; di < 6; di++) {
+                for (int di = 0; di < 3; di++) {
                     if (digitBoxes[di].contains(x, y)) {
+                        boolean wasEditing = isEditingCode;
                         isEditingCode = true;
                         syncBackNavigationCallback();
-                        if (editDigitPos == di) {
+                        if (wasEditing && editDigitPos == di) {
                             adjustSelectedCodeDigit(1);
                         } else {
                             editDigitPos = di;
@@ -4944,7 +4937,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 if (btnCloudMid.contains(x, y)) {
                     isEditingCode = true;
                     syncBackNavigationCallback();
-                    editDigitPos = (editDigitPos + 1) % 6;
+                    editDigitPos = (editDigitPos + 1) % 3;
                     markUserActivity(true);
                     triggerHaptic(20);
                     invalidate();
@@ -6097,7 +6090,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     || "NO_NET".equals(cloudLinkStatus));
             boolean isConnectedBanner = isCloudSynced || (bluetoothDirectActive && !isEditingCode && !"LINKING".equals(cloudLinkStatus));
             if (isEditingCode) {
-                headerPill = tr("DÍGITO ", "DIGIT ") + (editDigitPos + 1) + "/6";
+                headerPill = tr("DÍGITO ", "DIGIT ") + (editDigitPos + 1) + "/3";
                 useYellowPill = true;
             } else if ("LINKING".equals(cloudLinkStatus) && !bluetoothDirectActive) {
                 headerPill = tr("VINCULANDO", "LINKING");
@@ -6155,31 +6148,31 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             paint.setColor(Color.WHITE);
             drawCenteredText(canvas, headerPill, btnToggleDetector.centerX(), btnToggleDetector.centerY());
 
-            // 6 Large Tactile Digit Cells centered in widest equatorial band
-            float dBoxW = 25.5f * scale * wMult;
-            float dBoxH = 42f * scale;
-            float dGap = 3.5f * scale;
-            float dTotalW = (dBoxW * 6f) + (dGap * 5f);
+            // 3 Large Tactile Digit Cells centered in widest equatorial band
+            float dBoxW = 44f * scale * wMult;
+            float dBoxH = 44f * scale;
+            float dGap = 7f * scale;
+            float dTotalW = (dBoxW * 3f) + (dGap * 2f);
             float dStartX = cx - (dTotalW / 2f);
-            float dStartY = 62f * scale;
+            float dStartY = 60f * scale;
 
-            for (int di = 0; di < 6; di++) {
+            for (int di = 0; di < 3; di++) {
                 float dx = dStartX + di * (dBoxW + dGap);
                 digitBoxes[di].set(dx, dStartY, dx + dBoxW, dStartY + dBoxH);
                 boolean isSel = (di == editDigitPos);
 
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(isSel ? Color.parseColor("#08192B") : Color.parseColor("#0B0E15"));
-                canvas.drawRoundRect(digitBoxes[di], 6f * scale, 6f * scale, paint);
+                canvas.drawRoundRect(digitBoxes[di], 8f * scale, 8f * scale, paint);
 
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth((isSel ? 1.6f : 1.1f) * scale);
                 paint.setColor(isSel ? Color.parseColor("#00BFFF") : Color.parseColor("#FFE500"));
-                canvas.drawRoundRect(digitBoxes[di], 6f * scale, 6f * scale, paint);
+                canvas.drawRoundRect(digitBoxes[di], 8f * scale, 8f * scale, paint);
                 paint.setStyle(Paint.Style.FILL);
 
                 paint.setTypeface(outfitExtraBold);
-                paint.setTextSize(18f * scale);
+                paint.setTextSize(20f * scale);
                 paint.setColor(isSel ? Color.WHITE : Color.parseColor("#FFE500"));
                 drawCenteredText(canvas, String.valueOf(pairingDigits[di]), digitBoxes[di].centerX(), digitBoxes[di].centerY());
             }
