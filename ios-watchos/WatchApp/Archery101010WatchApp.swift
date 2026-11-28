@@ -2601,11 +2601,11 @@ struct ArcheryWatchPagerView: View {
 
     var body: some View {
         TabView(selection: $vm.screenIndex) {
-            CounterWatchScreen(vm: vm).tag(0)
-            ScorePadWatchScreen(vm: vm).tag(1)
-            BiometricsWatchScreen(vm: vm).tag(2)
-            SummaryWatchScreen(vm: vm).tag(3)
-            CloudCodeWatchScreen(vm: vm).tag(4)
+            CloudCodeWatchScreen(vm: vm).tag(0)
+            CounterWatchScreen(vm: vm).tag(1)
+            ScorePadWatchScreen(vm: vm).tag(2)
+            BiometricsWatchScreen(vm: vm).tag(3)
+            SummaryWatchScreen(vm: vm).tag(4)
         }
         .tabViewStyle(.page)
         .onAppear { vm.markUserActivity(isWriteAction: false) }

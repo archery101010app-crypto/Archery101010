@@ -1146,7 +1146,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 toggleManualAnalysisFromWatchHardware();
                 return true;
             }
-            if (screenIndex == 0 && canvasView != null) {
+            if (screenIndex == 1 && canvasView != null) {
                 long now = System.currentTimeMillis();
                 if (now - lastPhysicalButtonToggleMs >= 320L) {
                     lastPhysicalButtonToggleMs = now;
@@ -1155,7 +1155,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 }
                 return true;
             }
-            if (screenIndex == 4) {
+            if (screenIndex == 0) {
                 long now = System.currentTimeMillis();
                 if (now - lastPhysicalButtonToggleMs >= 300L) {
                     lastPhysicalButtonToggleMs = now;
@@ -1203,7 +1203,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 if (now - lastRotaryActionMs >= 160L) {
                     lastRotaryActionMs = now;
                     int dir = delta > 0f ? 1 : -1;
-                    if (screenIndex == 4 && !analysisMode) {
+                    if (screenIndex == 0 && !analysisMode) {
                         adjustSelectedCodeDigit(dir);
                         return true;
                     }
@@ -4620,7 +4620,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 isEditingCode = false;
                 screenIndex = (screenIndex + 1) % 5;
             } else {
-                if (screenIndex == 4 && isEditingCode) {
+                if (screenIndex == 0 && isEditingCode) {
                     isEditingCode = false;
                 } else {
                     screenIndex = (screenIndex + 4) % 5;
@@ -4787,6 +4787,44 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             }
 
             if (screenIndex == 0) {
+                for (int di = 0; di < 3; di++) {
+                    if (digitBoxes[di].contains(x, y)) {
+                        boolean wasEditing = isEditingCode;
+                        isEditingCode = true;
+                        syncBackNavigationCallback();
+                        if (wasEditing && editDigitPos == di) {
+                            adjustSelectedCodeDigit(1);
+                        } else {
+                            editDigitPos = di;
+                            markUserActivity(true);
+                            triggerHaptic(20);
+                            invalidate();
+                        }
+                        return;
+                    }
+                }
+                if (btnLeftPrimary.contains(x, y)) {
+                    adjustSelectedCodeDigit(-1);
+                    return;
+                }
+                if (btnCloudMid.contains(x, y)) {
+                    isEditingCode = true;
+                    syncBackNavigationCallback();
+                    editDigitPos = (editDigitPos + 1) % 3;
+                    markUserActivity(true);
+                    triggerHaptic(20);
+                    invalidate();
+                    return;
+                }
+                if (btnRightSecondary.contains(x, y)) {
+                    adjustSelectedCodeDigit(1);
+                    return;
+                }
+                if (btnCloudSave.contains(x, y)) {
+                    commitPairingDigits();
+                    return;
+                }
+            } else if (screenIndex == 1) {
                 // Deliberate +1 Button ONLY (prevents accidental sleeve/quiver/shaft screen touches on 0000 chassis)
                 if (btnLeftPrimary.contains(x, y)) {
                     incrementArrowManually();
@@ -4797,17 +4835,17 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     decrementArrowManually();
                     return;
                 }
-                // Center Km/Kcal telemetry tap jumps to Metrics Screen (Screen 2)
+                // Center Km/Kcal telemetry tap jumps to Metrics Screen (Screen 3)
                 if (btnCenterMetrics.contains(x, y)) {
                     markUserActivity(false);
                     triggerHaptic(20);
-                    screenIndex = 2;
+                    screenIndex = 3;
                     syncBackNavigationCallback();
                     requestLayout();
                     invalidate();
                     return;
                 }
-            } else if (screenIndex == 1) {
+            } else if (screenIndex == 2) {
                 for (int i = 0; i < 12; i++) {
                     if (scoreButtons[i].contains(x, y)) {
                         if (currentEndArrows.size() >= syncedArrowsPerEnd) {
@@ -4876,7 +4914,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     }
                     return;
                 }
-            } else if (screenIndex == 2) {
+            } else if (screenIndex == 3) {
                 if (btnHeartRateAction.contains(x, y)) {
                     markUserActivity(true);
                     triggerHaptic(25);
@@ -4899,7 +4937,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     invalidate();
                     return;
                 }
-            } else if (screenIndex == 3) {
+            } else if (screenIndex == 4) {
                 if (btnLeftPrimary.contains(x, y)) {
                     markUserActivity(true);
                     triggerHaptic(70);
@@ -4907,48 +4945,10 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     lastFinishedSessionId = currentSessionId;
                     sendToPhone("{\"type\":\"FINISH_SESSION_FROM_WATCH\"}");
                     resetWatchSessionCounters(true);
-                    screenIndex = 0;
+                    screenIndex = 1;
                     syncBackNavigationCallback();
                     requestLayout();
                     invalidate();
-                    return;
-                }
-            } else if (screenIndex == 4) {
-                for (int di = 0; di < 3; di++) {
-                    if (digitBoxes[di].contains(x, y)) {
-                        boolean wasEditing = isEditingCode;
-                        isEditingCode = true;
-                        syncBackNavigationCallback();
-                        if (wasEditing && editDigitPos == di) {
-                            adjustSelectedCodeDigit(1);
-                        } else {
-                            editDigitPos = di;
-                            markUserActivity(true);
-                            triggerHaptic(20);
-                            invalidate();
-                        }
-                        return;
-                    }
-                }
-                if (btnLeftPrimary.contains(x, y)) {
-                    adjustSelectedCodeDigit(-1);
-                    return;
-                }
-                if (btnCloudMid.contains(x, y)) {
-                    isEditingCode = true;
-                    syncBackNavigationCallback();
-                    editDigitPos = (editDigitPos + 1) % 3;
-                    markUserActivity(true);
-                    triggerHaptic(20);
-                    invalidate();
-                    return;
-                }
-                if (btnRightSecondary.contains(x, y)) {
-                    adjustSelectedCodeDigit(1);
-                    return;
-                }
-                if (btnCloudSave.contains(x, y)) {
-                    commitPairingDigits();
                     return;
                 }
             }
@@ -5118,15 +5118,15 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             }
 
             if (screenIndex == 0) {
-                drawCounterScreen(canvas, cx, scale, isRound, wMult);
-            } else if (screenIndex == 1) {
-                drawScorePadScreen(canvas, cx, scale, isRound, wMult);
-            } else if (screenIndex == 2) {
-                drawBiometricsScreen(canvas, cx, scale, isRound, wMult);
-            } else if (screenIndex == 3) {
-                drawSummaryScreen(canvas, cx, scale, isRound, wMult);
-            } else {
                 drawCloudCodeScreen(canvas, cx, scale, isRound, wMult);
+            } else if (screenIndex == 1) {
+                drawCounterScreen(canvas, cx, scale, isRound, wMult);
+            } else if (screenIndex == 2) {
+                drawScorePadScreen(canvas, cx, scale, isRound, wMult);
+            } else if (screenIndex == 3) {
+                drawBiometricsScreen(canvas, cx, scale, isRound, wMult);
+            } else {
+                drawSummaryScreen(canvas, cx, scale, isRound, wMult);
             }
 
             // Bottom Pill Pager Dots (y = 223f on virtual 240f grid)

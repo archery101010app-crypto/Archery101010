@@ -49,7 +49,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.181";
+    hidden const BOOT_GUARD_VER = "2.182";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -204,7 +204,7 @@ class Archery101010WatchApp extends Application.AppBase {
 class Archery101010WatchView extends WatchUi.View {
     private var mApp as Archery101010WatchApp;
 
-    public var screenIdx as Lang.Number = 0; // 0: Counter, 1: Scorepad, 2: Biometrics, 3: Summary, 4: Cloud Link
+    public var screenIdx as Lang.Number = 0; // 0: Cloud Link, 1: Counter, 2: Scorepad, 3: Biometrics, 4: Summary
     public var arrowsCount as Lang.Number = 0;
     public var totalScore as Lang.Number = 0;
     public var roundScoreMax as Lang.Number = 0;
@@ -1185,12 +1185,12 @@ class Archery101010WatchView extends WatchUi.View {
                     mLastCloudPollMs = now;
                 }
                 if (!mLinkReqPublished && !mLinkReqInFlight) {
-                    if (screenIdx == 4 && (mLastCloudPollMs == 0 || (now - mLastCloudPollMs) >= 3500)) {
+                    if (screenIdx == 0 && (mLastCloudPollMs == 0 || (now - mLastCloudPollMs) >= 3500)) {
                         mLastCloudPollMs = now;
                         publishWatchLinkRequest();
                     }
                 } else if (mLinkReqPublished && !mLinkReqInFlight) {
-                    var reqPollGap = (screenIdx == 4) ? 3000 : 6000;
+                    var reqPollGap = (screenIdx == 0) ? 3000 : 6000;
                     if ((now - mLastCloudPollMs) >= reqPollGap) {
                         mLastCloudPollMs = now;
                         if (now >= mLinkReqPublishedMs && (now - mLinkReqPublishedMs) >= 780000) {
@@ -2598,7 +2598,7 @@ class Archery101010WatchView extends WatchUi.View {
         }
         if (responseCode == 403 || responseCode == 404) {
             mLinkReqPublished = false;
-            if (screenIdx == 4) {
+            if (screenIdx == 0) {
                 generateFreshWatchLinkCode();
                 publishWatchLinkRequest();
             }
@@ -4027,18 +4027,18 @@ class Archery101010WatchView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);
         dc.clear();
 
-        if (screenIdx == 0 && analysisMode) {
-            drawScreen0Analysis(dc, w, h, s, isMono, now);
-        } else if (screenIdx == 0) {
-            drawScreen0Counter(dc, w, h, s, isMono, now);
-        } else if (screenIdx == 1) {
-            drawScreen1Scorepad(dc, w, h, s, isMono);
-        } else if (screenIdx == 2) {
-            drawScreen2Biometrics(dc, w, h, s, isMono);
-        } else if (screenIdx == 3) {
-            drawScreen3Summary(dc, w, h, s, isMono, now);
-        } else {
+        if (screenIdx == 0) {
             drawScreen4Pairing(dc, w, h, s, isMono);
+        } else if (screenIdx == 1 && analysisMode) {
+            drawScreen0Analysis(dc, w, h, s, isMono, now);
+        } else if (screenIdx == 1) {
+            drawScreen0Counter(dc, w, h, s, isMono, now);
+        } else if (screenIdx == 2) {
+            drawScreen1Scorepad(dc, w, h, s, isMono);
+        } else if (screenIdx == 3) {
+            drawScreen2Biometrics(dc, w, h, s, isMono);
+        } else {
+            drawScreen3Summary(dc, w, h, s, isMono, now);
         }
 
         drawPagerDots(dc, w, h, s, isMono);
@@ -4055,12 +4055,20 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
 
     function onSelect() {
         mView.mConfirmExitUntilMs = 0;
-        if (mView.screenIdx == 0 && mView.analysisMode) {
+        if (mView.screenIdx == 0) {
+            if (mView.isCloudSynced) {
+                mView.markUserActivity(true);
+                mView.sendTelemetryPing();
+                WatchUi.requestUpdate();
+            } else {
+                mView.regenerateWatchLinkCode();
+            }
+        } else if (mView.screenIdx == 1 && mView.analysisMode) {
             mView.toggleManualAnalysisFromHardware();
-        } else if (mView.screenIdx == 0) {
-            mView.incrementArrow(1, false);
         } else if (mView.screenIdx == 1) {
-            // AUD-GAR-04: First Select enters cursor mode on Screen 1; subsequent Selects execute X..M, BORRAR (12), or SIG. TANDA (13)
+            mView.incrementArrow(1, false);
+        } else if (mView.screenIdx == 2) {
+            // AUD-GAR-04: First Select enters cursor mode on Scorepad; subsequent Selects execute X..M, BORRAR (12), or SIG. TANDA (13)
             if (!mView.isPadCursorActive) {
                 mView.isPadCursorActive = true;
                 mView.markUserActivity(true);
@@ -4074,26 +4082,18 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             } else if (mView.selectedScoreIdx == 13) {
                 mView.advanceNextEnd();
             }
-        } else if (mView.screenIdx == 2) {
+        } else if (mView.screenIdx == 3) {
             mView.markUserActivity(true);
             mView.sendTelemetryPing();
-        } else if (mView.screenIdx == 3) {
-            mView.requestSafeFinishSession();
         } else if (mView.screenIdx == 4) {
-            if (mView.isCloudSynced) {
-                mView.markUserActivity(true);
-                mView.sendTelemetryPing();
-                WatchUi.requestUpdate();
-            } else {
-                mView.regenerateWatchLinkCode();
-            }
+            mView.requestSafeFinishSession();
         }
         return true;
     }
 
     function onNextPage() {
         mView.mConfirmExitUntilMs = 0;
-        if (mView.screenIdx == 1 && mView.isPadCursorActive) {
+        if (mView.screenIdx == 2 && mView.isPadCursorActive) {
             mView.selectedScoreIdx = (mView.selectedScoreIdx + 1) % 14;
             mView.markUserActivity(true);
             mView.safeVibrate([new Attention.VibeProfile(30, 20)]);
@@ -4111,7 +4111,7 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
 
     function onPreviousPage() {
         mView.mConfirmExitUntilMs = 0;
-        if (mView.screenIdx == 1 && mView.isPadCursorActive) {
+        if (mView.screenIdx == 2 && mView.isPadCursorActive) {
             mView.selectedScoreIdx = (mView.selectedScoreIdx + 13) % 14;
             mView.markUserActivity(true);
             mView.safeVibrate([new Attention.VibeProfile(30, 20)]);
@@ -4139,7 +4139,7 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             WatchUi.requestUpdate();
             return true;
         } else if (dir == WatchUi.SWIPE_RIGHT) {
-            if (mView.screenIdx == 1 && mView.isPadCursorActive) {
+            if (mView.screenIdx == 2 && mView.isPadCursorActive) {
                 mView.isPadCursorActive = false;
             } else {
                 mView.mConfirmFinishUntilMs = 0;
@@ -4155,13 +4155,13 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
 
     function onBack() {
         var now = System.getTimer();
-        if (mView.screenIdx == 1 && mView.isPadCursorActive) {
+        if (mView.screenIdx == 2 && mView.isPadCursorActive) {
             mView.isPadCursorActive = false;
             mView.markUserActivity(false);
             WatchUi.requestUpdate();
             return true;
         }
-        if (mView.screenIdx == 3 && ((mView.mConfirmFinishUntilMs > 0 && now < mView.mConfirmFinishUntilMs) || (mView.mConfirmResetUntilMs > 0 && now < mView.mConfirmResetUntilMs))) {
+        if (mView.screenIdx == 4 && ((mView.mConfirmFinishUntilMs > 0 && now < mView.mConfirmFinishUntilMs) || (mView.mConfirmResetUntilMs > 0 && now < mView.mConfirmResetUntilMs))) {
             mView.mConfirmFinishUntilMs = 0;
             mView.mConfirmResetUntilMs = 0;
             WatchUi.requestUpdate();
@@ -4190,13 +4190,13 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
 
     function onMenu() {
         mView.mConfirmExitUntilMs = 0;
-        if (mView.screenIdx == 0 && !mView.analysisMode) {
+        if (mView.screenIdx == 1 && !mView.analysisMode) {
             if (mView.arrowsCount > 0) {
                 mView.incrementArrow(-1, false);
             }
             return true;
         }
-        if (mView.screenIdx == 1) {
+        if (mView.screenIdx == 2) {
             if (!mView.isPadCursorActive) {
                 mView.isPadCursorActive = true;
                 mView.selectedScoreIdx = 12; // Jump directly to BORRAR / SIG. TANDA actions
@@ -4209,7 +4209,7 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             WatchUi.requestUpdate();
             return true;
         }
-        if (mView.screenIdx == 3) {
+        if (mView.screenIdx == 4) {
             mView.requestSafeResetSession();
             return true;
         }
@@ -4242,7 +4242,18 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             return true;
         }
 
-        if (mView.screenIdx == 0 && mView.analysisMode) {
+        if (mView.screenIdx == 0) {
+            if (ty >= (mView.lastPairSaveY - 6) && ty <= (mView.lastPairSaveY + mView.lastPairSaveH + 8)) {
+                if (mView.isCloudSynced) {
+                    mView.markUserActivity(true);
+                    mView.sendTelemetryPing();
+                    WatchUi.requestUpdate();
+                } else {
+                    mView.regenerateWatchLinkCode();
+                }
+                return true;
+            }
+        } else if (mView.screenIdx == 1 && mView.analysisMode) {
             if (ty >= (114.0 * s) && ty <= (162.0 * s)) {
                 if (tx < (cx - (2.5 * s))) {
                     mView.startManualAnalysis(true);
@@ -4252,7 +4263,7 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
                     return true;
                 }
             }
-        } else if (mView.screenIdx == 0) {
+        } else if (mView.screenIdx == 1) {
             if (ty >= (114.0 * s) && ty <= (160.0 * s)) {
                 if (tx < (cx - (2.5 * s))) {
                     if (mView.arrowsCount > 0) {
@@ -4266,12 +4277,12 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
                     return true;
                 }
             } else if (ty > (160.0 * s) && ty < (h - (28.0 * s))) {
-                mView.screenIdx = 2;
+                mView.screenIdx = 3;
                 mView.markUserActivity(false);
                 WatchUi.requestUpdate();
                 return true;
             }
-        } else if (mView.screenIdx == 1) {
+        } else if (mView.screenIdx == 2) {
             var kStartX = mView.lastPadStartX;
             var kStartY = mView.lastPadStartY;
             var keyW = mView.lastKeyW;
@@ -4301,27 +4312,16 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
                 }
                 return true;
             }
-        } else if (mView.screenIdx == 2) {
+        } else if (mView.screenIdx == 3) {
             mView.markUserActivity(true);
             mView.sendTelemetryPing();
             return true;
-        } else if (mView.screenIdx == 3) {
+        } else if (mView.screenIdx == 4) {
             if (ty >= (mView.lastCtaY - 4) && ty <= (mView.lastCtaY + mView.lastCtaH + 6)) {
                 if (tx < cx) {
                     mView.requestSafeResetSession();
                 } else {
                     mView.requestSafeFinishSession();
-                }
-                return true;
-            }
-        } else if (mView.screenIdx == 4) {
-            if (ty >= (mView.lastPairSaveY - 6) && ty <= (mView.lastPairSaveY + mView.lastPairSaveH + 8)) {
-                if (mView.isCloudSynced) {
-                    mView.markUserActivity(true);
-                    mView.sendTelemetryPing();
-                    WatchUi.requestUpdate();
-                } else {
-                    mView.regenerateWatchLinkCode();
                 }
                 return true;
             }
