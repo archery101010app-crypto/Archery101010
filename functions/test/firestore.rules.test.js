@@ -154,6 +154,93 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
     await assertSucceeds(deleteDoc(doc(ownerDb, "watch_pairings", "482")));
   });
 
+  it("AUD-FB-01: watch_link_requests + watch_sessions full reverse-pairing flow succeeds under 1000-expression limit", async () => {
+    const ownerUid = "u-watch-owner-rev";
+    const ownerHash = sha256Hex(ownerUid);
+    const sessionToken = "tok_" + "c".repeat(40);
+    const now = Date.now();
+    const ownerDb = authedDb(ownerUid);
+    const anonDb = unauthedDb();
+
+    // 1. Watch creates PENDING watch_link_requests/368
+    await assertSucceeds(
+      setDoc(doc(anonDb, "watch_link_requests", "368"), {
+        code: "368",
+        watchDeviceId: "GARMIN-fa363b42b6c52365e1fb1339eb7b1fe9d550292b",
+        watchSource: "GARMIN_CIQ",
+        status: "PENDING",
+        sessionToken: "",
+        ownerHash: "",
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: now + 840_000
+      })
+    );
+
+    // 2. Phone creates watch_sessions/{token} with full buildPhoneCloudSessionFields
+    const fullSessionFields = {
+      sessionToken,
+      pairingCode: "869",
+      userId: ownerUid,
+      sessionId: "LIVE",
+      sessionActive: true,
+      arrowsCount: 0,
+      totalScore: 0,
+      roundScoreMax: 720,
+      distanceM: 18,
+      arrowsPerEnd: 6,
+      currentEnd: 1,
+      totalEnds: 12,
+      currentEndArrows: [],
+      stepsCount: 0,
+      distanceWalkedM: 0,
+      caloriesBurnedKcal: 0,
+      autoDetectEnabled: false,
+      sensitivityLevel: 1,
+      bowPoundageLbs: 36,
+      bowType: "Recurve",
+      practiceType: "Práctica",
+      analysisMode: false,
+      updatedAt: now,
+      expiresAt: now + 70 * 60 * 60 * 1000
+    };
+    await assertSucceeds(setDoc(doc(ownerDb, "watch_sessions", sessionToken), fullSessionFields));
+
+    // 3. Phone reads watch_link_requests/368, updates watch_sessions/{token}, and approves watch_link_requests/368
+    await assertSucceeds(getDoc(doc(ownerDb, "watch_link_requests", "368")));
+    await assertSucceeds(
+      setDoc(
+        doc(ownerDb, "watch_sessions", sessionToken),
+        {
+          ...fullSessionFields,
+          watchDeviceId: "GARMIN-fa363b42b6c52365e1fb1339eb7b1fe9d550292b",
+          pairingCode: "368"
+        },
+        { merge: true }
+      )
+    );
+    await assertSucceeds(
+      updateDoc(doc(ownerDb, "watch_link_requests", "368"), {
+        status: "APPROVED",
+        sessionToken,
+        ownerHash,
+        approvedAt: now,
+        updatedAt: now,
+        expiresAt: now + 840_000
+      })
+    );
+
+    // 4. Watch reads approved request and claims (scrubs sessionToken)
+    await assertSucceeds(getDoc(doc(anonDb, "watch_link_requests", "368")));
+    await assertSucceeds(
+      updateDoc(doc(anonDb, "watch_link_requests", "368"), {
+        status: "CLAIMED",
+        sessionToken: "",
+        updatedAt: now + 1000
+      })
+    );
+  });
+
   it("AUD-FB-01: watch_sessions/{sessionToken} blocks short pairing IDs, restricts watch updates & binds watchDeviceId", async () => {
     const ownerUid = "u-owner";
     const token = "sess_" + "B9".repeat(20);

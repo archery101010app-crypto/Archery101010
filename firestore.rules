@@ -1421,12 +1421,12 @@ service cloud.firestore {
             'watchHeartbeatAt', 'calibrateZeroAt', 'zeroGravityVec',
             'analysisShotJson', 'payload'
           ]) &&
-          validOptionalString(cmd, 'type', 1, 40) &&
-          validOptionalNumber(cmd, 'delta', -20, 20) &&
-          validOptionalNumber(cmd, 'totalScore', 0, 100000) &&
-          validOptionalNumber(cmd, 'sensitivityLevel', 0, 10) &&
-          validOptionalNumber(cmd, 'heartRateBpm', 0, 260) &&
-          validOptionalString(cmd, 'analysisShotJson', 0, 3500) &&
+          (!('type' in cmd) || cmd.type == null || (cmd.type is string && cmd.type.size() <= 40)) &&
+          (!('delta' in cmd) || cmd.delta == null || (cmd.delta is number && cmd.delta >= -20 && cmd.delta <= 20)) &&
+          (!('totalScore' in cmd) || cmd.totalScore == null || (cmd.totalScore is number && cmd.totalScore >= 0 && cmd.totalScore <= 100000)) &&
+          (!('sensitivityLevel' in cmd) || cmd.sensitivityLevel == null || (cmd.sensitivityLevel is number && cmd.sensitivityLevel >= 0 && cmd.sensitivityLevel <= 10)) &&
+          (!('heartRateBpm' in cmd) || cmd.heartRateBpm == null || (cmd.heartRateBpm is number && cmd.heartRateBpm >= 0 && cmd.heartRateBpm <= 260)) &&
+          (!('analysisShotJson' in cmd) || cmd.analysisShotJson == null || (cmd.analysisShotJson is string && cmd.analysisShotJson.size() <= 3500)) &&
           (!('payload' in cmd) || isValidWatchCmdPayload(cmd.payload))
         );
     }
@@ -1442,20 +1442,13 @@ service cloud.firestore {
         (resource.data.get('watchDeviceId', '') == '' ||
           data.get('watchDeviceId', '') == resource.data.watchDeviceId) &&
         (!('lastWatchCmd' in data) || isValidWatchCmd(data.lastWatchCmd)) &&
-        validOptionalString(data, 'lastWatchCmdId', 0, 128) &&
-        validOptionalNumber(data, 'lastWatchCmdSeq', 0, 1000000000) &&
-        validOptionalNumber(data, 'watchStepsCount', 0, 1000000) &&
-        validOptionalNumber(data, 'watchDistanceM', 0, 1000000) &&
-        validOptionalNumber(data, 'watchCaloriesKcal', 0, 100000) &&
-        validOptionalNumber(data, 'watchHeartRateBpm', 0, 260) &&
-        validOptionalNumber(data, 'watchAvgHeartRateBpm', 0, 260) &&
-        validOptionalNumber(data, 'watchMaxHeartRateBpm', 0, 260) &&
-        validOptionalNumberOrTimestamp(data, 'watchHeartbeatAt') &&
-        validOptionalNumberOrTimestamp(data, 'calibrateZeroAt') &&
+        (!('lastWatchCmdId' in data) || data.lastWatchCmdId == null || (data.lastWatchCmdId is string && data.lastWatchCmdId.size() <= 128)) &&
+        (!('watchHeartRateBpm' in data) || data.watchHeartRateBpm == null || (data.watchHeartRateBpm is number && data.watchHeartRateBpm >= 0 && data.watchHeartRateBpm <= 260)) &&
+        (!('watchAvgHeartRateBpm' in data) || data.watchAvgHeartRateBpm == null || (data.watchAvgHeartRateBpm is number && data.watchAvgHeartRateBpm >= 0 && data.watchAvgHeartRateBpm <= 260)) &&
+        (!('watchMaxHeartRateBpm' in data) || data.watchMaxHeartRateBpm == null || (data.watchMaxHeartRateBpm is number && data.watchMaxHeartRateBpm >= 0 && data.watchMaxHeartRateBpm <= 260)) &&
         (!('zeroGravityVec' in data) || isValidZeroGravityVec(data.zeroGravityVec)) &&
-        validOptionalString(data, 'watchSource', 0, 60) &&
-        validOptionalString(data, 'watchDeviceId', 0, 80) &&
-        validOptionalDateOrTimestamp(data, 'updatedAt');
+        (!('watchSource' in data) || data.watchSource == null || (data.watchSource is string && data.watchSource.size() <= 60)) &&
+        (!('watchDeviceId' in data) || data.watchDeviceId == null || (data.watchDeviceId is string && data.watchDeviceId.size() <= 80));
     }
 
     function isValidWatchPairing(data, pairingCode) {
@@ -1570,8 +1563,6 @@ service cloud.firestore {
     }
 
     function isValidWatchSession(data, sessionToken) {
-      let exp = data.get('expiresAt', null);
-      let ttl = data.get('expireAt', null);
       return sessionToken.matches('^[A-Za-z0-9_-]{32,64}$') &&
         data.keys().hasAll(['userId', 'expiresAt']) &&
         data.keys().size() <= 55 &&
@@ -1590,60 +1581,26 @@ service cloud.firestore {
           'watchSource', 'watchDeviceId', 'watchTokenHash', 'pairingOpenUntil',
           'lastShotTimestamp', 'createdAt', 'updatedAt', 'expiresAt', 'expireAt'
         ]) &&
-        (data.get('sessionToken', null) == null ||
-          (data.sessionToken is string && data.sessionToken == sessionToken)) &&
-        (data.get('pairingCode', null) == null ||
+        (!('sessionToken' in data) || data.sessionToken == null || data.sessionToken == sessionToken) &&
+        (!('pairingCode' in data) || data.pairingCode == null ||
           (data.pairingCode is string && data.pairingCode.matches('^([0-9]{3}|[0-9]{6})$'))) &&
-        validString(data.userId, 1, 128) &&
-        exp != null &&
-        validOptionalNumberOrTimestamp(data, 'expiresAt') &&
-        (ttl == null || ttl is timestamp) &&
-        validOptionalString(data, 'watchTokenHash', 0, 128) &&
-        validOptionalNumberOrTimestamp(data, 'pairingOpenUntil') &&
-        validOptionalNumber(data, 'arrowsCount', 0, 10000) &&
-        validOptionalNumber(data, 'totalScore', 0, 100000) &&
-        validOptionalNumber(data, 'roundScoreMax', 0, 100000) &&
-        validOptionalNumber(data, 'currentEnd', 0, 1000) &&
-        validOptionalNumber(data, 'totalEnds', 0, 1000) &&
-        validOptionalNumber(data, 'endsCount', 0, 1000) &&
-        validOptionalNumber(data, 'completedEnds', 0, 1000) &&
-        validOptionalNumber(data, 'currentEndIndex', 0, 1000) &&
-        validOptionalNumber(data, 'arrowsPerEnd', 0, 100) &&
-        validOptionalNumber(data, 'distanceM', 0, 500) &&
-        validOptionalNumber(data, 'gpsDistanceM', 0, 1000000) &&
-        validOptionalNumber(data, 'stepsCount', 0, 1000000) &&
-        validOptionalNumber(data, 'distanceWalkedM', 0, 1000000) &&
-        validOptionalNumber(data, 'caloriesBurnedKcal', 0, 100000) &&
-        validOptionalNumber(data, 'activeKcal', 0, 100000) &&
-        validOptionalNumber(data, 'sensitivityLevel', 0, 10) &&
-        validOptionalNumber(data, 'bowPoundageLbs', 0, 200) &&
-        validOptionalNumber(data, 'lastWatchCmdSeq', 0, 1000000000) &&
-        validOptionalNumber(data, 'watchStepsCount', 0, 1000000) &&
-        validOptionalNumber(data, 'watchDistanceM', 0, 1000000) &&
-        validOptionalNumber(data, 'watchCaloriesKcal', 0, 100000) &&
-        validOptionalNumber(data, 'watchHeartRateBpm', 0, 260) &&
-        validOptionalNumber(data, 'watchAvgHeartRateBpm', 0, 260) &&
-        validOptionalNumber(data, 'watchMaxHeartRateBpm', 0, 260) &&
-        validOptionalNumberOrTimestamp(data, 'watchHeartbeatAt') &&
-        validOptionalNumberOrTimestamp(data, 'calibrateZeroAt') &&
-        isValidZeroGravityVec(data.get('zeroGravityVec', null)) &&
-        validOptionalDateOrTimestamp(data, 'lastShotTimestamp') &&
-        validOptionalDateOrTimestamp(data, 'createdAt') &&
-        validOptionalDateOrTimestamp(data, 'updatedAt') &&
-        validOptionalString(data, 'sessionId', 0, 128) &&
-        validOptionalBool(data, 'sessionActive') &&
-        validOptionalBool(data, 'gpsActive') &&
-        validOptionalBool(data, 'autoDetectEnabled') &&
-        validOptionalBool(data, 'watchConnected') &&
-        validOptionalBool(data, 'analysisMode') &&
-        validOptionalString(data, 'analysisCalibrationJson', 0, 1000) &&
-        validOptionalString(data, 'practiceType', 0, 60) &&
-        validOptionalString(data, 'bowType', 0, 40) &&
-        validOptionalList(data, 'currentEndArrows', 30) &&
-        (!('lastWatchCmd' in data) || isValidWatchCmd(data.lastWatchCmd)) &&
-        validOptionalString(data, 'lastWatchCmdId', 0, 128) &&
-        validOptionalString(data, 'watchSource', 0, 60) &&
-        validOptionalString(data, 'watchDeviceId', 0, 80);
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        (data.expiresAt is number || data.expiresAt is timestamp) &&
+        (!('expireAt' in data) || data.expireAt == null || data.expireAt is timestamp) &&
+        (!('sessionId' in data) || data.sessionId == null || (data.sessionId is string && data.sessionId.size() <= 128)) &&
+        (!('watchDeviceId' in data) || data.watchDeviceId == null || (data.watchDeviceId is string && data.watchDeviceId.size() <= 80)) &&
+        (!('watchSource' in data) || data.watchSource == null || (data.watchSource is string && data.watchSource.size() <= 60)) &&
+        (!('watchTokenHash' in data) || data.watchTokenHash == null || (data.watchTokenHash is string && data.watchTokenHash.size() <= 128)) &&
+        (!('analysisCalibrationJson' in data) || data.analysisCalibrationJson == null || (data.analysisCalibrationJson is string && data.analysisCalibrationJson.size() <= 1000)) &&
+        (!('practiceType' in data) || data.practiceType == null || (data.practiceType is string && data.practiceType.size() <= 60)) &&
+        (!('bowType' in data) || data.bowType == null || (data.bowType is string && data.bowType.size() <= 40)) &&
+        (!('lastWatchCmdId' in data) || data.lastWatchCmdId == null || (data.lastWatchCmdId is string && data.lastWatchCmdId.size() <= 128)) &&
+        (!('currentEndArrows' in data) || data.currentEndArrows == null || (data.currentEndArrows is list && data.currentEndArrows.size() <= 30)) &&
+        (!('zeroGravityVec' in data) || data.zeroGravityVec == null || (data.zeroGravityVec is list && data.zeroGravityVec.size() <= 3)) &&
+        (!('watchHeartRateBpm' in data) || data.watchHeartRateBpm == null || (data.watchHeartRateBpm is number && data.watchHeartRateBpm >= 0 && data.watchHeartRateBpm <= 260)) &&
+        (!('arrowsCount' in data) || data.arrowsCount == null || (data.arrowsCount is number && data.arrowsCount >= 0 && data.arrowsCount <= 10000)) &&
+        (!('totalScore' in data) || data.totalScore == null || (data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 100000)) &&
+        (!('lastWatchCmd' in data) || isValidWatchCmd(data.lastWatchCmd));
     }
 
     function isWatchSessionNotExpired(data) {
