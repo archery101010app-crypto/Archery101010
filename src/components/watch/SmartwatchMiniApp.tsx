@@ -21,6 +21,7 @@ import {
   calculateActiveKcal,
   getOrCreatePhoneWatchPairingCode,
   refreshPhoneWatchPairingWindow,
+  approveWatchLinkCode,
   connectWatchClientToPairingCode,
   pauseWatchClientSubscription,
   disconnectWatchClientPairingCode,
@@ -857,6 +858,12 @@ export default function SmartwatchMiniApp({
   const [pairingCode, setPairingCode] = useState<string>("");
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [isRegeneratingCode, setIsRegeneratingCode] = useState<boolean>(false);
+  const [phoneWatchCodeInput, setPhoneWatchCodeInput] = useState<string>("");
+  const [isApprovingWatchLink, setIsApprovingWatchLink] = useState<boolean>(false);
+  const [phoneWatchLinkMsg, setPhoneWatchLinkMsg] = useState<{
+    kind: "idle" | "sent" | "error";
+    text: string;
+  }>({ kind: "idle", text: "" });
   const [cloudStatus, setCloudStatus] = useState<CloudWatchPairingStatus>({
     pairingCode: "",
     cloudConnected: false,
@@ -2323,70 +2330,93 @@ export default function SmartwatchMiniApp({
           </div>
 
           {/* 2. Unified 2-Column Bento Control Strip (Zero walls of text, 100% solid white) */}
-          <div className="w-full grid grid-cols-[1.22fr_0.78fr] gap-[10px]">
-            {/* Left Bento Tile: 6-Digit Pairing Code */}
-            <div className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[12px] py-[11px] flex flex-col justify-between gap-[7px] min-w-0">
+          <div className="w-full grid grid-cols-[1.28fr_0.72fr] gap-[10px]">
+            {/* Left Bento Tile: Smart-TV-Style 3-Digit Watch Link Input */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const clean = phoneWatchCodeInput.replace(/\D/g, "").slice(0, 3);
+                if (clean.length !== 3 || isApprovingWatchLink) return;
+                setIsApprovingWatchLink(true);
+                setPhoneWatchLinkMsg({ kind: "idle", text: "" });
+                const res = await approveWatchLinkCode(clean, auth.currentUser?.uid);
+                setIsApprovingWatchLink(false);
+                if (res.ok) {
+                  setPhoneWatchCodeInput("");
+                  setPhoneWatchLinkMsg({
+                    kind: "sent",
+                    text: tx("Confirmando en reloj", "Confirming on watch")
+                  });
+                  requestWatchAppHeartRate({ force: true });
+                } else if (res.errorCode === "AUTH_REQUIRED") {
+                  setPhoneWatchLinkMsg({
+                    kind: "error",
+                    text: tx("Inicia sesión primero", "Sign in first")
+                  });
+                } else {
+                  setPhoneWatchLinkMsg({
+                    kind: "error",
+                    text: tx("Revisa los 3 dígitos", "Check the 3 digits")
+                  });
+                }
+              }}
+              className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[12px] py-[11px] flex flex-col justify-between gap-[7px] min-w-0"
+            >
               <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[9.5px] font-extrabold tracking-[0.12em] text-white uppercase leading-none">
-                  {tx("CÓDIGO RELOJ", "WATCH CODE")}
+                <span className="text-[9.5px] font-extrabold tracking-[0.11em] text-white uppercase leading-none">
+                  {tx("VINCULAR RELOJ", "LINK WATCH")}
                 </span>
-                <button
-                  type="button"
-                  onClick={handleRegeneratePairingCode}
-                  disabled={isRegeneratingCode || !auth.currentUser?.uid}
-                  className="w-[24px] h-[24px] rounded-[8px] bg-[#121722] border border-white/18 text-white flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition disabled:opacity-40"
-                  title={tx("Generar nuevo código", "Generate new code")}
-                  aria-label={tx("Generar nuevo código de 3 dígitos", "Generate new 3-digit code")}
-                >
-                  <RefreshCw
-                    size={11}
-                    aria-hidden="true"
-                    className={isRegeneratingCode ? "animate-spin" : ""}
-                  />
-                </button>
+                <span className="text-[9px] font-bold uppercase tracking-[0.06em] text-[#FFE500] leading-none">
+                  {tx("3 DÍGITOS", "3 DIGITS")}
+                </span>
               </div>
 
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="font-sans text-[22px] font-black tracking-[0.18em] text-[#FFE500] tabular-nums leading-none">
-                  {pairingCode || "---"}
-                </span>
-                {pairingCode && (
-                  <button
-                    type="button"
-                    onClick={handleCopyPairingCode}
-                    className="w-[26px] h-[26px] rounded-[8px] bg-[#FFE500]/12 border border-[#FFE500]/35 text-[#FFE500] flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition"
-                    title={tx("Copiar código", "Copy code")}
-                    aria-label={`${tx("Copiar código", "Copy code")} ${pairingCode}`}
-                  >
-                    {copiedCode ? (
-                      <Check size={13} aria-hidden="true" className="text-[#00BFFF]" />
-                    ) : (
-                      <Copy size={13} aria-hidden="true" />
-                    )}
-                  </button>
-                )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={3}
+                  value={phoneWatchCodeInput}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, "").slice(0, 3);
+                    setPhoneWatchCodeInput(next);
+                    if (phoneWatchLinkMsg.kind !== "idle") {
+                      setPhoneWatchLinkMsg({ kind: "idle", text: "" });
+                    }
+                  }}
+                  placeholder="000"
+                  aria-label={tx("Código de 3 dígitos del reloj", "3-digit watch code")}
+                  dir="ltr"
+                  className="w-[74px] h-[34px] rounded-[10px] bg-[#06080C] border border-white/16 focus:border-[#00A8F3] text-center font-sans text-[17px] font-black tracking-[0.2em] text-[#FFE500] placeholder:text-white/25 tabular-nums outline-none shrink-0"
+                />
+                <button
+                  type="submit"
+                  disabled={phoneWatchCodeInput.length !== 3 || isApprovingWatchLink}
+                  className="flex-1 h-[34px] px-2 rounded-[10px] bg-[#00A8F3] hover:brightness-105 text-[#020305] text-[10.5px] font-extrabold uppercase tracking-[0.05em] cursor-pointer active:scale-95 transition disabled:opacity-45"
+                >
+                  {isApprovingWatchLink ? tx("Enviando", "Linking") : tx("Vincular", "Link")}
+                </button>
               </div>
 
               <span
                 className={`text-[10.5px] font-semibold leading-tight ${
                   hasCloudWatchLinked
                     ? "text-[#00C853]"
-                    : cloudStatus.cloudSyncError
-                    ? "text-[#FFE500]"
-                    : "text-white"
+                    : phoneWatchLinkMsg.kind === "error"
+                    ? "text-[#FF6B6B]"
+                    : phoneWatchLinkMsg.kind === "sent"
+                    ? "text-[#00A8F3]"
+                    : "text-[#CBD5E1]"
                 }`}
               >
                 {hasCloudWatchLinked
                   ? tx("● Reloj vinculado", "● Watch linked")
-                  : cloudStatus.cloudSyncError === "AUTH_REQUIRED"
-                  ? tx("Inicia sesión", "Sign in first")
-                  : cloudStatus.cloudSyncError
-                  ? tx("Sin red · Reintentar", "Offline · Retry")
-                  : pairingCode
-                  ? tx("Ingresa en tu reloj", "Enter on your watch")
-                  : tx("Generando código", "Preparing code")}
+                  : phoneWatchLinkMsg.kind !== "idle"
+                  ? phoneWatchLinkMsg.text
+                  : tx("Escribe el código del reloj", "Enter code from watch")}
               </span>
-            </div>
+            </form>
 
             {/* Right Bento Tile: Live Heart Rate */}
             <div className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[11px] py-[11px] flex flex-col justify-between gap-[7px] min-w-0">

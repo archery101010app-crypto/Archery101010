@@ -49,7 +49,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.180";
+    hidden const BOOT_GUARD_VER = "2.181";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -247,24 +247,22 @@ class Archery101010WatchView extends WatchUi.View {
     public var mFinishWarnUntilMs as Lang.Number = 0;
     public var mConfirmExitUntilMs as Lang.Number = 0;
 
-    // 3-Digit Pairing -> 256-Bit Session Token Handshake state (AUD-FB-01, AUD-GAR-05)
+    // 3-Digit Watch-Initiated Pairing -> 256-Bit Session Token Handshake state (AUD-FB-01, AUD-GAR-05)
     public var pairingDigits as Lang.Array<Lang.Number> = [1, 0, 0];
     public var hasPairingCode as Lang.Boolean = false;
     public var pairingCode as Lang.String = "";
-    public var mCodeEditedByUser as Lang.Boolean = false;
-    public var isEditingCode as Lang.Boolean = false;
-    public var editDigitPos as Lang.Number = 0;
     public var mCloudSessionToken as Lang.String = "";
     public var mWatchDeviceId as Lang.String = "";
     public var mCloudErrorState as Lang.String = ""; // "", "NO_BLE", "EXPIRED", "INVALID"
-    public var mHandshakeBlockedCode as Lang.String = "";
-    public var mHandshakeInFlight as Lang.Boolean = false;
-    public var mHandshakeStartMs as Lang.Number = 0;
-    public var mPendingClaimToken as Lang.String = "";
     public var isCloudSynced as Lang.Boolean = false;
     public var mCloudSyncOk as Lang.Boolean = false;
     public var isBleConnected as Lang.Boolean = false;
     public var mRemoteGpsActive as Lang.Boolean = false;
+    public var mLinkReqPublished as Lang.Boolean = false;
+    public var mLinkReqPublishedMs as Lang.Number = 0;
+    public var mLinkReqInFlight as Lang.Boolean = false;
+    public var mLinkReqRetries as Lang.Number = 0;
+    public var mPendingClaimCleanupCode as Lang.String = "";
 
     // Persistent Multi-Slot FIFO Offline Command Queue (AUD-GAR-01, max 24 entries)
     hidden const MAX_CMD_QUEUE_SIZE = 24;
@@ -353,13 +351,6 @@ class Archery101010WatchView extends WatchUi.View {
     public var lastActH as Lang.Number = 26;
     public var lastCtaY as Lang.Number = 152;
     public var lastCtaH as Lang.Number = 26;
-    public var lastDigitStartX as Lang.Number = 30;
-    public var lastDigitStartY as Lang.Number = 69;
-    public var lastDigitW as Lang.Number = 23;
-    public var lastDigitH as Lang.Number = 38;
-    public var lastDigitGap as Lang.Number = 4;
-    public var lastPairCtrlY as Lang.Number = 116;
-    public var lastPairCtrlH as Lang.Number = 25;
     public var lastPairSaveY as Lang.Number = 149;
     public var lastPairSaveH as Lang.Number = 25;
 
@@ -553,10 +544,7 @@ class Archery101010WatchView extends WatchUi.View {
     function markUserActivity(isWriteAction as Lang.Boolean) as Void {
         var now = System.getTimer();
         mLastActivityMs = now;
-        if (!isWriteAction && hasPairingCode && isValidPairingCode(pairingCode) && !isEditingCode) {
-            if (mHandshakeBlockedCode.length() > 0 && mHandshakeBlockedCode.equals(pairingCode)) {
-                return;
-            }
+        if (!isWriteAction && isValidSessionToken(mCloudSessionToken)) {
             var sinceLocalMs = (now >= mLastLocalActionMs) ? (now - mLastLocalActionMs) : 999999;
             if ((now < mLastCloudPollMs || (now - mLastCloudPollMs) >= 8000) && sinceLocalMs >= 1500) {
                 mLastCloudPollMs = now;
@@ -812,7 +800,6 @@ class Archery101010WatchView extends WatchUi.View {
             if (savedCode != null && savedCode instanceof Lang.String && isValidPairingCode(savedCode)) {
                 pairingCode = savedCode;
                 hasPairingCode = true;
-                mCodeEditedByUser = true;
                 parsePairingDigitsFromString(savedCode);
             }
             var savedTok = Application.Storage.getValue("cloudSessionToken");
@@ -922,47 +909,6 @@ class Archery101010WatchView extends WatchUi.View {
             if (d < 0 || d > 9) { d = (i == 0) ? 1 : 0; }
             pairingDigits[i] = d;
         }
-    }
-
-    function commitPairingDigits() as Void {
-        var built = "";
-        for (var i = 0; i < 3; i++) {
-            built = built + pairingDigits[i].toString();
-        }
-        // Always reset sessionToken when pairingCode changes or when re-claiming an unlinked/expired code
-        var codeChanged = !built.equals(pairingCode);
-        pairingCode = built;
-        hasPairingCode = true;
-        mCodeEditedByUser = true;
-        isEditingCode = false;
-        if (codeChanged || !isCloudSynced || !isValidSessionToken(mCloudSessionToken) || mCloudErrorState.length() > 0) {
-            mCloudSessionToken = "";
-            isCloudSynced = false;
-            mCloudSyncOk = false;
-        }
-        mCloudErrorState = "";
-        mHandshakeBlockedCode = "";
-        mHandshakeInFlight = false;
-        mPendingClaimToken = "";
-        mPatchInFlight = false;
-        mInFlightCmdId = "";
-        mLastRemoteStateSig = "";
-        var now = System.getTimer();
-        mLastActivityMs = now;
-        mLastCloudPollMs = now;
-        saveStateToStorage();
-        safeVibrate([new Attention.VibeProfile(70, 60)]);
-        pollFirestoreCloud();
-        WatchUi.requestUpdate();
-    }
-
-    function adjustSelectedCodeDigit(delta as Lang.Number) as Void {
-        markUserActivity(true);
-        mCodeEditedByUser = true;
-        var cur = pairingDigits[editDigitPos];
-        pairingDigits[editDigitPos] = (cur + delta + 10) % 10;
-        safeVibrate([new Attention.VibeProfile(35, 25)]);
-        WatchUi.requestUpdate();
     }
 
     function resetAllCounters(nextSessionId as Lang.String) as Void {
@@ -1220,7 +1166,7 @@ class Archery101010WatchView extends WatchUi.View {
                     if (curHr > maxHeartRateBpm) {
                         maxHeartRateBpm = curHr;
                     }
-                    if (hasPairingCode && isValidPairingCode(pairingCode) && !isEditingCode) {
+                    if (isValidSessionToken(mCloudSessionToken)) {
                         var hrDelta = (curHr - prevHr).abs();
                         if (mLastHrPushMs == 0 || now < mLastHrPushMs || (now - mLastHrPushMs) >= 6000 || (hrDelta >= 2 && (now - mLastHrPushMs) >= 2500)) {
                             mLastHrPushMs = now;
@@ -1231,10 +1177,30 @@ class Archery101010WatchView extends WatchUi.View {
             } catch (ex) {}
         }
 
-        // 3-Tier Adaptive Cloud Polling + Offline Queue Retry
+        // 3-Tier Adaptive Cloud Polling + Watch-Initiated 3-Digit Link Request Polling
         if (inBoot) { mApp.bootStage("T_POLL"); }
-        if (!mApp.isBootSkipped("T_POLL") && hasPairingCode && isValidPairingCode(pairingCode) && !isEditingCode) {
-            if (mHandshakeBlockedCode.length() == 0 || !mHandshakeBlockedCode.equals(pairingCode)) {
+        if (!mApp.isBootSkipped("T_POLL")) {
+            if (!isValidSessionToken(mCloudSessionToken)) {
+                if (now < mLastCloudPollMs) {
+                    mLastCloudPollMs = now;
+                }
+                if (!mLinkReqPublished && !mLinkReqInFlight) {
+                    if (screenIdx == 4 && (mLastCloudPollMs == 0 || (now - mLastCloudPollMs) >= 3500)) {
+                        mLastCloudPollMs = now;
+                        publishWatchLinkRequest();
+                    }
+                } else if (mLinkReqPublished && !mLinkReqInFlight) {
+                    var reqPollGap = (screenIdx == 4) ? 3000 : 6000;
+                    if ((now - mLastCloudPollMs) >= reqPollGap) {
+                        mLastCloudPollMs = now;
+                        if (now >= mLinkReqPublishedMs && (now - mLinkReqPublishedMs) >= 780000) {
+                            publishWatchLinkRequest();
+                        } else {
+                            pollWatchLinkRequest();
+                        }
+                    }
+                }
+            } else {
                 if (now < mLastCloudPollMs) {
                     mLastCloudPollMs = now;
                 }
@@ -1303,8 +1269,6 @@ class Archery101010WatchView extends WatchUi.View {
                     if (isValidPairingCode(incCode)) {
                         pairingCode = incCode;
                         hasPairingCode = true;
-                        mCodeEditedByUser = true;
-                        mHandshakeBlockedCode = "";
                         parsePairingDigitsFromString(incCode);
                     }
                 }
@@ -2279,14 +2243,7 @@ class Archery101010WatchView extends WatchUi.View {
     (:typecheck(false))
     function sendTelemetryPing() as Void {
         sendBleCompanionMessage("SYNC_TELEMETRY_FROM_WATCH", "");
-        if (!hasPairingCode || !isValidPairingCode(pairingCode)) {
-            return;
-        }
-        if (mHandshakeBlockedCode.length() > 0 && mHandshakeBlockedCode.equals(pairingCode)) {
-            return;
-        }
         if (!isValidSessionToken(mCloudSessionToken)) {
-            startPairingHandshake();
             return;
         }
         if (mPendingCmdQueue.size() > 0) {
@@ -2395,14 +2352,7 @@ class Archery101010WatchView extends WatchUi.View {
         if (mPendingCmdQueue.size() == 0) {
             return;
         }
-        if (!hasPairingCode || !isValidPairingCode(pairingCode)) {
-            return;
-        }
-        if (mHandshakeBlockedCode.length() > 0 && mHandshakeBlockedCode.equals(pairingCode)) {
-            return;
-        }
         if (!isValidSessionToken(mCloudSessionToken)) {
-            startPairingHandshake();
             return;
         }
         var now = System.getTimer();
@@ -2491,157 +2441,215 @@ class Archery101010WatchView extends WatchUi.View {
         sendCloudPatch(docFields);
     }
 
+    function generateFreshWatchLinkCode() as Lang.String {
+        ensureWatchDeviceId();
+        var tSec = Time.now().value().toNumber();
+        var tMs = System.getTimer();
+        var seed = (tSec + tMs + (mLinkReqRetries * 137)).abs();
+        var codeNum = 100 + (seed % 900);
+        var built = codeNum.toString();
+        pairingCode = built;
+        hasPairingCode = true;
+        parsePairingDigitsFromString(built);
+        return built;
+    }
+
+    function regenerateWatchLinkCode() as Void {
+        mCloudSessionToken = "";
+        isCloudSynced = false;
+        mCloudSyncOk = false;
+        mCloudErrorState = "";
+        mLinkReqPublished = false;
+        mLinkReqInFlight = false;
+        mLinkReqRetries = mLinkReqRetries + 1;
+        mPendingClaimCleanupCode = "";
+        mLastRemoteStateSig = "";
+        generateFreshWatchLinkCode();
+        saveStateToStorage();
+        safeVibrate([new Attention.VibeProfile(50, 40)]);
+        publishWatchLinkRequest();
+        WatchUi.requestUpdate();
+    }
+
     (:typecheck(false))
-    function startPairingHandshake() as Void {
-        if (!hasPairingCode || !isValidPairingCode(pairingCode)) {
-            return;
-        }
-        if (mHandshakeBlockedCode.length() > 0 && mHandshakeBlockedCode.equals(pairingCode)) {
-            return;
-        }
-        var now = System.getTimer();
-        if (mHandshakeInFlight && now >= mHandshakeStartMs && (now - mHandshakeStartMs) < 12000) {
+    function publishWatchLinkRequest() as Void {
+        if (mLinkReqInFlight) {
             return;
         }
         ensureWatchDeviceId();
-        mHandshakeInFlight = true;
-        mHandshakeStartMs = now;
+        if (!hasPairingCode || !isValidPairingCode(pairingCode)) {
+            generateFreshWatchLinkCode();
+        }
+        mLinkReqInFlight = true;
+        mCloudErrorState = "";
+        var nowMs = Time.now().value().toLong() * 1000l + (System.getTimer() % 1000);
+        var expMs = nowMs + 840000l;
+        var reqFields = {
+            "code" => { "stringValue" => pairingCode },
+            "watchDeviceId" => { "stringValue" => mWatchDeviceId },
+            "watchSource" => { "stringValue" => "GARMIN_CIQ" },
+            "status" => { "stringValue" => "PENDING" },
+            "sessionToken" => { "stringValue" => "" },
+            "ownerHash" => { "stringValue" => "" },
+            "createdAt" => { "integerValue" => nowMs.toString() },
+            "updatedAt" => { "integerValue" => nowMs.toString() },
+            "expiresAt" => { "integerValue" => expMs.toString() }
+        };
+        var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
+        var commitBody = {
+            "writes" => [
+                {
+                    "update" => {
+                        "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" + pairingCode,
+                        "fields" => reqFields
+                    }
+                }
+            ]
+        };
+        var options = {
+            :method => Communications.HTTP_REQUEST_METHOD_POST,
+            :headers => {
+                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
+            },
+            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+        };
+        try {
+            Communications.makeWebRequest(commitUrl, commitBody, options, method(:onWatchLinkPublishResponse));
+        } catch (ex) {
+            mLinkReqInFlight = false;
+            mCloudErrorState = "NO_BLE";
+        }
+        WatchUi.requestUpdate();
+    }
+
+    (:typecheck(false))
+    function onWatchLinkPublishResponse(responseCode, data) as Void {
+        mLinkReqInFlight = false;
+        if (responseCode == 200) {
+            mLinkReqPublished = true;
+            mLinkReqPublishedMs = System.getTimer();
+            mLinkReqRetries = 0;
+            mCloudErrorState = "";
+            saveStateToStorage();
+            WatchUi.requestUpdate();
+            return;
+        }
+        if (responseCode == 403 && mLinkReqRetries < 3) {
+            mLinkReqRetries = mLinkReqRetries + 1;
+            generateFreshWatchLinkCode();
+            publishWatchLinkRequest();
+            return;
+        }
+        mLinkReqPublished = false;
+        mCloudErrorState = (responseCode < 0) ? "NO_BLE" : "EXPIRED";
+        WatchUi.requestUpdate();
+    }
+
+    (:typecheck(false))
+    function pollWatchLinkRequest() as Void {
+        if (!mLinkReqPublished || mLinkReqInFlight || !isValidPairingCode(pairingCode)) {
+            return;
+        }
+        mLinkReqInFlight = true;
         var url =
-            "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_pairings/" +
+            "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" +
             pairingCode;
         var options = {
             :method => Communications.HTTP_REQUEST_METHOD_GET,
             :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
         };
         try {
-            Communications.makeWebRequest(url, null, options, method(:onPairingGetResponse));
+            Communications.makeWebRequest(url, null, options, method(:onWatchLinkPollResponse));
         } catch (ex) {
-            mHandshakeInFlight = false;
+            mLinkReqInFlight = false;
             mCloudErrorState = "NO_BLE";
         }
     }
 
     (:typecheck(false))
-    function onPairingGetResponse(responseCode, data) as Void {
+    function onWatchLinkPollResponse(responseCode, data) as Void {
+        mLinkReqInFlight = false;
         if (responseCode == 200 && data != null && (data instanceof Lang.Dictionary) && data.hasKey("fields")) {
             var fields = data["fields"];
-            var tok = (fields instanceof Lang.Dictionary) ? extractFsString(fields, "sessionToken", "") : "";
-            if (!isValidSessionToken(tok)) {
-                mHandshakeInFlight = false;
-                mCloudErrorState = "INVALID";
-                mHandshakeBlockedCode = pairingCode;
-                isCloudSynced = false;
-                mCloudSyncOk = false;
-                WatchUi.requestUpdate();
-                return;
+            if (fields instanceof Lang.Dictionary) {
+                var st = extractFsString(fields, "status", "");
+                var tok = extractFsString(fields, "sessionToken", "");
+                if (st.equals("APPROVED") && isValidSessionToken(tok)) {
+                    mCloudSessionToken = tok;
+                    mLinkReqPublished = false;
+                    mCloudErrorState = "";
+                    isCloudSynced = true;
+                    mCloudSyncOk = true;
+                    mLastRemoteStateSig = "";
+                    mPendingClaimCleanupCode = pairingCode;
+                    saveStateToStorage();
+                    safeVibrate([
+                        new Attention.VibeProfile(65, 60),
+                        new Attention.VibeProfile(0, 45),
+                        new Attention.VibeProfile(90, 90)
+                    ]);
+                    sendTelemetryPing();
+                    WatchUi.requestUpdate();
+                    return;
+                }
             }
-            ensureWatchDeviceId();
-            var alreadyClaimed = (fields instanceof Lang.Dictionary) ? extractFsBool(fields, "claimed", false) : false;
-            var existingDevId = (fields instanceof Lang.Dictionary) ? extractFsString(fields, "watchDeviceId", "") : "";
-            if (alreadyClaimed && existingDevId.equals(mWatchDeviceId)) {
-                mHandshakeInFlight = false;
-                mPendingClaimToken = "";
-                mCloudSessionToken = tok;
-                mCloudErrorState = "";
-                mHandshakeBlockedCode = "";
-                isCloudSynced = true;
-                mCloudSyncOk = true;
-                mLastRemoteStateSig = "";
-                saveStateToStorage();
-                sendTelemetryPing();
-                WatchUi.requestUpdate();
-                return;
-            }
-            mPendingClaimToken = tok;
-            var nowMsStr = (Time.now().value().toLong() * 1000l + (System.getTimer() % 1000)).toString();
-            var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
-            var claimFields = {
-                "claimed" => { "booleanValue" => true },
-                "watchDeviceId" => { "stringValue" => mWatchDeviceId },
-                "watchSource" => { "stringValue" => "GARMIN_CIQ" },
-                "updatedAt" => { "integerValue" => nowMsStr }
-            };
-            var commitBody = {
-                "writes" => [
-                    {
-                        "update" => {
-                            "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_pairings/" + pairingCode,
-                            "fields" => claimFields
-                        },
-                        "updateMask" => {
-                            "fieldPaths" => ["claimed", "watchDeviceId", "watchSource", "updatedAt"]
-                        },
-                        "currentDocument" => { "exists" => true }
-                    }
-                ]
-            };
-            var options = {
-                :method => Communications.HTTP_REQUEST_METHOD_POST,
-                :headers => {
-                    "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
-                },
-                :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
-            };
-            try {
-                Communications.makeWebRequest(commitUrl, commitBody, options, method(:onPairingClaimResponse));
-            } catch (ex) {
-                mHandshakeInFlight = false;
-                mPendingClaimToken = "";
-                mCloudErrorState = "NO_BLE";
-                WatchUi.requestUpdate();
+            mCloudErrorState = "";
+            return;
+        }
+        if (responseCode == 403 || responseCode == 404) {
+            mLinkReqPublished = false;
+            if (screenIdx == 4) {
+                generateFreshWatchLinkCode();
+                publishWatchLinkRequest();
             }
             return;
         }
-
-        mHandshakeInFlight = false;
-        isCloudSynced = false;
-        mCloudSyncOk = false;
-        if (responseCode == 403 || responseCode == 401) {
-            mCloudErrorState = "EXPIRED";
-            mHandshakeBlockedCode = pairingCode;
-        } else if (responseCode == 404) {
-            mCloudErrorState = "INVALID";
-            mHandshakeBlockedCode = pairingCode;
-        } else {
+        if (responseCode < 0) {
             mCloudErrorState = "NO_BLE";
+            WatchUi.requestUpdate();
         }
-        WatchUi.requestUpdate();
     }
 
     (:typecheck(false))
-    function onPairingClaimResponse(responseCode, data) as Void {
-        mHandshakeInFlight = false;
-        if (responseCode == 200 && isValidSessionToken(mPendingClaimToken)) {
-            mCloudSessionToken = mPendingClaimToken;
-            mPendingClaimToken = "";
-            mCloudErrorState = "";
-            mHandshakeBlockedCode = "";
-            isCloudSynced = true;
-            mCloudSyncOk = true;
-            mLastRemoteStateSig = "";
-            saveStateToStorage();
-            if (mPendingCmdQueue.size() > 0) {
-                flushNextQueuedCommand();
-            } else {
-                sendTelemetryPing();
-            }
-            WatchUi.requestUpdate();
+    function claimWatchLinkRequestCleanup(cleanCode as Lang.String) as Void {
+        if (!isValidPairingCode(cleanCode)) {
             return;
         }
+        var nowMsStr = (Time.now().value().toLong() * 1000l + (System.getTimer() % 1000)).toString();
+        var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
+        var commitBody = {
+            "writes" => [
+                {
+                    "update" => {
+                        "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" + cleanCode,
+                        "fields" => {
+                            "status" => { "stringValue" => "CLAIMED" },
+                            "sessionToken" => { "stringValue" => "" },
+                            "updatedAt" => { "integerValue" => nowMsStr }
+                        }
+                    },
+                    "updateMask" => {
+                        "fieldPaths" => ["status", "sessionToken", "updatedAt"]
+                    },
+                    "currentDocument" => { "exists" => true }
+                }
+            ]
+        };
+        var options = {
+            :method => Communications.HTTP_REQUEST_METHOD_POST,
+            :headers => {
+                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
+            },
+            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+        };
+        try {
+            Communications.makeWebRequest(commitUrl, commitBody, options, method(:onWatchLinkCleanupResponse));
+        } catch (ex) {}
+    }
 
-        mPendingClaimToken = "";
-        isCloudSynced = false;
-        mCloudSyncOk = false;
-        if (responseCode == 403 || responseCode == 401) {
-            mCloudErrorState = "EXPIRED";
-            mHandshakeBlockedCode = pairingCode;
-        } else if (responseCode == 404) {
-            mCloudErrorState = "INVALID";
-            mHandshakeBlockedCode = pairingCode;
-        } else {
-            mCloudErrorState = "NO_BLE";
-        }
-        WatchUi.requestUpdate();
+    (:typecheck(false))
+    function onWatchLinkCleanupResponse(responseCode, data) as Void {
+        // Best-effort single-use token wipe complete
     }
 
     (:typecheck(false))
@@ -2709,7 +2717,7 @@ class Archery101010WatchView extends WatchUi.View {
         mCloudSyncOk = false;
         isCloudSynced = false;
         mCloudErrorState = (responseCode == 404) ? "INVALID" : "EXPIRED";
-        mHandshakeBlockedCode = pairingCode;
+        mLinkReqPublished = false;
         saveStateToStorage();
         WatchUi.requestUpdate();
     }
@@ -2731,7 +2739,11 @@ class Archery101010WatchView extends WatchUi.View {
             if (!isCloudSynced) {
                 isCloudSynced = true;
             }
-            if (mPendingCmdQueue.size() > 0) {
+            if (mPendingClaimCleanupCode.length() > 0) {
+                var cleanCode = mPendingClaimCleanupCode;
+                mPendingClaimCleanupCode = "";
+                claimWatchLinkRequestCleanup(cleanCode);
+            } else if (mPendingCmdQueue.size() > 0) {
                 flushNextQueuedCommand();
             } else if (mLastRemoteStateSig.length() == 0) {
                 pollFirestoreCloud();
@@ -2760,14 +2772,7 @@ class Archery101010WatchView extends WatchUi.View {
 
     (:typecheck(false))
     function pollFirestoreCloud() as Void {
-        if (!hasPairingCode || !isValidPairingCode(pairingCode)) {
-            return;
-        }
-        if (mHandshakeBlockedCode.length() > 0 && mHandshakeBlockedCode.equals(pairingCode)) {
-            return;
-        }
         if (!isValidSessionToken(mCloudSessionToken)) {
-            startPairingHandshake();
             return;
         }
         if (mPendingCmdQueue.size() > 0) {
@@ -3921,135 +3926,77 @@ class Archery101010WatchView extends WatchUi.View {
         isMono as Lang.Boolean
     ) as Void {
         var fMicro = getMicroFont();
-        var fLabel = getLabelFont();
         var fValue = getValueFont();
         var cx = w / 2;
         var strokePx = (w >= 340) ? 2 : 1;
         var isCompactMono = (h <= 160);
-        var maxPillTxtW = isMono ? (w - 76) : (152.0 * s).toNumber();
+        var maxPillTxtW = isMono ? (w - 76) : (160.0 * s).toNumber();
 
-        var pairHeader = isEditingCode
-            ? (tr("EDITAR ", "EDIT ") + (editDigitPos + 1).toString() + "/3")
-            : (isCloudSynced
-                ? tr("VINCULADO", "SYNCED")
-                : (mCloudErrorState.equals("EXPIRED")
-                    ? tr("CÓDIGO EXPIRADO", "CODE EXPIRED")
-                    : (mCloudErrorState.equals("INVALID")
-                        ? tr("CÓDIGO INVÁLIDO", "INVALID CODE")
-                        : (mCloudErrorState.equals("NO_BLE")
-                            ? tr("SIN TELÉFONO BLE", "NO PHONE BLE")
-                            : (mHandshakeInFlight
-                                ? tr("VINCULANDO", "LINKING")
-                                : (hasPairingCode
-                                    ? tr("CÓDIGO NUBE", "CLOUD CODE")
-                                    : (isTouchScreen ? tr("TOCA PARA VINCULAR", "TAP TO LINK") : tr("PULSA VINCULAR", "PRESS TO LINK"))))))));
+        if (!isValidSessionToken(mCloudSessionToken) && !hasPairingCode) {
+            generateFreshWatchLinkCode();
+        }
+        if (!isValidSessionToken(mCloudSessionToken) && !mLinkReqPublished && !mLinkReqInFlight) {
+            publishWatchLinkRequest();
+        }
+
+        var pairHeader = isCloudSynced
+            ? tr("VINCULADO · LIVE", "SYNCED · LIVE")
+            : (mCloudErrorState.equals("NO_BLE")
+                ? tr("SIN TELÉFONO BLE", "NO PHONE BLE")
+                : (mLinkReqInFlight && !mLinkReqPublished
+                    ? tr("PREPARANDO", "PREPARING")
+                    : tr("INGRESA EN CELULAR", "ENTER ON PHONE")));
 
         if (dc.getTextWidthInPixels(pairHeader, fMicro) > maxPillTxtW) {
-            pairHeader = isEditingCode
-                ? ("EDIT " + (editDigitPos + 1).toString() + "/3")
-                : (isCloudSynced
-                    ? tr("VINCULADO", "SYNCED")
-                    : (mCloudErrorState.equals("EXPIRED")
-                        ? tr("EXPIRADO", "EXPIRED")
-                        : (mCloudErrorState.equals("INVALID")
-                            ? tr("INVÁLIDO", "INVALID")
-                            : (mCloudErrorState.equals("NO_BLE")
-                                ? tr("SIN BLE", "NO BLE")
-                                : tr("VINCULAR", "LINK")))));
+            pairHeader = isCloudSynced
+                ? tr("VINCULADO", "SYNCED")
+                : (mCloudErrorState.equals("NO_BLE")
+                    ? tr("SIN BLE", "NO BLE")
+                    : tr("EN CELULAR", "ON PHONE"));
         }
-        drawArchery101010Header(dc, w, h, s, pairHeader, false, isMono);
+        drawArchery101010Header(dc, w, h, s, pairHeader, isCloudSynced, isMono);
 
-        var dBoxW = isMono ? (isCompactMono ? 36 : 40) : (42.0 * s).toNumber();
-        var dBoxH = isMono ? (isCompactMono ? 29 : 33) : (42.0 * s).toNumber();
-        var dGap = isMono ? 6 : (8.0 * s).toNumber();
+        // 3 XL crisp digits shown cleanly so the user types them on the phone (zero watch typing!)
+        var dBoxW = isMono ? (isCompactMono ? 38 : 44) : (46.0 * s).toNumber();
+        var dBoxH = isMono ? (isCompactMono ? 34 : 38) : (52.0 * s).toNumber();
+        var dGap = isMono ? 7 : (9.0 * s).toNumber();
         var dTotalW = (dBoxW * 3) + (dGap * 2);
         var dStartX = cx - (dTotalW / 2);
-        var dStartY = isMono ? 61 : (67.0 * s).toNumber();
-
-        lastDigitStartX = dStartX;
-        lastDigitStartY = dStartY;
-        lastDigitW = dBoxW;
-        lastDigitH = dBoxH;
-        lastDigitGap = dGap;
+        var dStartY = isMono ? 62 : (72.0 * s).toNumber();
 
         for (var di = 0; di < 3; di++) {
             var dx = dStartX + di * (dBoxW + dGap);
-            var isCurDigit = isEditingCode && (di == editDigitPos);
-            var dFill = isMono
-                ? (isCurDigit ? 0xFFFFFF : 0x000000)
-                : (isCurDigit ? 0x081523 : 0x0B0E15);
-            var dBorder = isMono
-                ? 0xFFFFFF
-                : (isCurDigit ? 0x00A8F3 : (hasPairingCode ? 0xFFE500 : 0x475569));
-            var dTxtCol = isMono
-                ? (isCurDigit ? 0x000000 : 0xFFFFFF)
-                : (isCurDigit ? Graphics.COLOR_WHITE : (hasPairingCode ? 0xFFE500 : 0x94A3B8));
-            drawCrispBox(dc, dx, dStartY, dBoxW, dBoxH, isMono ? 3 : (5.0 * s).toNumber(), dFill, dBorder, strokePx);
+            var dFill = isMono ? 0x000000 : (isCloudSynced ? 0x051810 : 0x0B0E15);
+            var dBorder = isMono ? 0xFFFFFF : (isCloudSynced ? 0x00C853 : 0xFFE500);
+            var dTxtCol = isMono ? 0xFFFFFF : (isCloudSynced ? Graphics.COLOR_WHITE : 0xFFE500);
+            drawCrispBox(dc, dx, dStartY, dBoxW, dBoxH, isMono ? 4 : (8.0 * s).toNumber(), dFill, dBorder, strokePx);
             dc.setColor(dTxtCol, Graphics.COLOR_TRANSPARENT);
             dc.drawText(dx + (dBoxW / 2), dStartY + (dBoxH / 2), fValue, pairingDigits[di].toString(), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         }
 
-        var ctrlY = isMono ? (dStartY + dBoxH + 4) : (116.0 * s).toNumber();
-        var ctrlH = isMono ? (isCompactMono ? 20 : 22) : (25.0 * s).toNumber();
-        var ctrlW = isMono ? (w - 14) : (156.0 * s).toNumber();
-        var cStartX = cx - (ctrlW / 2);
-        var smallW = isMono ? 30 : (36.0 * s).toNumber();
-        var btnGap = isMono ? 4 : (6.0 * s).toNumber();
-        var midW = ctrlW - (2 * smallW) - (2 * btnGap);
-        lastPairCtrlY = ctrlY;
-        lastPairCtrlH = ctrlH;
+        // Concise 1-line guide under digits
+        var hintY = isMono ? (dStartY + dBoxH + 10) : (136.0 * s).toNumber();
+        var hintTxt = isCloudSynced
+            ? tr("PULSO Y FLECHAS EN VIVO", "LIVE PULSE & ARROWS")
+            : (mCloudErrorState.equals("NO_BLE")
+                ? tr("CONECTA BLUETOOTH", "CONNECT BLUETOOTH")
+                : tr("APP CELULAR · PULSO", "PHONE APP · PULSE"));
+        dc.setColor(isMono ? 0xFFFFFF : (isCloudSynced ? 0x00C853 : 0xCBD5E1), Graphics.COLOR_TRANSPARENT);
+        dc.drawText(cx, hintY, fMicro, hintTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
-        drawCrispBox(dc, cStartX, ctrlY, smallW, ctrlH, ctrlH / 2, isMono ? 0x000000 : 0x180709, isMono ? 0xFFFFFF : 0xFF1E1E, strokePx);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cStartX + (smallW / 2), ctrlY + (ctrlH / 2), fLabel, "-", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        var midX = cStartX + smallW + btnGap;
-        var midLbl = isEditingCode ? tr("SIG >", "NEXT >") : tr("EDITAR", "EDIT");
-        if (dc.getTextWidthInPixels(midLbl, fMicro) > (midW - 6)) {
-            midLbl = "EDIT";
-        }
-        drawCrispBox(dc, midX, ctrlY, midW, ctrlH, ctrlH / 2, isMono ? 0x000000 : 0x0B0E15, isMono ? 0xFFFFFF : 0x475569, strokePx);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(midX + (midW / 2), ctrlY + (ctrlH / 2), fMicro, midLbl, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        var plusBtnX = midX + midW + btnGap;
-        drawCrispBox(dc, plusBtnX, ctrlY, smallW, ctrlH, ctrlH / 2, isMono ? 0x000000 : 0x061523, isMono ? 0xFFFFFF : 0x00A8F3, strokePx);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(plusBtnX + (smallW / 2), ctrlY + (ctrlH / 2), fLabel, "+", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        var saveW = isMono ? (w - 14) : (156.0 * s).toNumber();
-        var saveH = isMono ? (isCompactMono ? 20 : 23) : (25.0 * s).toNumber();
+        // Single clean bottom CTA: SINCRONIZAR (when linked) or NUEVO CÓDIGO (when waiting/retry)
+        var saveW = isMono ? (w - 20) : (152.0 * s).toNumber();
+        var saveH = isMono ? (isCompactMono ? 22 : 24) : (28.0 * s).toNumber();
         var saveX = cx - (saveW / 2);
-        var saveY = isMono ? (ctrlY + ctrlH + 4) : (149.0 * s).toNumber();
+        var saveY = isMono ? (hintY + 12) : (154.0 * s).toNumber();
         lastPairSaveY = saveY;
         lastPairSaveH = saveH;
 
-        var saveLbl = isEditingCode
-            ? tr("LISTO · VINCULAR", "DONE · LINK")
-            : (isCloudSynced
-                ? tr("VINCULADO · LIVE", "SYNCED · LIVE")
-                : (mCloudErrorState.equals("EXPIRED")
-                    ? tr("CÓDIGO EXPIRADO", "CODE EXPIRED")
-                    : (mCloudErrorState.equals("INVALID")
-                        ? tr("CÓDIGO INVÁLIDO", "INVALID CODE")
-                        : (mCloudErrorState.equals("NO_BLE")
-                            ? tr("SIN TELÉFONO BLE", "NO PHONE BLE")
-                            : (isTouchScreen ? tr("TOCA PARA VINCULAR", "TAP TO LINK") : tr("PULSA VINCULAR", "PRESS TO LINK"))))));
-        if (dc.getTextWidthInPixels(saveLbl, fMicro) > (saveW - 8)) {
-            saveLbl = isEditingCode
-                ? tr("LISTO", "DONE")
-                : (isCloudSynced
-                    ? tr("VINCULADO", "SYNCED")
-                    : (mCloudErrorState.equals("EXPIRED")
-                        ? tr("CÓDIGO EXPIRADO", "CODE EXPIRED")
-                        : (mCloudErrorState.equals("INVALID")
-                            ? tr("CÓDIGO INVÁLIDO", "INVALID CODE")
-                            : (mCloudErrorState.equals("NO_BLE")
-                                ? tr("SIN TELÉFONO BLE", "NO PHONE BLE")
-                                : tr("VINCULAR", "LINK")))));
-        }
-        var isErrCta = !isEditingCode && (mCloudErrorState.equals("EXPIRED") || mCloudErrorState.equals("INVALID"));
-        var saveInv4 = isMono && (isEditingCode || isCloudSynced);
+        var saveLbl = isCloudSynced
+            ? tr("SINCRONIZAR", "SYNC NOW")
+            : tr("NUEVO CÓDIGO", "NEW CODE");
+        var isErrCta = !isCloudSynced && mCloudErrorState.equals("NO_BLE");
+        var saveInv4 = isMono && isCloudSynced;
         drawCrispBox(
             dc,
             saveX,
@@ -4058,7 +4005,7 @@ class Archery101010WatchView extends WatchUi.View {
             saveH,
             saveH / 2,
             isMono ? (saveInv4 ? 0xFFFFFF : 0x000000) : (isErrCta ? 0x220709 : 0x061523),
-            isMono ? 0xFFFFFF : (isErrCta ? 0xFF1E1E : (isCloudSynced ? 0xFFE500 : 0x00A8F3)),
+            isMono ? 0xFFFFFF : (isErrCta ? 0xFF1E1E : (isCloudSynced ? 0x00C853 : 0x00A8F3)),
             strokePx
         );
         dc.setColor(saveInv4 ? 0x000000 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
@@ -4133,22 +4080,12 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
         } else if (mView.screenIdx == 3) {
             mView.requestSafeFinishSession();
         } else if (mView.screenIdx == 4) {
-            if (!mView.isEditingCode) {
-                if (mView.hasPairingCode && !mView.isCloudSynced) {
-                    mView.commitPairingDigits();
-                } else {
-                    mView.isEditingCode = true;
-                    mView.editDigitPos = 0;
-                    mView.markUserActivity(true);
-                    WatchUi.requestUpdate();
-                }
-            } else if (mView.editDigitPos < 2) {
-                mView.mCodeEditedByUser = true;
-                mView.editDigitPos = mView.editDigitPos + 1;
+            if (mView.isCloudSynced) {
                 mView.markUserActivity(true);
+                mView.sendTelemetryPing();
                 WatchUi.requestUpdate();
             } else {
-                mView.commitPairingDigits();
+                mView.regenerateWatchLinkCode();
             }
         }
         return true;
@@ -4161,10 +4098,6 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             mView.markUserActivity(true);
             mView.safeVibrate([new Attention.VibeProfile(30, 20)]);
             WatchUi.requestUpdate();
-            return true;
-        }
-        if (mView.screenIdx == 4 && mView.isEditingCode) {
-            mView.adjustSelectedCodeDigit(-1);
             return true;
         }
         mView.isPadCursorActive = false;
@@ -4185,10 +4118,6 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             WatchUi.requestUpdate();
             return true;
         }
-        if (mView.screenIdx == 4 && mView.isEditingCode) {
-            mView.adjustSelectedCodeDigit(1);
-            return true;
-        }
         mView.isPadCursorActive = false;
         mView.mConfirmFinishUntilMs = 0;
         mView.mConfirmResetUntilMs = 0;
@@ -4202,7 +4131,6 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
         mView.mConfirmExitUntilMs = 0;
         var dir = swipeEvent.getDirection();
         if (dir == WatchUi.SWIPE_LEFT) {
-            mView.isEditingCode = false;
             mView.isPadCursorActive = false;
             mView.mConfirmFinishUntilMs = 0;
             mView.mConfirmResetUntilMs = 0;
@@ -4211,9 +4139,7 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
             WatchUi.requestUpdate();
             return true;
         } else if (dir == WatchUi.SWIPE_RIGHT) {
-            if (mView.screenIdx == 4 && mView.isEditingCode) {
-                mView.isEditingCode = false;
-            } else if (mView.screenIdx == 1 && mView.isPadCursorActive) {
+            if (mView.screenIdx == 1 && mView.isPadCursorActive) {
                 mView.isPadCursorActive = false;
             } else {
                 mView.mConfirmFinishUntilMs = 0;
@@ -4229,16 +4155,6 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
 
     function onBack() {
         var now = System.getTimer();
-        if (mView.screenIdx == 4 && mView.isEditingCode) {
-            if (mView.editDigitPos > 0) {
-                mView.editDigitPos = mView.editDigitPos - 1;
-            } else {
-                mView.isEditingCode = false;
-            }
-            mView.markUserActivity(true);
-            WatchUi.requestUpdate();
-            return true;
-        }
         if (mView.screenIdx == 1 && mView.isPadCursorActive) {
             mView.isPadCursorActive = false;
             mView.markUserActivity(false);
@@ -4317,7 +4233,6 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
 
         // Bottom pager dots tap switches screen
         if (ty >= (h - (28.0 * s))) {
-            mView.isEditingCode = false;
             mView.isPadCursorActive = false;
             mView.mConfirmFinishUntilMs = 0;
             mView.mConfirmResetUntilMs = 0;
@@ -4400,57 +4315,13 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
                 return true;
             }
         } else if (mView.screenIdx == 4) {
-            var dBoxW = mView.lastDigitW;
-            var dBoxH = mView.lastDigitH;
-            var dGap = mView.lastDigitGap;
-            var dStartX = mView.lastDigitStartX;
-            var dStartY = mView.lastDigitStartY;
-
-            if (ty >= (dStartY - 4) && ty <= (dStartY + dBoxH + 4)) {
-                for (var di = 0; di < 3; di++) {
-                    var dx = dStartX + di * (dBoxW + dGap);
-                    if (tx >= (dx - 3) && tx <= (dx + dBoxW + 3)) {
-                        var wasEditing = mView.isEditingCode;
-                        mView.isEditingCode = true;
-                        mView.mCodeEditedByUser = true;
-                        if (wasEditing && mView.editDigitPos == di) {
-                            mView.adjustSelectedCodeDigit(1);
-                        } else {
-                            mView.editDigitPos = di;
-                            mView.markUserActivity(true);
-                            WatchUi.requestUpdate();
-                        }
-                        return true;
-                    }
-                }
-            }
-
-            if (ty >= (mView.lastPairCtrlY - 3) && ty <= (mView.lastPairCtrlY + mView.lastPairCtrlH + 3)) {
-                mView.isEditingCode = true;
-                if (tx < (cx - (34.0 * s))) {
-                    mView.adjustSelectedCodeDigit(-1);
-                } else if (tx > (cx + (34.0 * s))) {
-                    mView.adjustSelectedCodeDigit(1);
-                } else {
-                    mView.mCodeEditedByUser = true;
-                    mView.editDigitPos = (mView.editDigitPos + 1) % 3;
+            if (ty >= (mView.lastPairSaveY - 6) && ty <= (mView.lastPairSaveY + mView.lastPairSaveH + 8)) {
+                if (mView.isCloudSynced) {
                     mView.markUserActivity(true);
-                    WatchUi.requestUpdate();
-                }
-                return true;
-            }
-
-            // AUD-GAR-05: Never auto-submit placeholder "100" before user edits; enter digit-edit mode first!
-            if (ty >= (mView.lastPairSaveY - 3) && ty <= (mView.lastPairSaveY + mView.lastPairSaveH + 6)) {
-                if (mView.isEditingCode) {
-                    mView.commitPairingDigits();
-                } else if (!mView.hasPairingCode && !mView.mCodeEditedByUser) {
-                    mView.isEditingCode = true;
-                    mView.editDigitPos = 0;
-                    mView.markUserActivity(true);
+                    mView.sendTelemetryPing();
                     WatchUi.requestUpdate();
                 } else {
-                    mView.commitPairingDigits();
+                    mView.regenerateWatchLinkCode();
                 }
                 return true;
             }

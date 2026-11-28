@@ -313,6 +313,22 @@ service cloud.firestore {
     //   - updatedAt: number / timestamp (optional)
     //   - expireAt: timestamp (optional, native Firestore TTL auto-deletion timestamp)
     //
+    // Collection: watch_link_requests
+    // Document ID: {code} (3-digit numeric watch-initiated pairing code: ^[0-9]{3}$)
+    // Ephemeral, PII-free, Smart-TV-style handshake (<= 900s / 15m TTL; watch displays 3-digit code, authenticated phone approves with 256-bit sessionToken)
+    // Fields:
+    //   - code: string (required, matches ^[0-9]{3}$ and doc ID) [Immutable while active]
+    //   - watchDeviceId: string (required, 1-80 chars) [Immutable while active]
+    //   - watchSource: string (required: 'GARMIN_CIQ' | 'WEAR_OS' | 'WATCHOS' | 'WEB_WATCH') [Immutable while active]
+    //   - status: string (required: 'PENDING' | 'APPROVED' | 'CLAIMED')
+    //   - sessionToken: string (optional, '' on PENDING/CLAIMED; 256-bit token ^[A-Za-z0-9_-]{32,64}$ on APPROVED)
+    //   - ownerHash: string (optional, '' on PENDING; lowercase SHA-256 hex ^[a-f0-9]{64}$ of approving owner UID on APPROVED/CLAIMED)
+    //   - createdAt: number (optional, epoch ms >= 0) [Immutable while active]
+    //   - updatedAt: number (optional, epoch ms >= 0)
+    //   - approvedAt: number (optional, epoch ms >= 0; set on APPROVED)
+    //   - expiresAt: number (required, epoch ms > request.time.toMillis() && <= request.time.toMillis() + 900000)
+    //   - expireAt: timestamp (optional, native Firestore TTL auto-deletion timestamp)
+    //
     // Collection: watch_sessions
     // Document ID: {sessionToken} (256-bit high-entropy token: ^[A-Za-z0-9_-]{32,64}$)
     // Fields:
@@ -1468,6 +1484,91 @@ service cloud.firestore {
         (ttl == null || ttl is timestamp);
     }
 
+    function isValidWatchLinkRequest(data, code) {
+      return code.matches('^[0-9]{3}$') &&
+        data.keys().hasAll(['code', 'watchDeviceId', 'watchSource', 'status', 'expiresAt']) &&
+        data.keys().hasOnly([
+          'code', 'watchDeviceId', 'watchSource', 'status', 'sessionToken',
+          'ownerHash', 'createdAt', 'updatedAt', 'approvedAt', 'expiresAt', 'expireAt'
+        ]) &&
+        data.code is string &&
+        data.code == code &&
+        validString(data.watchDeviceId, 1, 80) &&
+        data.watchSource in ['GARMIN_CIQ', 'WEAR_OS', 'WATCHOS', 'WEB_WATCH'] &&
+        data.status in ['PENDING', 'APPROVED', 'CLAIMED'] &&
+        (!('sessionToken' in data) ||
+          data.sessionToken == '' ||
+          (data.sessionToken is string && data.sessionToken.matches('^[A-Za-z0-9_-]{32,64}$'))) &&
+        (!('ownerHash' in data) ||
+          data.ownerHash == '' ||
+          (data.ownerHash is string && data.ownerHash.matches('^[a-f0-9]{64}$'))) &&
+        (!('createdAt' in data) ||
+          (data.createdAt is number && data.createdAt >= 0 && data.createdAt <= 9999999999999)) &&
+        (!('updatedAt' in data) ||
+          (data.updatedAt is number && data.updatedAt >= 0 && data.updatedAt <= 9999999999999)) &&
+        (!('approvedAt' in data) ||
+          data.approvedAt == null ||
+          (data.approvedAt is number && data.approvedAt >= 0 && data.approvedAt <= 9999999999999)) &&
+        data.expiresAt is number &&
+        data.expiresAt > 0 &&
+        data.expiresAt <= 9999999999999 &&
+        (!('expireAt' in data) || data.expireAt is timestamp);
+    }
+
+    function isValidWatchLinkRequestCreate(code) {
+      let data = request.resource.data;
+      return isValidWatchLinkRequest(data, code) &&
+        data.status == 'PENDING' &&
+        (!('sessionToken' in data) || data.sessionToken == '') &&
+        (!('ownerHash' in data) || data.ownerHash == '') &&
+        (!('approvedAt' in data) || data.approvedAt == null) &&
+        data.expiresAt > request.time.toMillis() &&
+        data.expiresAt <= request.time.toMillis() + 900000;
+    }
+
+    function isValidWatchLinkApprove(code) {
+      let data = request.resource.data;
+      return isAuthenticated() &&
+        code.matches('^[0-9]{3}$') &&
+        resource.data.expiresAt > request.time.toMillis() &&
+        (
+          resource.data.status == 'PENDING' ||
+          (resource.data.status == 'APPROVED' &&
+            resource.data.get('ownerHash', '') == watchOwnerHash(request.auth.uid))
+        ) &&
+        data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'sessionToken', 'ownerHash', 'approvedAt', 'updatedAt', 'expiresAt', 'expireAt'
+        ]) &&
+        data.status == 'APPROVED' &&
+        data.sessionToken is string &&
+        data.sessionToken.matches('^[A-Za-z0-9_-]{32,64}$') &&
+        data.ownerHash == watchOwnerHash(request.auth.uid) &&
+        data.expiresAt is number &&
+        data.expiresAt > request.time.toMillis() &&
+        data.expiresAt <= request.time.toMillis() + 900000;
+    }
+
+    function isValidWatchLinkClaim(code) {
+      let data = request.resource.data;
+      return code.matches('^[0-9]{3}$') &&
+        resource.data.expiresAt > request.time.toMillis() &&
+        resource.data.status == 'APPROVED' &&
+        data.diff(resource.data).affectedKeys().hasOnly(['status', 'sessionToken', 'updatedAt']) &&
+        data.status == 'CLAIMED' &&
+        data.sessionToken == '';
+    }
+
+    function isValidWatchLinkRecycle(code) {
+      return code.matches('^[0-9]{3}$') &&
+        (
+          resource.data.expiresAt <= request.time.toMillis() ||
+          resource.data.status == 'CLAIMED' ||
+          (resource.data.status == 'PENDING' &&
+            resource.data.watchDeviceId == request.resource.data.watchDeviceId)
+        ) &&
+        isValidWatchLinkRequestCreate(code);
+    }
+
     function isValidWatchSession(data, sessionToken) {
       let exp = data.get('expiresAt', null);
       let ttl = data.get('expireAt', null);
@@ -2264,6 +2365,49 @@ service cloud.firestore {
       // Only the session owner or superadmin can delete the watch session
       allow delete: if isAuthenticated() &&
         (resource == null || resource.data.userId == request.auth.uid || isSuperAdmin());
+    }
+
+    // 12c. Watch Link Requests Collection (Watch-Initiated 3-Digit Smart-TV-Style Pairing <= 15m, Zero PII)
+    match /watch_link_requests/{code} {
+      // Strictly forbid listing/enumerating active 3-digit watch link requests
+      allow list: if false;
+
+      // Exact 3-digit code lookup only:
+      // - SuperAdmin can inspect any 3-digit slot
+      // - Authenticated phone can check missing/active/own slots to approve or verify pairing
+      // - Unauthenticated watch can poll an active PENDING/APPROVED slot until claimed or expired
+      allow get: if code.matches('^[0-9]{3}$') && (
+        isSuperAdmin() ||
+        (isAuthenticated() && (
+          resource == null ||
+          resource.data.expiresAt > request.time.toMillis() ||
+          resource.data.get('ownerHash', '') == watchOwnerHash(request.auth.uid)
+        )) ||
+        (resource != null &&
+          resource.data.expiresAt > request.time.toMillis() &&
+          resource.data.status in ['PENDING', 'APPROVED'])
+      );
+
+      // Watch creates a new PENDING 3-digit link request (<= 15m TTL, zero PII, empty sessionToken/ownerHash)
+      allow create: if code.matches('^[0-9]{3}$') &&
+        isValidWatchLinkRequestCreate(code);
+
+      // State transitions validated against full schema:
+      // (a) SuperAdmin administrative update
+      // (b) Authenticated phone approves an active PENDING (or re-approves own APPROVED) request with 256-bit sessionToken
+      // (c) Watch atomically claims an active APPROVED request and scrubs sessionToken -> ''
+      // (d) Watch recycles an expired, CLAIMED, or own PENDING 3-digit slot
+      allow update: if code.matches('^[0-9]{3}$') &&
+        isValidWatchLinkRequest(request.resource.data, code) && (
+          isSuperAdmin() ||
+          isValidWatchLinkApprove(code) ||
+          isValidWatchLinkClaim(code) ||
+          isValidWatchLinkRecycle(code)
+        );
+
+      // Authenticated approving owner or SuperAdmin can delete the ephemeral link request
+      allow delete: if isSuperAdmin() ||
+        (isAuthenticated() && resource != null && resource.data.get('ownerHash', '') == watchOwnerHash(request.auth.uid));
     }
 
     // 13. Subscription Audit Logs Collection (Server/SuperAdmin-only write; owner read)

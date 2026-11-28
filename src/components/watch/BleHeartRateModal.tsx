@@ -7,6 +7,7 @@ import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 import {
   CloudWatchPairingStatus,
   WatchConnectionStatus,
+  approveWatchLinkCode,
   ensurePhoneWatchPairingReady,
   getOrCreatePhoneWatchPairingCode,
   refreshPhoneWatchPairingWindow,
@@ -49,6 +50,12 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
   const [status, setStatus] = useState<BleHeartRateStatus>(() => getBleHeartRateStatus());
   const [tappedUnsupported, setTappedUnsupported] = useState(false);
   const [isSyncingWatch, setIsSyncingWatch] = useState(false);
+  const [watchCodeInput, setWatchCodeInput] = useState("");
+  const [isApprovingWatchCode, setIsApprovingWatchCode] = useState(false);
+  const [watchLinkFeedback, setWatchLinkFeedback] = useState<{
+    kind: "idle" | "sent" | "error";
+    text: string;
+  }>({ kind: "idle", text: "" });
   const [watchConnStatus, setWatchConnStatus] = useState<WatchConnectionStatus>({
     isNativeAndroid: false,
     bridgeReady: false,
@@ -236,6 +243,39 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
       .finally(() => {
         setIsSyncingWatch(false);
       });
+  };
+
+  const handleApproveWatchCodeSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = watchCodeInput.replace(/\D/g, "").slice(0, 3);
+    if (clean.length !== 3 || isApprovingWatchCode) return;
+    setIsApprovingWatchCode(true);
+    setWatchLinkFeedback({ kind: "idle", text: "" });
+    const res = await approveWatchLinkCode(clean, userUid || auth.currentUser?.uid);
+    setIsApprovingWatchCode(false);
+    if (res.ok) {
+      setWatchCodeInput("");
+      setWatchLinkFeedback({
+        kind: "sent",
+        text: tx("¡Listo! Confirmando conexión con tu reloj", "Sent! Confirming connection with your watch")
+      });
+      requestWatchAppHeartRate({ force: true });
+    } else if (res.errorCode === "AUTH_REQUIRED") {
+      setWatchLinkFeedback({
+        kind: "error",
+        text: tx("Inicia sesión para vincular tu reloj.", "Sign in to link your watch.")
+      });
+    } else if (res.errorCode === "EXPIRED" || res.errorCode === "ALREADY_USED") {
+      setWatchLinkFeedback({
+        kind: "error",
+        text: tx("Código expirado. Toca «Nuevo código» en tu reloj.", "Code expired. Tap «New code» on your watch.")
+      });
+    } else {
+      setWatchLinkFeedback({
+        kind: "error",
+        text: tx("Código no encontrado. Verifica los 3 dígitos en tu reloj.", "Code not found. Check the 3 digits on your watch.")
+      });
+    }
   };
 
   const nowMs = evalNowMs;
@@ -531,29 +571,98 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
             </button>
           </div>
 
-          {!isWearConnected && cloudStatus.pairingCode && (
-            <div className="bg-[#06080C] border border-white/[0.09] rounded-[15px] px-3 py-2.5 flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-white shrink-0">
-                  {tx("CÓDIGO", "CODE")}
+          {!isWearConnected && (
+            <form
+              onSubmit={handleApproveWatchCodeSubmit}
+              className="bg-[#06080C] border border-white/[0.09] rounded-[16px] p-3 flex flex-col gap-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-[0.07em] text-white leading-tight">
+                  {tx("Vincular con tu reloj", "Link your watch")}
                 </span>
-                <span
-                  dir="ltr"
-                  className="text-[20px] font-extrabold tracking-[0.18em] text-[#FFE500] tabular-nums leading-none"
-                >
-                  {cloudStatus.pairingCode}
+                <span className="text-[10px] font-bold uppercase tracking-[0.06em] text-[#FFE500] bg-[#141206] border border-[#FFE500]/35 px-2 py-0.5 rounded-full shrink-0">
+                  {tx("3 DÍGITOS", "3 DIGITS")}
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={isWatchSyncInFlight}
-                onClick={handleRefreshPairingCodeClick}
-                className="min-h-[30px] px-2.5 rounded-[9px] bg-[#10141E] border border-white/[0.14] text-white text-[11px] font-bold uppercase tracking-[0.05em] inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-white/10 transition disabled:opacity-60"
-              >
-                <RotateCcw size={11} aria-hidden="true" />
-                <span>{tx("Nuevo", "New")}</span>
-              </button>
-            </div>
+
+              <p className="text-[12px] font-medium text-[#CBD5E1] leading-snug">
+                {tx(
+                  "Abre la app en tu reloj y escribe aquí los 3 dígitos que aparecen en pantalla.",
+                  "Open the app on your watch and enter the 3 digits shown on screen."
+                )}
+              </p>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={3}
+                  value={watchCodeInput}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, "").slice(0, 3);
+                    setWatchCodeInput(next);
+                    if (watchLinkFeedback.kind !== "idle") {
+                      setWatchLinkFeedback({ kind: "idle", text: "" });
+                    }
+                  }}
+                  placeholder="000"
+                  aria-label={tx("Código de 3 dígitos de tu reloj", "3-digit code from your watch")}
+                  dir="ltr"
+                  className="w-[108px] h-[44px] rounded-[13px] bg-[#0B0F17] border border-white/[0.16] focus:border-[#00A8F3] text-center font-sans text-[22px] font-extrabold tracking-[0.26em] text-[#FFE500] placeholder:text-white/25 tabular-nums outline-none transition shrink-0"
+                />
+                <button
+                  type="submit"
+                  disabled={watchCodeInput.length !== 3 || isApprovingWatchCode}
+                  className="flex-1 min-h-[44px] px-3 rounded-[13px] bg-[#00A8F3] hover:brightness-105 text-[#020305] font-extrabold text-[12.5px] uppercase tracking-[0.06em] cursor-pointer active:scale-[0.98] transition disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {isApprovingWatchCode
+                    ? tx("Vinculando", "Linking")
+                    : tx("Vincular", "Link Watch")}
+                </button>
+              </div>
+
+              {watchLinkFeedback.kind !== "idle" && !isWatchReachable && (
+                <div
+                  role="status"
+                  className={`text-[11.5px] font-semibold leading-snug flex items-center gap-1.5 ${
+                    watchLinkFeedback.kind === "sent" ? "text-[#00A8F3]" : "text-[#FF6B6B]"
+                  }`}
+                >
+                  <span
+                    className={`w-[6px] h-[6px] rounded-full shrink-0 ${
+                      watchLinkFeedback.kind === "sent" ? "bg-[#00A8F3]" : "bg-[#FF1E1E]"
+                    }`}
+                  />
+                  <span>{watchLinkFeedback.text}</span>
+                </div>
+              )}
+
+              {cloudStatus.pairingCode && (
+                <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[10.5px] font-semibold text-[#94A3B8] leading-tight">
+                      {tx("Código del celular:", "Phone code:")}
+                    </span>
+                    <span
+                      dir="ltr"
+                      className="text-[13.5px] font-extrabold tracking-[0.16em] text-white tabular-nums leading-none"
+                    >
+                      {cloudStatus.pairingCode}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isWatchSyncInFlight}
+                    onClick={handleRefreshPairingCodeClick}
+                    className="min-h-[26px] px-2 rounded-[8px] bg-[#10141E] border border-white/[0.12] text-[#CBD5E1] text-[10px] font-bold uppercase tracking-[0.05em] inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-white/10 transition disabled:opacity-60"
+                  >
+                    <RotateCcw size={10} aria-hidden="true" />
+                    <span>{tx("Nuevo", "New")}</span>
+                  </button>
+                </div>
+              )}
+            </form>
           )}
         </div>
 

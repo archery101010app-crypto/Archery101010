@@ -1572,6 +1572,122 @@ export async function refreshPhoneWatchPairingWindow(
   }
 }
 
+export interface ApproveWatchLinkResult {
+  ok: boolean;
+  code?: string;
+  watchSource?: string;
+  errorCode?: "AUTH_REQUIRED" | "INVALID_CODE" | "NOT_FOUND" | "EXPIRED" | "ALREADY_USED" | "NETWORK_ERROR";
+}
+
+/**
+ * Smart-TV-style reverse pairing: the watch displays a 3-digit code (`watch_link_requests/{code}`)
+ * and the authenticated phone user enters those 3 digits on the phone to approve and deliver
+ * the 256-bit `sessionToken` cleanly with zero typing on the watch.
+ */
+export async function approveWatchLinkCode(
+  rawCode: string,
+  explicitUid?: string
+): Promise<ApproveWatchLinkResult> {
+  if (typeof window === "undefined") {
+    return { ok: false, errorCode: "NETWORK_ERROR" };
+  }
+  const cleanCode = String(rawCode || "").replace(/\D/g, "").slice(0, 3);
+  if (!PAIRING_CODE_RE.test(cleanCode)) {
+    return { ok: false, errorCode: "INVALID_CODE" };
+  }
+  const authUid = auth.currentUser?.uid || "";
+  const effectiveUid = authUid || (explicitUid && explicitUid !== "USR-GUEST-OFFLINE" ? explicitUid : "");
+  if (!effectiveUid || !authUid) {
+    return { ok: false, errorCode: "AUTH_REQUIRED" };
+  }
+
+  try {
+    if (!activePhoneSessionToken || !SESSION_TOKEN_RE.test(activePhoneSessionToken) || activePhonePairingUid !== effectiveUid) {
+      await getOrCreatePhoneWatchPairingCode(effectiveUid, false);
+    }
+    if (!activePhoneSessionToken || !SESSION_TOKEN_RE.test(activePhoneSessionToken)) {
+      return { ok: false, errorCode: "NETWORK_ERROR" };
+    }
+    const ownerHash = activePhoneOwnerHash || (await computeWatchOwnerHash(effectiveUid));
+    activePhoneOwnerHash = ownerHash;
+
+    const reqRef = doc(db, "watch_link_requests", cleanCode);
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) {
+      return { ok: false, errorCode: "NOT_FOUND" };
+    }
+    const reqData = snap.data() || {};
+    const now = Date.now();
+    const expiresAt = Number(reqData.expiresAt) || 0;
+    if (expiresAt > 0 && expiresAt <= now) {
+      return { ok: false, errorCode: "EXPIRED" };
+    }
+    const status = String(reqData.status || "");
+    if (status === "CLAIMED") {
+      return { ok: false, errorCode: "ALREADY_USED" };
+    }
+    if (status === "APPROVED" && reqData.ownerHash && reqData.ownerHash !== ownerHash) {
+      return { ok: false, errorCode: "ALREADY_USED" };
+    }
+
+    const incomingWatchDevId =
+      typeof reqData.watchDeviceId === "string" ? reqData.watchDeviceId.slice(0, 80) : "";
+    const incomingWatchSource =
+      typeof reqData.watchSource === "string" && reqData.watchSource ? reqData.watchSource : "CLOUD_WATCH";
+
+    // Pre-bind watch_sessions/{sessionToken} to this watchDeviceId so its first telemetry ping succeeds immediately
+    const sessionFields = buildPhoneCloudSessionFields(
+      readStoredWatchState(),
+      effectiveUid,
+      activePhoneSessionToken,
+      cleanCode
+    );
+    await setDoc(
+      doc(db, "watch_sessions", activePhoneSessionToken),
+      {
+        ...sessionFields,
+        watchDeviceId: incomingWatchDevId,
+        pairingCode: cleanCode
+      },
+      { merge: true }
+    );
+
+    const nextExp = now + WATCH_PAIRING_OPEN_MS;
+    await updateDoc(reqRef, {
+      status: "APPROVED",
+      sessionToken: activePhoneSessionToken,
+      ownerHash,
+      approvedAt: now,
+      updatedAt: now,
+      expiresAt: nextExp,
+      expireAt: Timestamp.fromMillis(nextExp)
+    });
+
+    activePhonePairingCode = cleanCode;
+    try {
+      localStorage.setItem(`archery_watch_pairing_code_${effectiveUid}`, cleanCode);
+    } catch {}
+    startPhonePairingSnapshotListener(cleanCode, activePhoneSessionToken, effectiveUid);
+    notifyCloudPairingStatus({
+      pairingCode: cleanCode,
+      cloudConnected: true,
+      cloudSyncError: "",
+      lastCloudSyncAt: now
+    });
+
+    return { ok: true, code: cleanCode, watchSource: incomingWatchSource };
+  } catch (err: any) {
+    const errCode = String(err?.code || "");
+    if (errCode === "permission-denied") {
+      return { ok: false, errorCode: "EXPIRED" };
+    }
+    if (errCode === "not-found") {
+      return { ok: false, errorCode: "NOT_FOUND" };
+    }
+    return { ok: false, errorCode: "NETWORK_ERROR" };
+  }
+}
+
 function flushPhoneSnapshotToCloudImmediate(
   snapshot: BiometricSessionSnapshot,
   uid: string,
