@@ -473,7 +473,7 @@ function detectManualReleaseTimestamp(
 
   // Step 3: Ultra-damped shot with no shock spike -> trim right at the end of the sustained aiming plateau
   if (bestPlateauEndIdx >= 0) {
-    return Math.min(rawEnd - 40, windowSamples[bestPlateauEndIdx].t + 35);
+    return Math.min(rawEnd - 40, windowSamples[bestPlateauEndIdx].t);
   }
 
   return Math.max(windowStart + 500, rawEnd - 120);
@@ -551,21 +551,29 @@ export function analyzeImuShotWindow(params: {
   let refGx = 0;
   let refGy = 0;
   let refGz = 0;
+  let quietBiasN = 0;
   for (const s of refList) {
     refAx += s.ax;
     refAy += s.ay;
     refAz += s.az;
-    refGx += typeof s.gx === "number" ? s.gx : 0;
-    refGy += typeof s.gy === "number" ? s.gy : 0;
-    refGz += typeof s.gz === "number" ? s.gz : 0;
+    const sMag = Math.hypot(s.ax, s.ay, s.az);
+    const sGx = typeof s.gx === "number" ? s.gx : 0;
+    const sGy = typeof s.gy === "number" ? s.gy : 0;
+    const sGz = typeof s.gz === "number" ? s.gz : 0;
+    if (Math.abs(sMag - 9.81) <= 0.45 && Math.hypot(sGx, sGy, sGz) <= 0.12) {
+      refGx += sGx;
+      refGy += sGy;
+      refGz += sGz;
+      quietBiasN++;
+    }
   }
   refAx /= refList.length;
   refAy /= refList.length;
   refAz /= refList.length;
-  // Dynamic thermal gyroscope zero-bias estimation from quiet pre-release anchor (clamped to ±2.6 deg/s)
-  const biasGx = clamp(refGx / refList.length, -0.045, 0.045);
-  const biasGy = clamp(refGy / refList.length, -0.045, 0.045);
-  const biasGz = clamp(refGz / refList.length, -0.045, 0.045);
+  // Dynamic thermal gyroscope zero-bias estimation from quiet-only anchor samples (clamped to ±2.6 deg/s)
+  const biasGx = quietBiasN >= 3 ? clamp(refGx / quietBiasN, -0.045, 0.045) : 0;
+  const biasGy = quietBiasN >= 3 ? clamp(refGy / quietBiasN, -0.045, 0.045) : 0;
+  const biasGz = quietBiasN >= 3 ? clamp(refGz / quietBiasN, -0.045, 0.045) : 0;
   const anchorGravAx = refAx;
   const anchorGravAy = refAy;
   const anchorGravAz = refAz;
@@ -601,11 +609,31 @@ export function analyzeImuShotWindow(params: {
   const refNorm = Math.max(4.0, Math.hypot(refAx, refAy, refAz));
 
   const wristSign = bowWrist === "RIGHT" ? -1 : 1;
-  const forePitchWeight = Math.abs(refAz) < 7.5 ? 0.85 : 0.35;
+  // Orthonormal world-aligned basis in watch body frame at anchor:
+  //   uHat = unit world UP (anchor gravity vector)
+  //   fHat = forearm forward axis toward target = (wristSign, 0, 0)
+  //   lHat = normalize(fHat x uHat) = horizontal axis pointing to archer's LEFT (exact 0 X-component)
+  const ux = refAx / refNorm;
+  const uy = refAy / refNorm;
+  const uz = refAz / refNorm;
+  const rawLy = -wristSign * uz;
+  const rawLz = wristSign * uy;
+  const lNorm = Math.max(0.25, Math.hypot(rawLy, rawLz));
+  const ly = rawLy / lNorm;
+  const lz = rawLz / lNorm;
+  const refElevRad = Math.asin(clamp(wristSign * ux, -0.98, 0.98));
+
   const faceRadiusCm = getTargetFaceRadiusCm(distanceM, bowType);
   const distCm = Math.max(1000, distanceM * 100);
+  const hasRealGyro = preSamples.some(
+    (s) =>
+      (typeof s.gx === "number" && Math.abs(s.gx) > 1e-4) ||
+      (typeof s.gy === "number" && Math.abs(s.gy) > 1e-4) ||
+      (typeof s.gz === "number" && Math.abs(s.gz) > 1e-4)
+  );
+  const TRACK_GAIN = 0.28;
 
-  // Complementary low-pass tilt + gyro angle integration (rad) relative to anchor equilibrium
+  // Roll-invariant 3D gravity-aligned sensor fusion relative to anchor equilibrium
   const angles: Array<{
     t: number;
     dtSec: number;
@@ -624,8 +652,10 @@ export function analyzeImuShotWindow(params: {
   let smoothAx = preSamples[0].ax;
   let smoothAy = preSamples[0].ay;
   let smoothAz = preSamples[0].az;
-  let gyroYaw = 0;
-  let gyroPitch = 0;
+  const initNorm = Math.max(4.0, Math.hypot(smoothAx, smoothAy, smoothAz));
+  const initElevRad = Math.asin(clamp((wristSign * smoothAx) / initNorm, -0.98, 0.98));
+  let fusedYaw = 0;
+  let fusedPitch = -(initElevRad - refElevRad) * TRACK_GAIN;
 
   for (let i = 0; i < preSamples.length; i++) {
     const cur = preSamples[i];
@@ -633,22 +663,38 @@ export function analyzeImuShotWindow(params: {
       i > 0 ? clamp((cur.t - preSamples[i - 1].t) / 1000, 0.002, 0.12) : 0.02;
 
     const curMag = Math.hypot(cur.ax, cur.ay, cur.az);
-    const alphaG = Math.abs(curMag - 9.81) > 0.45 ? 0.03 : 0.18;
+    const alphaG = Math.abs(curMag - 9.81) > 0.55 ? 0.05 : 0.24;
     smoothAx = (1 - alphaG) * smoothAx + alphaG * cur.ax;
     smoothAy = (1 - alphaG) * smoothAy + alphaG * cur.ay;
     smoothAz = (1 - alphaG) * smoothAz + alphaG * cur.az;
+    const sNorm = Math.max(4.0, Math.hypot(smoothAx, smoothAy, smoothAz));
 
-    // 3D Tilt deltas (rad): includes forearm X-axis elevation pitch ((smoothAx - refAx) * forePitchWeight)
-    // so vertical bow lift & pre-draw lowering are captured whether the watch face points sideways or up
-    const tiltHorizRad = ((smoothAy - refAy) / refNorm) * wristSign * 0.28;
-    const tiltVertRad =
-      (((smoothAz - refAz) + (smoothAx - refAx) * wristSign * forePitchWeight) / refNorm) * 0.28;
+    // Roll-invariant vertical elevation from forearm projection onto gravity (+ny = DOWN in SVG, -ny = UP)
+    const curElevRad = Math.asin(clamp((wristSign * smoothAx) / sNorm, -0.98, 0.98));
+    const accPitchDownRad = -(curElevRad - refElevRad) * TRACK_GAIN;
 
     const gx = (typeof cur.gx === "number" ? cur.gx : 0) - biasGx;
     const gy = (typeof cur.gy === "number" ? cur.gy : 0) - biasGy;
     const gz = (typeof cur.gz === "number" ? cur.gz : 0) - biasGz;
-    gyroYaw = 0.88 * (gyroYaw + gz * dtSec * wristSign * 0.28) + 0.12 * tiltHorizRad;
-    gyroPitch = 0.88 * (gyroPitch + gy * dtSec * 0.28) + 0.12 * tiltVertRad;
+
+    if (hasRealGyro) {
+      // Exact 3D world-frame angular rates independent of wrist roll / recurve 45° grip cant;
+      // attenuate MEMS gyro g-sensitivity spikes during brief linear shocks (e.g. clicker snap)
+      const gyroShockScale = Math.abs(curMag - 9.81) > 0.55 ? 0.08 : 1.0;
+      const omegaRight = -(gx * ux + gy * uy + gz * uz) * gyroShockScale;
+      const omegaDown = -(gy * ly + gz * lz) * gyroShockScale;
+      if (i > 0) {
+        fusedYaw = fusedYaw + omegaRight * dtSec * TRACK_GAIN;
+        fusedPitch =
+          0.84 * (fusedPitch + omegaDown * dtSec * TRACK_GAIN) + 0.16 * accPitchDownRad;
+      } else {
+        fusedPitch = accPitchDownRad;
+      }
+    } else {
+      // Accelerometer-only fallback (projects lateral gravity delta onto world-horizontal axis lHat)
+      fusedYaw = (((smoothAy - refAy) * ly + (smoothAz - refAz) * lz) / refNorm) * 0.35;
+      fusedPitch = accPitchDownRad;
+    }
 
     const linDelta = Math.hypot(cur.ax - smoothAx, cur.ay - smoothAy, cur.az - smoothAz);
     const gyroMag = Math.hypot(gx, gy, gz);
@@ -667,8 +713,8 @@ export function analyzeImuShotWindow(params: {
       sAx: smoothAx,
       sAy: smoothAy,
       sAz: smoothAz,
-      yawRad: tiltHorizRad * 0.65 + gyroYaw * 0.35,
-      pitchRad: tiltVertRad * 0.65 + gyroPitch * 0.35,
+      yawRad: fusedYaw,
+      pitchRad: fusedPitch,
       motionEnergy: linDelta + gyroMag * 1.6,
       gyroMag,
       gravDelta
@@ -1033,7 +1079,7 @@ export function analyzeImuShotWindow(params: {
   // Ensure Preparatory curve connects smoothly into Aiming start even if brief
   const finalPrepPts =
     rawPrepPts.length >= 2
-      ? downsamplePoints(rawPrepPts, 10)
+      ? downsamplePoints(rawPrepPts, 16)
       : [
           {
             x: Number(clamp(lastPt.x - 0.38, -0.95, 0.95).toFixed(3)),
@@ -1041,7 +1087,7 @@ export function analyzeImuShotWindow(params: {
           },
           rawAimPts[0] || lastPt
         ];
-  const finalAimPts = downsamplePoints(rawAimPts.length >= 2 ? rawAimPts : [lastPt, lastPt], 24);
+  const finalAimPts = downsamplePoints(rawAimPts.length >= 2 ? rawAimPts : [lastPt, lastPt], 32);
 
   const validHr =
     typeof heartRateBpm === "number" && heartRateBpm >= 30 && heartRateBpm <= 245

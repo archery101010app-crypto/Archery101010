@@ -826,6 +826,74 @@ describe("M6 Audit Remediations — shotAnalysisEngine.ts 3D Pitch, Hysteresis, 
     );
     assert.ok(watchSwift.includes("finalizeAnalysisWindow") && watchSwift.includes("meanAimNx") && watchSwift.includes("holdMoa"));
   });
+
+  it("tracks Recurve 45° grip cant with exact world-frame direction (HIGH-LEFT -> center) and roll invariance", () => {
+    const baseTs = 900_000;
+    const samples: RawImuSample[] = [];
+    // 45° recurve knuckle grip: uHat = (0, 0.707, 0.707) at level aim
+    const g = 9.81;
+    const invSqrt2 = Math.SQRT1_2;
+    for (let ms = 0; ms <= 6000; ms += 20) {
+      const t = baseTs + ms;
+      const s = ms / 1000;
+      if (s < 2.0) {
+        // High-Left recurve entry: bow starts +5° ABOVE target and sweeps RIGHT (-uHat rotation) & DOWN (-lHat) into gold
+        const p = s / 2.0;
+        const elevRad = (5.0 * Math.PI / 180) * (1 - p);
+        const ax = g * Math.sin(elevRad);
+        const perp = g * Math.cos(elevRad);
+        const ay = perp * invSqrt2;
+        const az = perp * invSqrt2;
+        // Turning RIGHT (+nx) = negative rotation around uHat=(0, 0.707, 0.707) -> gy < 0, gz < 0
+        const omegaRight = 0.035; // rad/s rightward into center
+        const gy = -omegaRight * invSqrt2;
+        const gz = -omegaRight * invSqrt2;
+        samples.push({ t, ax, ay, az, gx: 0, gy, gz });
+      } else if (s >= 5.50 && s <= 5.54) {
+        // Recurve release shock
+        samples.push({ t, ax: 3.4, ay: 9.8, az: 9.8, gx: 0.4, gy: 1.1, gz: -0.8 });
+      } else if (s > 5.54) {
+        samples.push({ t, ax: 0.2, ay: g * invSqrt2, az: g * invSqrt2, gx: 0, gy: 0, gz: 0 });
+      } else {
+        // Steady aiming at gold WITH subtle pure wrist roll (+/- 3° cant) -> must NOT inject false horizontal/vertical drift!
+        const roll = (Math.sin(s * 3.0) * 3.0 * Math.PI) / 180;
+        const phi = Math.PI / 4 + roll;
+        samples.push({
+          t,
+          ax: 0,
+          ay: g * Math.cos(phi),
+          az: g * Math.sin(phi),
+          gx: 0.02 * Math.cos(s * 3.0),
+          gy: 0,
+          gz: 0
+        });
+      }
+    }
+
+    const recurveShot = analyzeImuShotWindow({
+      samples,
+      manualStartTimestampMs: baseTs,
+      releaseTimestampMs: baseTs + 6000,
+      shotNumber: 1,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT"
+    });
+    assert.ok(recurveShot, "Recurve 45° cant shot must reconstruct");
+    const startPt = recurveShot.prepPoints[0];
+    assert.ok(
+      startPt.y < -0.15,
+      `High recurve set-up must start at TOP of target (ny < -0.15), got ny=${startPt.y}`
+    );
+    assert.ok(
+      startPt.x < -0.15,
+      `Left-to-right recurve entry must start LEFT of center (nx < -0.15), got nx=${startPt.x}`
+    );
+    assert.ok(
+      recurveShot.stabilityPct >= 92,
+      `Pure wrist roll during aiming must stay roll-invariant (stability >= 92%), got ${recurveShot.stabilityPct}%`
+    );
+  });
 });
 
 describe("M6 Audit Remediations — biometricsEngine.ts Watch Security & HR Invariants (AUD-FB-01 / AUD-QA-01)", () => {

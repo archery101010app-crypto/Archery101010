@@ -3956,14 +3956,20 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             double refAx = 0.0, refAy = 0.0, refAz = 0.0;
             double refGx = 0.0, refGy = 0.0, refGz = 0.0;
             int refN = 0;
+            int quietBiasN = 0;
             for (int i = 0; i < count; i++) {
                 if (ts[i] >= releaseMs - 900L && ts[i] <= releaseMs - 100L) {
                     refAx += axArr[i];
                     refAy += ayArr[i];
                     refAz += azArr[i];
-                    refGx += gxArr[i];
-                    refGy += gyArr[i];
-                    refGz += gzArr[i];
+                    double sMag = Math.sqrt(axArr[i] * axArr[i] + ayArr[i] * ayArr[i] + azArr[i] * azArr[i]);
+                    double sGMag = Math.sqrt(gxArr[i] * gxArr[i] + gyArr[i] * gyArr[i] + gzArr[i] * gzArr[i]);
+                    if (Math.abs(sMag - SensorManager.GRAVITY_EARTH) <= 0.45 && sGMag <= 0.12) {
+                        refGx += gxArr[i];
+                        refGy += gyArr[i];
+                        refGz += gzArr[i];
+                        quietBiasN++;
+                    }
                     refN++;
                 }
             }
@@ -3971,18 +3977,24 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 refAx = 0.0; refAy = 0.0; refAz = 0.0;
                 refGx = 0.0; refGy = 0.0; refGz = 0.0;
                 refN = 0;
+                quietBiasN = 0;
                 for (int i = Math.max(0, count - 8); i < count; i++) {
                     refAx += axArr[i]; refAy += ayArr[i]; refAz += azArr[i];
-                    refGx += gxArr[i]; refGy += gyArr[i]; refGz += gzArr[i];
+                    double sMag = Math.sqrt(axArr[i] * axArr[i] + ayArr[i] * ayArr[i] + azArr[i] * azArr[i]);
+                    double sGMag = Math.sqrt(gxArr[i] * gxArr[i] + gyArr[i] * gyArr[i] + gzArr[i] * gzArr[i]);
+                    if (Math.abs(sMag - SensorManager.GRAVITY_EARTH) <= 0.45 && sGMag <= 0.12) {
+                        refGx += gxArr[i]; refGy += gyArr[i]; refGz += gzArr[i];
+                        quietBiasN++;
+                    }
                     refN++;
                 }
             }
             refAx /= Math.max(1, refN);
             refAy /= Math.max(1, refN);
             refAz /= Math.max(1, refN);
-            double biasGx = Math.max(-0.045, Math.min(0.045, refGx / Math.max(1, refN)));
-            double biasGy = Math.max(-0.045, Math.min(0.045, refGy / Math.max(1, refN)));
-            double biasGz = Math.max(-0.045, Math.min(0.045, refGz / Math.max(1, refN)));
+            double biasGx = quietBiasN >= 3 ? Math.max(-0.045, Math.min(0.045, refGx / quietBiasN)) : 0.0;
+            double biasGy = quietBiasN >= 3 ? Math.max(-0.045, Math.min(0.045, refGy / quietBiasN)) : 0.0;
+            double biasGz = quietBiasN >= 3 ? Math.max(-0.045, Math.min(0.045, refGz / quietBiasN)) : 0.0;
             double anchorGravAx = refAx;
             double anchorGravAy = refAy;
             double anchorGravAz = refAz;
@@ -4009,7 +4021,23 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             double refNorm = Math.max(4.0, Math.sqrt(refAx * refAx + refAy * refAy + refAz * refAz));
 
             float wristSign = "RIGHT".equals(syncedBowWrist) ? -1f : 1f;
-            double forePitchWeight = Math.abs(refAz) < 7.5 ? 0.85 : 0.35;
+            double ux = refAx / refNorm;
+            double uy = refAy / refNorm;
+            double uz = refAz / refNorm;
+            double rawLy = -wristSign * uz;
+            double rawLz = wristSign * uy;
+            double lNorm = Math.max(0.25, Math.sqrt(rawLy * rawLy + rawLz * rawLz));
+            double ly = rawLy / lNorm;
+            double lz = rawLz / lNorm;
+            double refElevRad = Math.asin(Math.max(-0.98, Math.min(0.98, wristSign * ux)));
+            boolean hasRealGyro = false;
+            for (int i = 0; i < count; i++) {
+                if (Math.abs(gxArr[i]) > 1e-4 || Math.abs(gyArr[i]) > 1e-4 || Math.abs(gzArr[i]) > 1e-4) {
+                    hasRealGyro = true;
+                    break;
+                }
+            }
+            final double TRACK_GAIN = 0.28;
             double faceRadiusCm;
             if (distanceMeters <= 20) {
                 faceRadiusCm = 20.0;
@@ -4036,19 +4064,23 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             double[] gyroMagArr = new double[count];
             double[] gravDeltaArr = new double[count];
             double sAx = axArr[0], sAy = ayArr[0], sAz = azArr[0];
-            double gYaw = 0.0, gPitch = 0.0;
+            double initNorm = Math.max(4.0, Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz));
+            double gYaw = 0.0;
+            double gPitch = -(Math.asin(Math.max(-0.98, Math.min(0.98, (wristSign * sAx) / initNorm))) - refElevRad) * TRACK_GAIN;
 
             for (int i = 0; i < count; i++) {
                 double dt = (i > 0) ? Math.max(0.002, Math.min(0.12, (ts[i] - ts[i - 1]) / 1000.0)) : 0.02;
                 dtArr[i] = dt;
                 double curMag = Math.sqrt(axArr[i] * axArr[i] + ayArr[i] * ayArr[i] + azArr[i] * azArr[i]);
-                double alphaG = (Math.abs(curMag - SensorManager.GRAVITY_EARTH) > 0.45) ? 0.03 : 0.18;
+                double alphaG = (Math.abs(curMag - SensorManager.GRAVITY_EARTH) > 0.55) ? 0.05 : 0.24;
                 sAx = (1.0 - alphaG) * sAx + alphaG * axArr[i];
                 sAy = (1.0 - alphaG) * sAy + alphaG * ayArr[i];
                 sAz = (1.0 - alphaG) * sAz + alphaG * azArr[i];
                 sAxArr[i] = sAx;
                 sAyArr[i] = sAy;
                 sAzArr[i] = sAz;
+                double sNorm = Math.max(4.0, Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz));
+                double accPitchDown = -(Math.asin(Math.max(-0.98, Math.min(0.98, (wristSign * sAx) / sNorm))) - refElevRad) * TRACK_GAIN;
 
                 double calGx = gxArr[i] - biasGx;
                 double calGy = gyArr[i] - biasGy;
@@ -4057,13 +4089,23 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 gyArr[i] = (float) calGy;
                 gzArr[i] = (float) calGz;
 
-                double tiltH = ((sAy - refAy) / refNorm) * wristSign * 0.28;
-                double tiltV = (((sAz - refAz) + (sAx - refAx) * wristSign * forePitchWeight) / refNorm) * 0.28;
-                gYaw = 0.88 * (gYaw + calGz * dt * wristSign * 0.28) + 0.12 * tiltH;
-                gPitch = 0.88 * (gPitch + calGy * dt * 0.28) + 0.12 * tiltV;
+                if (hasRealGyro) {
+                    double gyroShockScale = (Math.abs(curMag - SensorManager.GRAVITY_EARTH) > 0.55) ? 0.08 : 1.0;
+                    double omegaRight = -(calGx * ux + calGy * uy + calGz * uz) * gyroShockScale;
+                    double omegaDown = -(calGy * ly + calGz * lz) * gyroShockScale;
+                    if (i > 0) {
+                        gYaw = gYaw + omegaRight * dt * TRACK_GAIN;
+                        gPitch = 0.84 * (gPitch + omegaDown * dt * TRACK_GAIN) + 0.16 * accPitchDown;
+                    } else {
+                        gPitch = accPitchDown;
+                    }
+                } else {
+                    gYaw = (((sAy - refAy) * ly + (sAz - refAz) * lz) / refNorm) * 0.35;
+                    gPitch = accPitchDown;
+                }
 
-                yawArr[i] = tiltH * 0.65 + gYaw * 0.35;
-                pitchArr[i] = tiltV * 0.65 + gPitch * 0.35;
+                yawArr[i] = gYaw;
+                pitchArr[i] = gPitch;
                 double linDelta = Math.sqrt(
                         (axArr[i] - sAx) * (axArr[i] - sAx)
                         + (ayArr[i] - sAy) * (ayArr[i] - sAy)

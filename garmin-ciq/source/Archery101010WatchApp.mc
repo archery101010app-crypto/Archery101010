@@ -1752,18 +1752,23 @@ class Archery101010WatchView extends WatchUi.View {
         var refGz = 0.0;
         var refN = effCount - refStart;
         if (refN < 1) { refN = 1; }
+        var biasN = 0;
         for (var r = refStart; r < effCount; r++) {
             refAx = refAx + xs[r];
             refAy = refAy + ys[r];
             refAz = refAz + zs[r];
-            refGy = refGy + gys[r];
-            refGz = refGz + gzs[r];
+            var rMag = Math.sqrt(xs[r] * xs[r] + ys[r] * ys[r] + zs[r] * zs[r]).toFloat();
+            if ((rMag - 1000.0).abs() <= 46.0 && gys[r].abs() <= 0.12 && gzs[r].abs() <= 0.12) {
+                refGy = refGy + gys[r];
+                refGz = refGz + gzs[r];
+                biasN = biasN + 1;
+            }
         }
         refAx = refAx / refN;
         refAy = refAy / refN;
         refAz = refAz / refN;
-        var biasGy = refGy / refN;
-        var biasGz = refGz / refN;
+        var biasGy = (biasN >= 2) ? (refGy / biasN) : 0.0;
+        var biasGz = (biasN >= 2) ? (refGz / biasN) : 0.0;
         if (biasGy > 0.045) { biasGy = 0.045; }
         if (biasGy < -0.045) { biasGy = -0.045; }
         if (biasGz > 0.045) { biasGz = 0.045; }
@@ -1772,35 +1777,87 @@ class Archery101010WatchView extends WatchUi.View {
         if (refNorm < 400.0) { refNorm = 1000.0; }
 
         var wristSign = bowWristStr.equals("RIGHT") ? -1.0 : 1.0;
-        var forePitchWeight = (refAz.abs() < 750.0) ? 0.85 : 0.35;
+        var ux = refAx / refNorm;
+        var uy = refAy / refNorm;
+        var uz = refAz / refNorm;
+        var ly = -wristSign * uz;
+        var lz = wristSign * uy;
+        var lNorm = Math.sqrt(ly * ly + lz * lz).toFloat();
+        if (lNorm < 0.25) { lNorm = 0.25; }
+        ly = ly / lNorm;
+        lz = lz / lNorm;
+        var refSin = wristSign * ux;
+        if (refSin > 0.98) { refSin = 0.98; }
+        if (refSin < -0.98) { refSin = -0.98; }
+        var refElevRad = Math.asin(refSin).toFloat();
+
         var sAx = xs[0];
         var sAy = ys[0];
         var sAz = zs[0];
+        var initNorm = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
+        if (initNorm < 400.0) { initNorm = 1000.0; }
+        var initSin = (wristSign * sAx) / initNorm;
+        if (initSin > 0.98) { initSin = 0.98; }
+        if (initSin < -0.98) { initSin = -0.98; }
         var gYaw = 0.0;
-        var gPitch = 0.0;
+        var gPitch = -(Math.asin(initSin).toFloat() - refElevRad) * 0.28;
+        var useGyro = (mHasHardwareGyro && !isLowRamDevice);
+
         for (var m = 0; m < effCount; m++) {
             var dtSec = (m > 0) ? ((tsArr[m] - tsArr[m - 1]).toFloat() / 1000.0) : 0.10;
             if (dtSec < 0.02) { dtSec = 0.02; }
             if (dtSec > 0.20) { dtSec = 0.20; }
-            sAx = 0.80 * sAx + 0.20 * xs[m];
-            sAy = 0.80 * sAy + 0.20 * ys[m];
-            sAz = 0.80 * sAz + 0.20 * zs[m];
-            var tiltH = ((sAy - refAy) / refNorm) * wristSign * 0.28;
-            var tiltV = (((sAz - refAz) + (sAx - refAx) * wristSign * forePitchWeight) / refNorm) * 0.28;
-            var yawRad = tiltH;
-            var pitchRad = tiltV;
-            if (mHasHardwareGyro && !isLowRamDevice) {
-                gYaw = 0.88 * (gYaw + (gzs[m] - biasGz) * dtSec * wristSign * 0.28) + 0.12 * tiltH;
-                gPitch = 0.88 * (gPitch + (gys[m] - biasGy) * dtSec * 0.28) + 0.12 * tiltV;
-                yawRad = tiltH * 0.65 + gYaw * 0.35;
-                pitchRad = tiltV * 0.65 + gPitch * 0.35;
+            sAx = 0.58 * sAx + 0.42 * xs[m];
+            sAy = 0.58 * sAy + 0.42 * ys[m];
+            sAz = 0.58 * sAz + 0.42 * zs[m];
+            var sNorm = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
+            if (sNorm < 400.0) { sNorm = 1000.0; }
+            var curSin = (wristSign * sAx) / sNorm;
+            if (curSin > 0.98) { curSin = 0.98; }
+            if (curSin < -0.98) { curSin = -0.98; }
+            var accPitch = -(Math.asin(curSin).toFloat() - refElevRad) * 0.28;
+            if (useGyro) {
+                var cGy = gys[m] - biasGy;
+                var cGz = gzs[m] - biasGz;
+                var rawMagM = Math.sqrt(xs[m] * xs[m] + ys[m] * ys[m] + zs[m] * zs[m]).toFloat();
+                var gShock = ((rawMagM - 1000.0).abs() > 56.0) ? 0.08 : 1.0;
+                if (m > 0) {
+                    gYaw = gYaw + (-(cGy * uy + cGz * uz)) * gShock * dtSec * 0.28;
+                    gPitch = 0.78 * (gPitch + (-(cGy * ly + cGz * lz)) * gShock * dtSec * 0.28) + 0.22 * accPitch;
+                } else {
+                    gPitch = accPitch;
+                }
+            } else {
+                gYaw = (((sAy - refAy) * ly + (sAz - refAz) * lz) / refNorm) * 0.35;
+                gPitch = accPitch;
             }
-            nxArr[m] = ((Math.tan(yawRad).toFloat() * distCm) / faceRadiusCm).toFloat();
-            nyArr[m] = ((Math.tan(pitchRad).toFloat() * distCm) / faceRadiusCm).toFloat();
+            nxArr[m] = gYaw;
+            nyArr[m] = gPitch;
             var dGx = sAx - refAx;
             var dGy = sAy - refAy;
             var dGz = sAz - refAz;
             gdArr[m] = Math.sqrt(dGx * dGx + dGy * dGy + dGz * dGz).toFloat();
+        }
+
+        // Zero-center final 1.2s aiming centroid so entry path & aiming float are anchored cleanly on target
+        var meanYaw = 0.0;
+        var meanPitch = 0.0;
+        var cN = 0;
+        var endMs = tsArr[effCount - 1];
+        for (var c = 0; c < effCount; c++) {
+            if ((endMs - tsArr[c]) <= 1200) {
+                meanYaw = meanYaw + nxArr[c];
+                meanPitch = meanPitch + nyArr[c];
+                cN = cN + 1;
+            }
+        }
+        if (cN > 0) {
+            meanYaw = meanYaw / cN;
+            meanPitch = meanPitch / cN;
+        }
+        for (var p = 0; p < effCount; p++) {
+            nxArr[p] = ((Math.tan(nxArr[p] - meanYaw).toFloat() * distCm) / faceRadiusCm).toFloat();
+            nyArr[p] = ((Math.tan(nyArr[p] - meanPitch).toFloat() * distCm) / faceRadiusCm).toFloat();
         }
         return [refAx, refAy, refAz] as Lang.Array<Lang.Float>;
     }

@@ -1906,27 +1906,46 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         let refAz = refSlice.reduce(0.0) { $0 + $1.az } / Double(refSlice.count)
         let refNorm = max(0.4, sqrt(refAx * refAx + refAy * refAy + refAz * refAz))
         let wristSign = (bowWristStr == "RIGHT") ? -1.0 : 1.0
-        let forePitchWeight = (abs(refAz) < 0.75) ? 0.85 : 0.35
+        let ux = refAx / refNorm
+        let uy = refAy / refNorm
+        let uz = refAz / refNorm
+        let rawLy = -wristSign * uz
+        let rawLz = wristSign * uy
+        let lNorm = max(0.25, hypot(rawLy, rawLz))
+        let ly = rawLy / lNorm
+        let lz = rawLz / lNorm
+        let refElevRad = asin(max(-0.98, min(0.98, wristSign * ux)))
         let faceRadiusCm = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : 61.0))
         let distCm = max(1000.0, Double(distanceM) * 100.0)
 
         var sAx = trimmedSamples[0].ax
         var sAy = trimmedSamples[0].ay
         var sAz = trimmedSamples[0].az
-        var nxArr: [Double] = []
-        var nyArr: [Double] = []
+        var yawArr: [Double] = []
+        var pitchArr: [Double] = []
         var gdArr: [Double] = []
         for s in trimmedSamples {
-            sAx = 0.80 * sAx + 0.20 * s.ax
-            sAy = 0.80 * sAy + 0.20 * s.ay
-            sAz = 0.80 * sAz + 0.20 * s.az
-            let yaw = ((sAy - refAy) / refNorm) * wristSign * 0.28
-            let pitch = (((sAz - refAz) + (sAx - refAx) * wristSign * forePitchWeight) / refNorm) * 0.28
-            let dxCm = tan(yaw) * distCm
-            let dyCm = tan(pitch) * distCm
+            sAx = 0.68 * sAx + 0.32 * s.ax
+            sAy = 0.68 * sAy + 0.32 * s.ay
+            sAz = 0.68 * sAz + 0.32 * s.az
+            let sNorm = max(0.4, sqrt(sAx * sAx + sAy * sAy + sAz * sAz))
+            let curElevRad = asin(max(-0.98, min(0.98, (wristSign * sAx) / sNorm)))
+            let yaw = (((sAy - refAy) * ly + (sAz - refAz) * lz) / refNorm) * 0.35
+            let pitch = -(curElevRad - refElevRad) * 0.28
+            yawArr.append(yaw)
+            pitchArr.append(pitch)
+            gdArr.append(sqrt(pow(sAx - refAx, 2) + pow(sAy - refAy, 2) + pow(sAz - refAz, 2)))
+        }
+        let centerCount = min(15, trimmedSamples.count)
+        let meanYaw = yawArr.suffix(centerCount).reduce(0.0, +) / Double(max(1, centerCount))
+        let meanPitch = pitchArr.suffix(centerCount).reduce(0.0, +) / Double(max(1, centerCount))
+        var nxArr: [Double] = []
+        var nyArr: [Double] = []
+        for i in 0..<trimmedSamples.count {
+            let dxCm = tan(yawArr[i] - meanYaw) * distCm
+            let dyCm = tan(pitchArr[i] - meanPitch) * distCm
             nxArr.append(max(-1.08, min(1.08, dxCm / faceRadiusCm)))
             nyArr.append(max(-1.08, min(1.08, dyCm / faceRadiusCm)))
-            gdArr.append(sqrt(pow(sAx - refAx, 2) + pow(sAy - refAy, 2) + pow(sAz - refAz, 2)))
         }
 
         let n = trimmedSamples.count
