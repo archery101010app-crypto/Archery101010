@@ -203,6 +203,23 @@
         ]
       },
       {
+        "source": "/Lista-Precios-Archery101010.pdf",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/pdf"
+          },
+          {
+            "key": "Content-Disposition",
+            "value": "attachment; filename=\"Lista-Precios-Archery101010.pdf\""
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-store, no-cache, must-revalidate"
+          }
+        ]
+      },
+      {
         "source": "/Plan-Asesoria-Coach-Rodrigo-Saborio-Archery101010.pdf",
         "headers": [
           {
