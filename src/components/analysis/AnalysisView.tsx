@@ -225,6 +225,9 @@ export default function AnalysisView({
   const [selectedShotIdx, setSelectedShotIdx] = useState<number>(0);
   const [isMarkMode, setIsMarkMode] = useState<boolean>(false);
   const [replayNonce, setReplayNonce] = useState<number>(0);
+  const [isAnalyzingReplay, setIsAnalyzingReplay] = useState<boolean>(false);
+  const replayTimerRef = useRef<number | null>(null);
+  const [hidePrevShotForNext, setHidePrevShotForNext] = useState<boolean>(false);
   const [savedPastSessions, setSavedPastSessions] = useState<any[]>([]);
 
   const [isCalibrationOpen, setIsCalibrationOpen] = useState<boolean>(false);
@@ -708,6 +711,8 @@ export default function AnalysisView({
         setManualStopAt(0);
         setManualStartAt(ts);
         setIsManualRecording(true);
+        setHidePrevShotForNext(true);
+        setIsAnalyzingReplay(false);
         setIsMarkMode(false);
         triggerHaptic("arrow");
         return;
@@ -794,6 +799,7 @@ export default function AnalysisView({
         shotsRef.current = updatedShots;
         setShots(updatedShots);
         setSelectedShotIdx(updatedShots.length - 1);
+        setHidePrevShotForNext(false);
         setIsMarkMode(false);
         triggerHaptic("confirm");
         persistSessionSnapshot(updatedShots, true).catch(() => {});
@@ -870,10 +876,34 @@ export default function AnalysisView({
     const now = Date.now();
     triggerHaptic("arrow");
     setIsMarkMode(false);
+    setHidePrevShotForNext(true);
+    setIsAnalyzingReplay(false);
     setManualStopAt(0);
     setManualStartAt(now);
     setIsManualRecording(true);
     sendWatchCommand({ type: "ANALYSIS_MANUAL_START", ts: now, source: "phone_manual" });
+  };
+
+  const handleAnalyzeShotReplay = () => {
+    if (!displayedShot) return;
+    triggerHaptic("confirm");
+    setReplayNonce((n) => n + 1);
+    setIsAnalyzingReplay(true);
+    if (replayTimerRef.current !== null) {
+      window.clearTimeout(replayTimerRef.current);
+      replayTimerRef.current = null;
+    }
+    const totalMs =
+      Math.max(
+        1.4,
+        Math.min(7.5, (displayedShot.prepSeconds || 1.5) + (displayedShot.aimSeconds || 3.0))
+      ) *
+        1000 +
+      350;
+    replayTimerRef.current = window.setTimeout(() => {
+      replayTimerRef.current = null;
+      setIsAnalyzingReplay(false);
+    }, totalMs);
   };
 
   const handleManualStop = () => {
@@ -919,6 +949,7 @@ export default function AnalysisView({
 
   const safeShotIdx = Math.min(selectedShotIdx, Math.max(0, shots.length - 1));
   const activeShot = shots[safeShotIdx] || null;
+  const displayedShot = isManualRecording || hidePrevShotForNext ? null : activeShot;
   const isViewingLatestShot = shots.length === 0 || safeShotIdx === shots.length - 1;
   const freshWatchBpm =
     watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000 ? watchLiveHr.bpm : 0;
@@ -1454,6 +1485,7 @@ export default function AnalysisView({
               disabled={shots.length <= 1}
               onClick={() => {
                 setIsMarkMode(false);
+                setHidePrevShotForNext(false);
                 setSelectedShotIdx((i) => (i - 1 + shots.length) % shots.length);
               }}
               className="w-[26px] h-[26px] rounded-[8px] bg-[#121621] text-white flex items-center justify-center font-black cursor-pointer disabled:opacity-40"
@@ -1474,6 +1506,7 @@ export default function AnalysisView({
               disabled={shots.length <= 1}
               onClick={() => {
                 setIsMarkMode(false);
+                setHidePrevShotForNext(false);
                 setSelectedShotIdx((i) => (i + 1) % shots.length);
               }}
               className="w-[26px] h-[26px] rounded-[8px] bg-[#121621] text-white flex items-center justify-center font-black cursor-pointer disabled:opacity-40"
@@ -1537,7 +1570,7 @@ export default function AnalysisView({
         </div>
 
         {/* FULL-WIDTH REAL IMPACT ANNOTATION BUTTON ABOVE DIANA (Zero layout jump, zero bottom banner) */}
-        {activeShot && (
+        {displayedShot && (
           <button
             type="button"
             onClick={() => setIsMarkMode((v) => !v)}
@@ -1559,7 +1592,7 @@ export default function AnalysisView({
         {/* GIANT 312x312 OUTDOOR HIGH-CONTRAST BRAND-LINE DIANA */}
         <div className="w-[312px] max-w-full aspect-square flex items-center justify-center relative">
           <AnalysisDianaSvg
-            shot={activeShot}
+            shot={displayedShot}
             sizePx={312}
             replayTrigger={replayNonce}
             markMode={isMarkMode}
@@ -1676,15 +1709,27 @@ export default function AnalysisView({
           <LiveHeartRateEcgGraph bpm={liveBpmDisplay} />
         </button>
 
-        {/* Secondary Replay Action (Clean full-width bar) */}
-        {activeShot && (
+        {/* Secondary Analyze Shot Action (Full-width bar with haptic + active visual response) */}
+        {displayedShot && (
           <button
             type="button"
-            onClick={() => setReplayNonce((n) => n + 1)}
-            className="w-full h-[42px] rounded-[14px] bg-[#141823] border border-white/[0.11] text-white text-[13px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition"
+            onClick={handleAnalyzeShotReplay}
+            className={`w-full h-[44px] rounded-[14px] text-[13.5px] font-extrabold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.97] transition ${
+              isAnalyzingReplay
+                ? "bg-[#00BFFF]/18 border border-[#00BFFF] text-[#00BFFF]"
+                : "bg-[#141823] border border-white/[0.14] text-white active:bg-[#00BFFF]/15 active:border-[#00BFFF]"
+            }`}
           >
-            <Play size={13} fill="#FFFFFF" aria-hidden="true" />
-            <span>{tx("Repetir Tiro", "Replay Shot")}</span>
+            <Play
+              size={13}
+              fill={isAnalyzingReplay ? "#00BFFF" : "#FFFFFF"}
+              aria-hidden="true"
+            />
+            <span>
+              {isAnalyzingReplay
+                ? tx("Analizando Tiro", "Analyzing Shot")
+                : tx("Analizar Tiro", "Analyze Shot")}
+            </span>
           </button>
         )}
       </section>
@@ -1866,6 +1911,7 @@ export default function AnalysisView({
                   key={s.id}
                   onClick={() => {
                     setSelectedShotIdx(idx);
+                    setHidePrevShotForNext(false);
                     setIsMarkMode(false);
                   }}
                   className={`h-[44px] rounded-[14px] px-2.5 grid ${
@@ -1892,6 +1938,7 @@ export default function AnalysisView({
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedShotIdx(idx);
+                        setHidePrevShotForNext(false);
                         setIsMarkMode(true);
                       }}
                       className="h-[25px] px-1.5 rounded-[7px] bg-[#141822] border border-white/[0.12] text-white text-[10.5px] font-extrabold flex items-center justify-center whitespace-nowrap cursor-pointer"

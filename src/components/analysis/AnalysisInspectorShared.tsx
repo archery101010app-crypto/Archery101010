@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { ChevronDown, ChevronRight, Play, Send, Trash2 } from "lucide-react";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import { formatRegionalDate } from "@/lib/i18n/regionalUtils";
+import { triggerHaptic } from "@/lib/haptics";
 import AnalysisDianaSvg from "./AnalysisDianaSvg";
 import {
   AnalysisShotRecord,
@@ -321,16 +322,17 @@ export function AnalysisHistoryListSection({
 
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      triggerHaptic("confirm");
                       setReplayBySess((prev) => ({
                         ...prev,
                         [sess.id]: (prev[sess.id] || 0) + 1
-                      }))
-                    }
-                    className="h-[34px] rounded-[10px] bg-white text-black text-[11.5px] font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition"
+                      }));
+                    }}
+                    className="h-[34px] rounded-[10px] bg-white text-black text-[11.5px] font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 active:bg-[#00BFFF] transition"
                   >
                     <Play size={12} fill="#000000" aria-hidden="true" />
-                    <span>{tx("Repetir Tiro", "Replay Shot")}</span>
+                    <span>{tx("Analizar Tiro", "Analyze Shot")}</span>
                   </button>
                 </div>
               </div>
@@ -548,14 +550,17 @@ export function CoachAthleteAnalysisInspector({
 
             <button
               type="button"
-              onClick={() => setReplayNonce((n) => n + 1)}
-              className="w-full min-h-[40px] rounded-[13px] bg-white hover:bg-neutral-100 text-black text-[13px] font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition tabular-nums"
+              onClick={() => {
+                triggerHaptic("confirm");
+                setReplayNonce((n) => n + 1);
+              }}
+              className="w-full min-h-[40px] rounded-[13px] bg-white hover:bg-neutral-100 active:bg-[#00BFFF] text-black text-[13px] font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.97] transition tabular-nums"
             >
               <Play size={13} fill="#000000" aria-hidden="true" />
               <span>
                 {tx(
-                  `Repetir movimiento del Tiro ${activeShot.shotNumber}`,
-                  `Replay Shot ${activeShot.shotNumber} motion`
+                  `Analizar Tiro ${activeShot.shotNumber}`,
+                  `Analyze Shot ${activeShot.shotNumber}`
                 )}
               </span>
             </button>
