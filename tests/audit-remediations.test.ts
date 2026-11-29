@@ -674,8 +674,8 @@ describe("M6 Audit Remediations — shotAnalysisEngine.ts 3D Pitch, Hysteresis, 
       "utf8"
     );
     assert.ok(
-      garminSrc.includes("isLowRamDevice ? 180 : 240"),
-      "Garmin buffer must hold 18s..24s at 10Hz so full shot cycles never wrap"
+      garminSrc.includes("isLowRamDevice ? 180 : 340") && garminSrc.includes("isLowRamDevice ? 80 : 45"),
+      "Garmin buffer must hold 15s..17s at ~20-25Hz with high-resolution aiming trace"
     );
     assert.ok(
       garminSrc.includes("bestPlatIdx") && garminSrc.includes("armLoweredFromSetUp"),
