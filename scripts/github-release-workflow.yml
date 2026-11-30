@@ -1,0 +1,177 @@
+name: Archery 101010 Auto Build & Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-build-web:
+    name: Verify, Test & Build Web
+    runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Read current app version
+        id: version
+        run: |
+          VER=$(node -e "const fs=require('fs');const s=fs.readFileSync('src/lib/version.ts','utf8');const m=s.match(/\"([^\"]+)\"/);console.log(m?m[1]:'0.0');")
+          echo "app_version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected APP_VERSION=$VER"
+
+      - name: Run Zero-Regression Guard & Unit Tests
+        run: npm test
+
+      - name: Run TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Build static Next.js export
+        run: npm run build
+
+      - name: Upload Web bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-out
+          path: out/
+          retention-days: 7
+
+  build-android-and-wear:
+    name: Build Signed Mobile & Wear OS AABs
+    needs: verify-and-build-web
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ARCHERY_KEYSTORE_BASE64 != '' }}
+    steps:
+      - name: Skip if Android keystore secret is not configured yet
+        if: env.HAS_KEYSTORE != 'true'
+        run: |
+          echo "ARCHERY_KEYSTORE_BASE64 secret is not set yet. Skipping signed Android/Wear AAB build."
+
+      - name: Checkout repository
+        if: env.HAS_KEYSTORE == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        if: env.HAS_KEYSTORE == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Java 21
+        if: env.HAS_KEYSTORE == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Install Node dependencies
+        if: env.HAS_KEYSTORE == 'true'
+        run: npm ci
+
+      - name: Download built Web bundle
+        if: env.HAS_KEYSTORE == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-out
+          path: out/
+
+      - name: Sync Capacitor Android assets
+        if: env.HAS_KEYSTORE == 'true'
+        run: npx cap sync android
+
+      - name: Decode upload keystore
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ARCHERY_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/archery101010-upload.jks"
+          chmod +x android/gradlew
+
+      - name: Compile signed Mobile and Wear OS AABs
+        if: env.HAS_KEYSTORE == 'true'
+        working-directory: android
+        env:
+          ARCHERY_KEYSTORE_FILE: ${{ runner.temp }}/archery101010-upload.jks
+          ARCHERY_KEYSTORE_PASSWORD: ${{ secrets.ARCHERY_KEYSTORE_PASSWORD }}
+          ARCHERY_KEY_ALIAS: ${{ secrets.ARCHERY_KEY_ALIAS }}
+          ARCHERY_KEY_PASSWORD: ${{ secrets.ARCHERY_KEY_PASSWORD }}
+        run: ./gradlew :app:bundleRelease :wear:bundleRelease --no-daemon
+
+      - name: Prepare versioned AAB artifacts
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          APP_VER: ${{ needs.verify-and-build-web.outputs.app_version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/aabs"
+          cp android/app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/aabs/Archery101010-Mobile-v${APP_VER}.aab"
+          cp android/wear/build/outputs/bundle/release/wear-release.aab "$RUNNER_TEMP/aabs/Archery101010-WearOS-v${APP_VER}.aab"
+          ls -lh "$RUNNER_TEMP/aabs/"
+
+      - name: Upload signed AAB artifacts
+        if: env.HAS_KEYSTORE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-wear-aabs-v${{ needs.verify-and-build-web.outputs.app_version }}
+          path: ${{ runner.temp }}/aabs/*.aab
+          retention-days: 14
+
+  deploy-firebase-hosting:
+    name: Deploy to Firebase Hosting
+    needs: [verify-and-build-web, build-android-and-wear]
+    runs-on: ubuntu-latest
+    env:
+      HAS_FIREBASE: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+      HAS_KEYSTORE: ${{ secrets.ARCHERY_KEYSTORE_BASE64 != '' }}
+    steps:
+      - name: Skip if Firebase secret is not configured yet
+        if: env.HAS_FIREBASE != 'true'
+        run: |
+          echo "FIREBASE_SERVICE_ACCOUNT secret is not set yet. Skipping Firebase Hosting deploy."
+
+      - name: Checkout repository
+        if: env.HAS_FIREBASE == 'true'
+        uses: actions/checkout@v4
+
+      - name: Download built Web bundle
+        if: env.HAS_FIREBASE == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-out
+          path: out/
+
+      - name: Download signed Mobile & Wear AABs into out/
+        if: env.HAS_FIREBASE == 'true' && env.HAS_KEYSTORE == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: android-wear-aabs-v${{ needs.verify-and-build-web.outputs.app_version }}
+          path: out/
+
+      - name: Deploy live site and downloadable packages to Firebase Hosting
+        if: env.HAS_FIREBASE == 'true'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+          projectId: archery101010-c0bb4
