@@ -1,0 +1,13 @@
+<settings>
+    <setting propertyKey="@Properties.ThemeId" title="@Strings.ThemeTitle">
+        <settingConfig type="list">
+            <listEntry value="0">@Strings.Theme0</listEntry>
+            <listEntry value="1">@Strings.Theme1</listEntry>
+            <listEntry value="2">@Strings.Theme2</listEntry>
+            <listEntry value="3">@Strings.Theme3</listEntry>
+        </settingConfig>
+    </setting>
+    <setting propertyKey="@Properties.ShowSeconds" title="@Strings.ShowSecondsTitle">
+        <settingConfig type="boolean" />
+    </setting>
+</settings>
