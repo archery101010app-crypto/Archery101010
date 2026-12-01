@@ -525,7 +525,7 @@ export default function HistoryView({
                 (data.coachFeedback && data.coachFeedback !== existing.coachFeedback) ||
                 (data.updatedAt && data.updatedAt > (existing.updatedAt || existing.timestamp || 0));
               if (shouldUpdate) {
-                await saveLocalSession(d.id, { ...data, id: d.id });
+                await saveLocalSession(d.id, { ...data, id: d.id, syncedAt: data?.syncedAt || Date.now() });
                 changed = true;
               }
             }

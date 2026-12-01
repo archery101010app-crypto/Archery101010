@@ -10,6 +10,7 @@ import {
   CoachLinkNotification
 } from "@/lib/authService";
 import {
+  getLocalSession,
   getLocalSessions,
   getLocalSetting,
   saveLocalSetting,
@@ -433,7 +434,7 @@ export default function CoachPortalView({ user, onNavigate, onUserUpdate }: Coac
             for (const d of snapClubSess.docs) {
               const data = d.data();
               if (data && !isFictitiousSession(data, d.id)) {
-                await saveLocalSession(d.id, { ...data, id: d.id });
+                await saveLocalSession(d.id, { ...data, id: d.id, syncedAt: data?.syncedAt || Date.now() });
               }
             }
 
@@ -449,15 +450,18 @@ export default function CoachPortalView({ user, onNavigate, onUserUpdate }: Coac
                   let changed = false;
                   for (const change of snap.docChanges()) {
                     if (change.type === "removed") {
-                      if (snap.size < 250) {
-                        await deleteLocalSession(change.doc.id).catch(() => {});
-                        changed = true;
+                      if (snap.size < 250 && !snap.metadata?.fromCache) {
+                        const existingLocal = await getLocalSession(change.doc.id);
+                        if (existingLocal?.syncedAt) {
+                          await deleteLocalSession(change.doc.id).catch(() => {});
+                          changed = true;
+                        }
                       }
                       continue;
                     }
                     const data = change.doc.data();
                     if (data && !isFictitiousSession(data, change.doc.id)) {
-                      await saveLocalSession(change.doc.id, { ...data, id: change.doc.id });
+                      await saveLocalSession(change.doc.id, { ...data, id: change.doc.id, syncedAt: data?.syncedAt || Date.now() });
                       changed = true;
                     }
                   }

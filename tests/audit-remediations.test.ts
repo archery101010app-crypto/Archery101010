@@ -1259,4 +1259,26 @@ describe("M6 Audit Remediations — CI/CD, Portable Scripts, iOS/watchOS Version
       "SessionConfigView must render the 1-Tap Quick Shoot hero card + Quick Volume/Analysis shortcuts while preserving the top Heart Rate Quick Connect bar"
     );
   });
+
+  it("never erases unsynced local sessions on Firestore SDK rollback removed events", () => {
+    const realtimeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/db/realtimeSync.ts"),
+      "utf8"
+    );
+    assert.ok(
+      realtimeSrc.includes("if (!existingLocal.syncedAt)") &&
+        realtimeSrc.includes("if (!existingLocal) return;"),
+      "realtimeSync.ts must never delete or tombstone an unsynced local session when Firestore SDK rolls back a failed write"
+    );
+
+    const coachSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/coach/CoachPortalView.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      coachSrc.includes("!snap.metadata?.fromCache") &&
+        coachSrc.includes("if (existingLocal?.syncedAt)"),
+      "CoachPortalView.tsx must only delete previously synced sessions on server-authoritative removed events"
+    );
+  });
 });

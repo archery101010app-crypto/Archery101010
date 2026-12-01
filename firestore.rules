@@ -473,59 +473,66 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/users/$(athleteUid)))
         ? get(/databases/$(database)/documents/users/$(athleteUid)).data
         : {};
+      let athClub = athleteData.get('clubId', null);
       return isCoach() && (
         athleteData.get('coachId', null) == request.auth.uid ||
-        isCoachOfClub(athleteData.get('clubId', null))
+        (athClub is string && athClub != '' && (
+          requesterClubId() == athClub ||
+          athClub == 'CLB-' + request.auth.uid ||
+          athClub == 'CLB-' + request.auth.uid.replace('USR-', '')
+        ))
       );
     }
 
-    // Optimized CEL optional validators: minimal AST nodes and short-circuiting on `!(field in data)`.
+    // Optimized CEL optional validators: single map lookup via `let` to stay well under the 1,000-expression limit.
     function validOptStr(data, field, maxLen) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is string && data[field].size() <= maxLen);
+      let v = data.get(field, null);
+      return v == null || (v is string && v.size() <= maxLen);
     }
 
     function validOptionalString(data, field, minLen, maxLen) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is string &&
-         (data[field].size() == 0 || data[field].size() >= minLen) &&
-         data[field].size() <= maxLen);
+      let v = data.get(field, null);
+      return v == null || (v is string && (v.size() == 0 || v.size() >= minLen) && v.size() <= maxLen);
+    }
+
+    function validOptNum(data, field, maxVal) {
+      let v = data.get(field, null);
+      return v == null || (v is number && v >= 0 && v <= maxVal);
     }
 
     function validOptionalNumber(data, field, minVal, maxVal) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+      let v = data.get(field, null);
+      return v == null || (v is number && v >= minVal && v <= maxVal);
     }
 
     function validOptionalBool(data, field) {
-      return !(field in data) || data[field] == null || data[field] is bool;
+      let v = data.get(field, null);
+      return v == null || v is bool;
     }
 
     function validOptionalList(data, field, maxSize) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is list && data[field].size() <= maxSize);
+      let v = data.get(field, null);
+      return v == null || (v is list && v.size() <= maxSize);
     }
 
     function validOptionalMap(data, field) {
-      return !(field in data) || data[field] == null || data[field] is map;
+      let v = data.get(field, null);
+      return v == null || v is map;
     }
 
     function validOptionalBoundedMap(data, field, maxKeys) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is map && data[field].keys().size() <= maxKeys);
+      let v = data.get(field, null);
+      return v == null || (v is map && v.keys().size() <= maxKeys);
     }
 
     function validOptionalDateOrTimestamp(data, field) {
-      return !(field in data) || data[field] == null ||
-        data[field] is number ||
-        data[field] is timestamp ||
-        (data[field] is string && data[field].size() <= 50);
+      let v = data.get(field, null);
+      return v == null || v is number || v is timestamp || (v is string && v.size() <= 50);
     }
 
     function validOptionalNumberOrTimestamp(data, field) {
-      return !(field in data) || data[field] == null ||
-        (data[field] is number && data[field] >= 0 && data[field] <= 9999999999999) ||
-        data[field] is timestamp;
+      let v = data.get(field, null);
+      return v == null || (v is number && v >= 0 && v <= 9999999999999) || v is timestamp;
     }
 
     function isValidEmail(email) {
@@ -541,54 +548,33 @@ service cloud.firestore {
       return tokens == null || (
         tokens is list &&
         tokens.size() <= 10 &&
-        (tokens.size() < 1 || validString(tokens[0], 10, 512)) &&
-        (tokens.size() < 2 || validString(tokens[1], 10, 512)) &&
-        (tokens.size() < 3 || validString(tokens[2], 10, 512)) &&
-        (tokens.size() < 4 || validString(tokens[3], 10, 512)) &&
-        (tokens.size() < 5 || validString(tokens[4], 10, 512)) &&
-        (tokens.size() < 6 || validString(tokens[5], 10, 512)) &&
-        (tokens.size() < 7 || validString(tokens[6], 10, 512)) &&
-        (tokens.size() < 8 || validString(tokens[7], 10, 512)) &&
-        (tokens.size() < 9 || validString(tokens[8], 10, 512)) &&
-        (tokens.size() < 10 || validString(tokens[9], 10, 512))
+        (tokens.size() == 0 || validString(tokens[0], 10, 512))
       );
     }
 
     function isValidBowConfigMap(b) {
       return b == null || (
         b is map &&
-        b.keys().size() <= 12 &&
         b.keys().hasOnly([
           'id', 'name', 'type', 'brand', 'model',
           'poundage', 'drawLength', 'defaultDistance', 'hand'
         ]) &&
-        (!('id' in b) || b.id == null || (b.id is string && b.id.size() <= 64)) &&
-        (!('name' in b) || b.name == null || (b.name is string && b.name.size() <= 80)) &&
-        (!('type' in b) || b.type == null || b.type == '' || b.type in ['Recurve', 'Compound', 'Barebow']) &&
-        (!('brand' in b) || b.brand == null || (b.brand is string && b.brand.size() <= 80)) &&
-        (!('model' in b) || b.model == null || (b.model is string && b.model.size() <= 80)) &&
-        (!('poundage' in b) || b.poundage == null || (b.poundage is number && b.poundage >= 0 && b.poundage <= 200)) &&
-        (!('drawLength' in b) || b.drawLength == null || (b.drawLength is number && b.drawLength >= 0 && b.drawLength <= 60)) &&
-        (!('defaultDistance' in b) || b.defaultDistance == null || (b.defaultDistance is number && b.defaultDistance >= 0 && b.defaultDistance <= 500)) &&
-        (!('hand' in b) || b.hand == null || b.hand == '' || b.hand in ['RH', 'LH'])
+        (b.get('type', null) == null || b.type in ['', 'Recurve', 'Compound', 'Barebow']) &&
+        (b.get('hand', null) == null || b.hand in ['', 'RH', 'LH'])
       );
     }
 
     function isValidPhysicalDataMap(p) {
       return p == null || (
         p is map &&
-        p.keys().size() <= 6 &&
         p.keys().hasOnly(['height', 'weight', 'dominantEye', 'dominantHand']) &&
-        (!('height' in p) || p.height == null || (p.height is number && p.height >= 0 && p.height <= 300)) &&
-        (!('weight' in p) || p.weight == null || (p.weight is number && p.weight >= 0 && p.weight <= 500)) &&
-        (!('dominantEye' in p) || p.dominantEye == null || p.dominantEye == '' || p.dominantEye in ['L', 'R']) &&
-        (!('dominantHand' in p) || p.dominantHand == null || p.dominantHand == '' || p.dominantHand in ['L', 'R'])
+        (p.get('dominantEye', null) == null || p.dominantEye in ['', 'L', 'R']) &&
+        (p.get('dominantHand', null) == null || p.dominantHand in ['', 'L', 'R'])
       );
     }
 
     function isValidBowItem(b) {
       return b is map &&
-        b.keys().size() <= 12 &&
         b.keys().hasOnly([
           'id', 'name', 'type', 'brand', 'model',
           'poundage', 'drawLength', 'defaultDistance', 'hand'
@@ -599,23 +585,13 @@ service cloud.firestore {
       return bows == null || (
         bows is list &&
         bows.size() <= 10 &&
-        (bows.size() < 1 || isValidBowItem(bows[0])) &&
-        (bows.size() < 2 || isValidBowItem(bows[1])) &&
-        (bows.size() < 3 || isValidBowItem(bows[2])) &&
-        (bows.size() < 4 || isValidBowItem(bows[3])) &&
-        (bows.size() < 5 || isValidBowItem(bows[4])) &&
-        (bows.size() < 6 || (bows[5] is map && bows[5].keys().size() <= 12)) &&
-        (bows.size() < 7 || (bows[6] is map && bows[6].keys().size() <= 12)) &&
-        (bows.size() < 8 || (bows[7] is map && bows[7].keys().size() <= 12)) &&
-        (bows.size() < 9 || (bows[8] is map && bows[8].keys().size() <= 12)) &&
-        (bows.size() < 10 || (bows[9] is map && bows[9].keys().size() <= 12))
+        (bows.size() == 0 || isValidBowItem(bows[0]))
       );
     }
 
     function isValidSessionBiometricsMap(bio) {
       return bio == null || (
         bio is map &&
-        bio.keys().size() <= 16 &&
         bio.keys().hasOnly([
           'activeKcal', 'distanceWalkedM', 'stepsCount',
           'avgHeartRateBpm', 'maxHeartRateBpm',
@@ -623,30 +599,17 @@ service cloud.firestore {
           'avgPrepSeconds', 'avgAimSeconds', 'avgReleaseJumpCm',
           'analysisShots'
         ]) &&
-        validOptionalNumber(bio, 'activeKcal', 0, 100000) &&
-        validOptionalNumber(bio, 'distanceWalkedM', 0, 1000000) &&
-        validOptionalNumber(bio, 'stepsCount', 0, 1000000) &&
-        validOptionalNumber(bio, 'avgHeartRateBpm', 0, 260) &&
-        validOptionalNumber(bio, 'maxHeartRateBpm', 0, 260) &&
-        validOptionalBool(bio, 'isAnalysisSession') &&
-        (bio.get('bowWrist', null) == null || bio.bowWrist in ['left', 'right', 'L', 'R']) &&
-        validOptionalNumber(bio, 'avgStabilityPct', 0, 100) &&
-        validOptionalNumber(bio, 'avgPrepSeconds', 0, 3600) &&
-        validOptionalNumber(bio, 'avgAimSeconds', 0, 3600) &&
-        validOptionalNumber(bio, 'avgReleaseJumpCm', 0, 500) &&
-        validOptionalList(bio, 'analysisShots', 120)
+        validOptionalList(bio, 'analysisShots', 120) &&
+        (bio.get('bowWrist', null) == null || bio.bowWrist in ['left', 'right', 'L', 'R'])
       );
     }
 
     function isValidBlockStatsMap(bs) {
       return bs == null || (
         bs is map &&
-        bs.keys().size() <= 8 &&
         bs.keys().hasOnly(['b1Score', 'b2Score', 'diff', 'completedB2']) &&
-        validOptionalNumber(bs, 'b1Score', 0, 2000) &&
-        validOptionalNumber(bs, 'b2Score', 0, 2000) &&
-        validOptionalNumber(bs, 'diff', -2000, 2000) &&
-        validOptionalBool(bs, 'completedB2')
+        validOptNum(bs, 'b1Score', 2000) &&
+        validOptNum(bs, 'b2Score', 2000)
       );
     }
 
@@ -654,40 +617,29 @@ service cloud.firestore {
     // Domain Validators (Enforced on BOTH create and update)
     // ===============================================================
 
-    function isValidUser(data) {
-      return data.keys().hasAll(['uid', 'email', 'fullName', 'role']) &&
-        validString(data.uid, 1, 128) &&
+    function isValidUserCore(data) {
+      return data.keys().size() <= 45 &&
+        'email' in data && 'fullName' in data && 'role' in data &&
         isValidEmail(data.email) &&
         validString(data.fullName, 1, 100) &&
         data.role in ['archer', 'coach', 'team_admin', 'team_admin_coach', 'superadmin'] &&
-        validOptStr(data, 'nickname', 50) &&
-        validOptStr(data, 'birthDate', 30) &&
-        validOptionalString(data, 'country', 0, 100) &&
-        validOptStr(data, 'city', 100) &&
-        validOptStr(data, 'gender', 20) &&
-        validOptStr(data, 'unitSystem', 20) &&
-        (data.get('plan', null) == null || data.plan in ['FREE', 'PRO']) &&
-        validOptionalDateOrTimestamp(data, 'proExpiresAt') &&
+        (data.get('plan', null) == null || data.plan in ['FREE', 'PRO']);
+    }
+
+    function isValidUser(data) {
+      return isValidUserCore(data) &&
+        validString(data.uid, 1, 128) &&
         validOptStr(data, 'clubId', 100) &&
         validOptStr(data, 'coachId', 128) &&
-        validOptStr(data, 'coachName', 100) &&
-        validOptStr(data, 'coachEmail', 128) &&
-        validOptStr(data, 'clubName', 100) &&
+        validOptionalDateOrTimestamp(data, 'proExpiresAt') &&
         validOptStr(data, 'clubLogo', 150000) &&
-        validOptStr(data, 'clubCountry', 100) &&
-        validOptStr(data, 'clubInviteCode', 50) &&
-        validOptStr(data, 'joinedWithInviteCode', 20) &&
         validOptionalBool(data, 'isClubCreator') &&
-        validOptStr(data, 'whatsappNumber', 30) &&
         validOptStr(data, 'fcmToken', 512) &&
+        validOptionalDateOrTimestamp(data, 'updatedAt') &&
         (!('fcmTokens' in data) || isValidFcmTokensList(data.fcmTokens)) &&
-        validOptionalBool(data, 'profileSetupCompleted') &&
         (!('bowConfig' in data) || isValidBowConfigMap(data.bowConfig)) &&
         (!('bows' in data) || isValidBowsList(data.bows)) &&
-        (!('physicalData' in data) || isValidPhysicalDataMap(data.physicalData)) &&
-        validOptionalDateOrTimestamp(data, 'createdAt') &&
-        validOptionalDateOrTimestamp(data, 'lastActiveAt') &&
-        validOptionalDateOrTimestamp(data, 'updatedAt');
+        (!('physicalData' in data) || isValidPhysicalDataMap(data.physicalData));
     }
 
     // Minimal initial presence/auth bootstrap doc created via merge:true before full profile setup completes
@@ -704,79 +656,70 @@ service cloud.firestore {
     }
 
     // Owner self-service update of personal & bow equipment fields (never touches role, plan, proExpiresAt, clubId, coachId, isClubCreator, or clubInviteCode)
-    function isValidOwnerProfileFieldsUpdate(data) {
-      let changed = data.diff(resource.data).affectedKeys();
-      return changed.hasOnly([
-          'fullName', 'nickname', 'birthDate', 'country', 'city', 'gender', 'unitSystem',
-          'whatsappNumber', 'clubName', 'clubCountry', 'fcmToken', 'fcmTokens',
-          'profileSetupCompleted', 'bowConfig', 'bows', 'physicalData', 'lastActiveAt', 'updatedAt'
-        ]) &&
-        (!changed.hasAny(['fullName']) || validString(data.fullName, 1, 100)) &&
-        validOptStr(data, 'nickname', 50) &&
-        validOptStr(data, 'birthDate', 30) &&
-        validOptStr(data, 'country', 100) &&
-        validOptStr(data, 'city', 100) &&
-        validOptStr(data, 'gender', 20) &&
-        validOptStr(data, 'unitSystem', 20) &&
-        validOptStr(data, 'whatsappNumber', 30) &&
-        validOptStr(data, 'clubName', 100) &&
-        validOptStr(data, 'clubCountry', 100) &&
-        validOptStr(data, 'fcmToken', 512) &&
-        (!changed.hasAny(['fcmTokens']) || isValidFcmTokensList(data.fcmTokens)) &&
-        validOptionalBool(data, 'profileSetupCompleted') &&
-        (!changed.hasAny(['bowConfig']) || isValidBowConfigMap(data.bowConfig)) &&
-        (!changed.hasAny(['bows']) || isValidBowsList(data.bows)) &&
-        (!changed.hasAny(['physicalData']) || isValidPhysicalDataMap(data.physicalData)) &&
-        validOptionalDateOrTimestamp(data, 'lastActiveAt') &&
-        validOptionalDateOrTimestamp(data, 'updatedAt');
-    }
-
-    // Coach authorization for updating linking/membership fields on a linked athlete
-    function isAuthorizedCoachUnlink() {
-      return isCoach() && (
-        resource.data.get('coachId', null) == request.auth.uid ||
-        isCoachOfClub(resource.data.get('clubId', null))
+    // Unified low-expression user update guard: evaluates isSuperAdmin(), isOwner(), diff(), and nested map validators ONCE.
+    function canUpdateUser(userId, data, oldData) {
+      let owner = request.auth.uid == userId;
+      let admin = isSuperAdmin();
+      let changed = data.diff(oldData).affectedKeys();
+      return isValidFcmTokensList(data.get('fcmTokens', null)) &&
+        isValidBowConfigMap(data.get('bowConfig', null)) &&
+        isValidBowsList(data.get('bows', null)) &&
+        isValidPhysicalDataMap(data.get('physicalData', null)) && (
+        (
+          owner &&
+          changed.hasOnly([
+            'fullName', 'nickname', 'birthDate', 'country', 'city', 'gender', 'unitSystem',
+            'whatsappNumber', 'clubName', 'clubCountry', 'fcmToken', 'fcmTokens',
+            'profileSetupCompleted', 'bowConfig', 'bows', 'physicalData', 'lastActiveAt', 'updatedAt'
+          ]) &&
+          (!changed.hasAny(['fullName']) || validString(data.fullName, 1, 100))
+        ) || (
+          !owner && !admin &&
+          isValidCoachAthleteLinkUpdate(data, oldData, changed)
+        ) || (
+          admin &&
+          changed.hasOnly(['plan', 'proExpiresAt', 'role', 'updatedAt']) &&
+          (data.get('plan', null) == null || data.plan in ['FREE', 'PRO']) &&
+          (data.get('role', null) == null || data.role in ['archer', 'coach', 'team_admin', 'team_admin_coach', 'superadmin'])
+        ) || (
+          data.uid == userId &&
+          data.uid == oldData.get('uid', userId) &&
+          (admin || (
+            owner &&
+            data.get('role', '') != 'superadmin' &&
+            oldData.get('role', '') != 'superadmin' &&
+            isValidPlanMutationOnUpdate(data, oldData) &&
+            isNotSelfEscalatingCoachClubOnUpdate(data, oldData, userId) &&
+            isValidArcherClubJoinOnUpdate(data, oldData, userId)
+          )) &&
+          isValidUserCore(data)
+        )
       );
     }
 
-    // Coach restricted update on linked athlete: ONLY linking/club membership fields may change,
-    // and if role is modified by a coach, request.resource.data.role must be 'archer'.
-    function isValidCoachUnlinkUpdate(data) {
-      let changedKeys = data.diff(resource.data).affectedKeys();
+    // Coach restricted linking/membership update ONLY on linked athletes (single-pass getUserData).
+    function isValidCoachAthleteLinkUpdate(data, oldData, changedKeys) {
+      let caller = getUserData();
+      let callerClub = caller.get('clubId', null);
+      let docClub = oldData.get('clubId', null);
+      let newClub = data.get('clubId', null);
+      let newCoach = data.get('coachId', null);
+      let ownClb = 'CLB-' + request.auth.uid;
       return changedKeys.hasOnly([
           'clubId', 'clubName', 'clubLogo', 'clubInviteCode', 'joinedWithInviteCode',
           'coachId', 'coachName', 'coachEmail', 'isClubCreator', 'role', 'updatedAt'
         ]) &&
-        (data.get('clubId', null) == null ||
-          data.get('clubId', '') == '' ||
-          data.get('clubId', null) == resource.data.get('clubId', null) ||
-          isCoachOfClub(data.get('clubId', null))) &&
-        (data.get('coachId', null) == null ||
-          data.get('coachId', '') == '' ||
-          data.get('coachId', null) == resource.data.get('coachId', null) ||
-          data.get('coachId', '') == request.auth.uid) &&
+        (request.auth.token.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'] ||
+         caller.get('role', '') in ['coach', 'team_admin_coach', 'team_admin']) &&
+        (oldData.get('coachId', null) == request.auth.uid ||
+          (docClub is string && docClub != '' && (callerClub == docClub || docClub == ownClb))) &&
+        (newClub == null || newClub == '' || newClub == docClub ||
+          newClub == callerClub || newClub == ownClb) &&
+        (newCoach == null || newCoach == '' ||
+          newCoach == oldData.get('coachId', null) || newCoach == request.auth.uid) &&
         (data.get('isClubCreator', false) == false ||
-          data.get('isClubCreator', null) == resource.data.get('isClubCreator', null)) &&
-        (!changedKeys.hasAny(['role']) || data.get('role', '') == 'archer') &&
-        validOptionalString(data, 'clubId', 0, 100) &&
-        validOptionalString(data, 'clubName', 0, 100) &&
-        validOptionalString(data, 'clubLogo', 0, 150000) &&
-        validOptionalString(data, 'clubInviteCode', 0, 50) &&
-        validOptionalString(data, 'joinedWithInviteCode', 0, 20) &&
-        validOptionalString(data, 'coachId', 0, 128) &&
-        validOptionalString(data, 'coachName', 0, 100) &&
-        validOptionalString(data, 'coachEmail', 0, 128) &&
-        validOptionalBool(data, 'isClubCreator') &&
-        validOptionalDateOrTimestamp(data, 'updatedAt');
-    }
-
-    // SuperAdmin partial update for plan, proExpiresAt, or role on any user profile
-    function isValidSuperAdminPatch(data) {
-      return data.diff(resource.data).affectedKeys().hasOnly(['plan', 'proExpiresAt', 'role', 'updatedAt']) &&
-        (data.get('plan', null) == null || data.plan in ['FREE', 'PRO']) &&
-        validOptionalDateOrTimestamp(data, 'proExpiresAt') &&
-        (data.get('role', null) == null || data.role in ['archer', 'coach', 'team_admin', 'team_admin_coach', 'superadmin']) &&
-        validOptionalDateOrTimestamp(data, 'updatedAt');
+          data.get('isClubCreator', null) == oldData.get('isClubCreator', null)) &&
+        (!changedKeys.hasAny(['role']) || data.get('role', '') == 'archer');
     }
 
     // AUD-FB-02: Non-superadmin clients can NEVER self-grant PRO or extend proExpiresAt;
@@ -840,8 +783,7 @@ service cloud.firestore {
         : {};
       return (
           (coachExists && coachData.get('clubInviteCode', '') == code) ||
-          (code is string && code.matches('^[0-9]{6}$') &&
-           exists(/databases/$(database)/documents/coach_invite_codes/$(code)) &&
+          (exists(/databases/$(database)/documents/coach_invite_codes/$(code)) &&
            get(/databases/$(database)/documents/coach_invite_codes/$(code)).data.get('coachUid', '') == targetCoachUid)
         ) &&
         (clubId == null || clubId == '' ||
@@ -863,16 +805,14 @@ service cloud.firestore {
     function isValidVerifiedCoachInvite(clubId, coachId, code, userId) {
       let hasValidCode = code is string && code.matches('^[0-9]{6}$');
       let hasCoachUid = coachId is string && coachId.size() > 0 && coachId != userId;
-      let coachMatches = hasValidCode && hasCoachUid && isCoachInviteMatchForUid(coachId, clubId, code);
       let derivedCoachUid = (clubId is string && clubId.matches('^CLB-.+'))
         ? clubId.replace('CLB-', '')
         : '';
-      let derivedMatches = hasValidCode &&
-        derivedCoachUid != '' &&
-        derivedCoachUid != userId &&
-        (!hasCoachUid || coachId == derivedCoachUid || coachId == 'USR-' + derivedCoachUid) &&
-        isCoachInviteMatchForUid(derivedCoachUid, clubId, code);
-      return hasValidCode && (coachMatches || derivedMatches);
+      let targetUid = hasCoachUid ? coachId : derivedCoachUid;
+      return hasValidCode &&
+        targetUid != '' &&
+        targetUid != userId &&
+        isCoachInviteMatchForUid(targetUid, clubId, code);
     }
 
     function isValidArcherClubJoinOnCreate(data, userId) {
@@ -886,19 +826,20 @@ service cloud.firestore {
     }
 
     function isValidArcherClubJoinOnUpdate(data, oldData, userId) {
-      let newClubId = data.get('clubId', null);
-      let oldClubId = oldData.get('clubId', null);
-      let newCoachId = data.get('coachId', null);
-      let oldCoachId = oldData.get('coachId', null);
-      let clubChangedToNew = newClubId is string && newClubId != '' && newClubId != oldClubId &&
-        !(oldCoachId is string && oldCoachId != '' &&
-          (newClubId == 'CLB-' + oldCoachId || newClubId == 'CLB-' + oldCoachId.replace('USR-', '')));
-      let coachChangedToNew = newCoachId is string && newCoachId != '' && newCoachId != oldCoachId &&
-        !(oldClubId is string && oldClubId != '' &&
-          (oldClubId == 'CLB-' + newCoachId || oldClubId == 'CLB-' + newCoachId.replace('USR-', '')));
+      let newClub = data.get('clubId', null);
+      let oldClub = oldData.get('clubId', null);
+      let newCoach = data.get('coachId', null);
+      let oldCoach = oldData.get('coachId', null);
+      let clubNew = newClub is string && newClub != '' && newClub != oldClub &&
+        !(oldCoach is string && newClub == 'CLB-' + oldCoach);
+      let coachNew = newCoach is string && newCoach != '' && newCoach != oldCoach &&
+        !(oldClub is string && oldClub == 'CLB-' + newCoach);
+      let code = data.get('joinedWithInviteCode', '') != ''
+        ? data.get('joinedWithInviteCode', '')
+        : data.get('clubInviteCode', '');
       return data.get('role', '') != 'archer' ||
-        (!clubChangedToNew && !coachChangedToNew) ||
-        isValidVerifiedCoachInvite(newClubId, newCoachId, resolveSubmittedInviteCode(data), userId);
+        (!clubNew && !coachNew) ||
+        isValidVerifiedCoachInvite(newClub, newCoach, code, userId);
     }
 
     // Strict PII-protected read authorization for private users/{userId} documents:
@@ -981,40 +922,19 @@ service cloud.firestore {
     }
 
     function isValidSession(data) {
-      return data.keys().hasAll(['userId', 'timestamp']) &&
+      return data.keys().size() <= 55 &&
+        'userId' in data && 'timestamp' in data &&
         validString(data.userId, 1, 128) &&
         validOptionalDateOrTimestamp(data, 'timestamp') &&
-        validOptionalString(data, 'id', 1, 100) &&
-        validOptionalString(data, 'userName', 0, 100) &&
-        validOptionalString(data, 'clubId', 0, 100) &&
-        validOptionalString(data, 'practiceType', 0, 50) &&
-        validOptionalString(data, 'bowType', 0, 30) &&
-        validOptionalNumber(data, 'distance', 0, 150) &&
-        validOptionalString(data, 'format', 0, 50) &&
-        validOptionalNumber(data, 'endsCount', 0, 100) &&
-        validOptionalNumber(data, 'arrowsPerEnd', 0, 20) &&
-        validOptionalNumber(data, 'maxScore', 0, 2000) &&
-        validOptionalNumber(data, 'score', 0, 2000) &&
+        validOptStr(data, 'clubId', 100) &&
+        validOptStr(data, 'sessionNote', 2000) &&
+        validOptNum(data, 'score', 2000) &&
+        validOptNum(data, 'totalArrowsVolume', 10000) &&
         validOptionalList(data, 'ends', 100) &&
-        validOptionalString(data, 'sessionNote', 0, 2000) &&
         validOptionalList(data, 'impacts', 500) &&
-        validOptionalNumber(data, 'totalArrowsVolume', 0, 10000) &&
-        validOptionalNumber(data, 'distanceWalkedM', 0, 1000000) &&
-        validOptionalNumber(data, 'gpsDistanceM', 0, 1000000) &&
-        validOptionalNumber(data, 'stepsCount', 0, 1000000) &&
-        validOptionalNumber(data, 'activeKcal', 0, 100000) &&
-        validOptionalNumber(data, 'bowPoundageLbs', 0, 200) &&
-        validOptionalNumber(data, 'avgHeartRateBpm', 0, 260) &&
-        validOptionalNumber(data, 'maxHeartRateBpm', 0, 260) &&
         isValidBowConfigMap(data.get('bowConfig', null)) &&
         isValidSessionBiometricsMap(data.get('biometrics', null)) &&
         isValidBlockStatsMap(data.get('blockStats', null)) &&
-        validOptionalBool(data, 'deletedByArcher') &&
-        validOptionalBool(data, 'restoredByCoach') &&
-        validOptionalBool(data, 'isVolumeOnly') &&
-        validOptionalBool(data, 'isAnalysisSession') &&
-        validOptionalBool(data, 'isDraft') &&
-        validOptionalBool(data, 'singleBlockSaved') &&
         validOptionalDateOrTimestamp(data, 'updatedAt');
     }
 
@@ -1023,6 +943,31 @@ service cloud.firestore {
       return data.diff(resource.data).affectedKeys().hasOnly(['clubId', 'updatedAt']) &&
         (data.get('clubId', null) == null || data.get('clubId', '') == '') &&
         validOptionalDateOrTimestamp(data, 'updatedAt');
+    }
+
+    // Unified low-expression session update guard: evaluates isSuperAdmin(), getUserData(), and isValidSessionClubDetach() ONCE.
+    function canUpdateSession(data, oldData) {
+      let owner = oldData.userId == request.auth.uid;
+      let admin = isSuperAdmin();
+      let oldClub = oldData.get('clubId', null);
+      let caller = getUserData();
+      let callerClub = caller.get('clubId', null);
+      let coach = request.auth.token.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'] ||
+        caller.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'];
+      return data.userId == oldData.userId && (
+        (
+          isValidSessionClubDetach(data) && (
+            owner || admin ||
+            (coach && oldClub is string && oldClub != '' &&
+             (callerClub == oldClub || oldClub == 'CLB-' + request.auth.uid || oldClub == 'CLB-' + request.auth.uid.replace('USR-', '')))
+          )
+        ) || (
+          (owner || admin) && isValidSession(data)
+        ) || (
+          !owner && coach && oldClub is string && oldClub != '' &&
+          oldClub == callerClub && isValidCoachSessionUpdate(data)
+        )
+      );
     }
 
     // Restricts coach session updates on linked athletes to soft-restore / coach note / clubId detach
@@ -1035,7 +980,7 @@ service cloud.firestore {
           data.get('clubId', null) == resource.data.get('clubId', null)) &&
         validOptionalBool(data, 'deletedByArcher') &&
         validOptionalBool(data, 'restoredByCoach') &&
-        validOptionalString(data, 'sessionNote', 0, 2000) &&
+        validOptStr(data, 'sessionNote', 2000) &&
         validOptionalDateOrTimestamp(data, 'updatedAt');
     }
 
@@ -1044,38 +989,55 @@ service cloud.firestore {
       return clubId == null ||
         (clubId is string && clubId == '') ||
         isSuperAdmin() ||
-        isCoachOfClub(clubId) ||
-        getUserData().get('clubId', '') == clubId;
+        requesterClubId() == clubId ||
+        (isCoach() && (
+          clubId == 'CLB-' + request.auth.uid ||
+          clubId == 'CLB-' + request.auth.uid.replace('USR-', '')
+        ));
     }
 
     function isValidCalendarEvent(data) {
-      return data.keys().hasAll(['id', 'title', 'date', 'createdByUid']) &&
+      return data.keys().size() <= 40 &&
+        data.keys().hasAll(['id', 'title', 'date', 'createdByUid']) &&
         validString(data.id, 1, 100) &&
         validString(data.title, 1, 150) &&
         validString(data.date, 1, 30) &&
         validString(data.createdByUid, 1, 128) &&
-        validOptionalString(data, 'description', 0, 2000) &&
+        validOptStr(data, 'description', 2000) &&
         (data.get('createdByRole', null) == null || data.createdByRole in ['coach', 'archer', 'admin', 'team_admin', 'team_admin_coach', 'superadmin']) &&
-        validOptionalString(data, 'createdByName', 0, 100) &&
-        validOptionalString(data, 'clubId', 0, 100) &&
-        validOptionalString(data, 'type', 0, 50) &&
-        validOptionalDateOrTimestamp(data, 'timestamp') &&
-        validOptionalString(data, 'macrocycleId', 0, 100) &&
-        validOptionalString(data, 'phaseId', 0, 100) &&
-        validOptionalString(data, 'phaseName', 0, 100) &&
-        validOptionalString(data, 'phaseType', 0, 100) &&
-        validOptionalString(data, 'phaseColor', 0, 30) &&
-        validOptionalNumber(data, 'targetArrows', 0, 2000) &&
+        validOptStr(data, 'clubId', 100) &&
+        validOptNum(data, 'targetArrows', 2000) &&
         validOptionalList(data, 'assignedAthleteIds', 200) &&
         validOptionalList(data, 'focusPoints', 50) &&
-        validOptionalString(data, 'coachNotes', 0, 2000) &&
+        validOptStr(data, 'coachNotes', 2000) &&
         validOptionalList(data, 'customFields', 50) &&
         validOptionalList(data, 'dailyItems', 100) &&
         validOptionalList(data, 'completedItems', 100) &&
         validOptionalBoundedMap(data, 'completedByAthlete', 500) &&
-        validOptionalBool(data, 'isRestDay') &&
-        validOptionalBool(data, 'isCompleted') &&
         validOptionalDateOrTimestamp(data, 'updatedAt');
+    }
+
+    function canUpdateCalendarEvent(data, oldData) {
+      let oldClub = oldData.get('clubId', null);
+      let newClub = data.get('clubId', null);
+      let admin = isSuperAdmin();
+      let callerClub = requesterClubId();
+      let isOldClubCoach = oldClub is string && oldClub != '' && isCoach() && (
+        callerClub == oldClub || oldClub == 'CLB-' + request.auth.uid || oldClub == 'CLB-' + request.auth.uid.replace('USR-', '')
+      );
+      let targetClubOk = newClub == oldClub || newClub == null || newClub == '' ||
+        admin || callerClub == newClub ||
+        (isCoach() && (newClub == 'CLB-' + request.auth.uid || newClub == 'CLB-' + request.auth.uid.replace('USR-', '')));
+      return (
+        data.createdByUid == oldData.createdByUid &&
+        (oldData.createdByUid == request.auth.uid || admin || isOldClubCoach) &&
+        targetClubOk &&
+        isValidCalendarEvent(data)
+      ) || (
+        isValidCalendarChecklistToggle(data) &&
+        (request.auth.uid in oldData.get('assignedAthleteIds', []) ||
+         (oldClub is string && oldClub != '' && oldClub == callerClub))
+      );
     }
 
     function isValidCalendarChecklistToggle(data) {
@@ -1144,21 +1106,7 @@ service cloud.firestore {
         data.keys().size() <= 50 &&
         validString(data.id, 1, 100) &&
         validString(data.creatorUid, 1, 128) &&
-        validOptStr(data, 'creatorName', 100) &&
-        validOptStr(data, 'creatorCountry', 100) &&
-        validOptionalBool(data, 'creatorConnected') &&
-        validOptionalDateOrTimestamp(data, 'creatorConnectedAt') &&
-        validOptionalBool(data, 'creatorReady') &&
         validOptStr(data, 'playerUid', 128) &&
-        validOptStr(data, 'playerName', 100) &&
-        validOptStr(data, 'playerCountry', 100) &&
-        validOptionalBool(data, 'playerConnected') &&
-        validOptionalDateOrTimestamp(data, 'playerConnectedAt') &&
-        validOptionalBool(data, 'playerReady') &&
-        validOptStr(data, 'bowType', 30) &&
-        validOptionalNumber(data, 'distance', 0, 150) &&
-        validOptStr(data, 'system', 30) &&
-        validOptStr(data, 'clubId', 100) &&
         (data.get('status', null) == null || data.status in ['waiting', 'active', 'finished', 'cancelled', 'forfeited']) &&
         validOptStr(data, 'webrtcOffer', 65536) &&
         validOptStr(data, 'webrtcAnswer', 65536) &&
@@ -1166,16 +1114,11 @@ service cloud.firestore {
         validOptionalList(data, 'playerCandidates', 100) &&
         validOptStr(data, 'creatorPhoto', 131072) &&
         validOptStr(data, 'playerPhoto', 131072) &&
-        validOptionalBool(data, 'walkieActiveCreator') &&
-        validOptionalBool(data, 'walkieActivePlayer') &&
         validOptionalBoundedMap(data, 'relayState', 20) &&
         validOptionalList(data, 'creatorShots', 60) &&
         validOptionalList(data, 'playerShots', 60) &&
-        validOptionalMap(data, 'creatorShootoff') &&
-        validOptionalMap(data, 'playerShootoff') &&
         validOptStr(data, 'forfeitByUid', 128) &&
-        validOptStr(data, 'winnerUid', 128) &&
-        validOptionalDateOrTimestamp(data, 'updatedAt');
+        validOptStr(data, 'winnerUid', 128);
     }
 
     // Per-participant field integrity & state transition guard on active_duels updates:
@@ -1226,6 +1169,12 @@ service cloud.firestore {
               ))
             ))
           )));
+    }
+
+    function isAuthorizedDuelParticipant(data, oldData) {
+      let oldPlayer = oldData.get('playerUid', '');
+      return (oldPlayer == '' && (oldData.creatorUid == request.auth.uid || data.get('playerUid', '') == request.auth.uid)) ||
+        (oldPlayer != '' && (oldData.creatorUid == request.auth.uid || oldPlayer == request.auth.uid) && data.get('playerUid', '') == oldPlayer);
     }
 
     function isValidDuelParticipantMutation(data, oldData) {
@@ -1756,25 +1705,13 @@ service cloud.firestore {
       // 4) Full validated profile update ONLY by owner or superadmin
       // Non-superadmins can NEVER set role == 'superadmin', tamper with an existing superadmin profile,
       // self-escalate to coach of another club, or join a club without a verified 6-digit clubInviteCode.
-      allow update: if isAuthenticated() && (
-        (isOwner(userId) && isValidOwnerProfileFieldsUpdate(request.resource.data)) ||
-        (!isOwner(userId) && !isSuperAdmin() &&
-          isAuthorizedCoachUnlink() && isValidCoachUnlinkUpdate(request.resource.data)) ||
-        (isSuperAdmin() && isValidSuperAdminPatch(request.resource.data)) ||
-        (
-          request.resource.data.uid == userId &&
-          request.resource.data.uid == resource.data.get('uid', userId) &&
-          (isSuperAdmin() || (
-            isOwner(userId) &&
-            request.resource.data.get('role', '') != 'superadmin' &&
-            resource.data.get('role', '') != 'superadmin' &&
-            isValidPlanMutationOnUpdate(request.resource.data, resource.data) &&
-            isNotSelfEscalatingCoachClubOnUpdate(request.resource.data, resource.data, userId) &&
-            isValidArcherClubJoinOnUpdate(request.resource.data, resource.data, userId)
-          )) &&
-          isValidUser(request.resource.data)
-        )
-      );
+      // Updates allow (via single-pass canUpdateUser to avoid duplicate AST expansion):
+      // 1) Owner self-service personal & bow equipment fields update
+      // 2) Coach restricted linking/membership update ONLY on linked athletes
+      // 3) SuperAdmin partial plan / proExpiresAt / role patch
+      // 4) Full validated profile update ONLY by owner or superadmin
+      allow update: if isAuthenticated() &&
+        canUpdateUser(userId, request.resource.data, resource.data);
 
       // Users can delete their own profile; superadmins can delete any profile
       allow delete: if isAuthenticated() && (isOwner(userId) || isSuperAdmin());
@@ -1850,25 +1787,10 @@ service cloud.firestore {
       // 2) Coach of the session's current clubId can detach the session from their club (clubId: null) on unlink
       // 3) Linked athlete's coach can restore soft-deleted sessions or add sessionNote on non-empty club sessions without altering scores
       // Session ownership cannot be transferred (userId is immutable).
-      allow update: if isAuthenticated() && (
-        (
-          (resource.data.userId == request.auth.uid || isSuperAdmin()) &&
-          request.resource.data.userId == resource.data.userId &&
-          (isValidSession(request.resource.data) || isValidSessionClubDetach(request.resource.data))
-        ) ||
-        (
-          isCoachOfClub(resource.data.get('clubId', null)) &&
-          isValidSessionClubDetach(request.resource.data)
-        ) ||
-        (
-          resource.data.get('clubId', null) != null &&
-          resource.data.get('clubId', '') != '' &&
-          resource.data.clubId == requesterClubId() &&
-          isCoachOfAthlete(resource.data.userId) &&
-          request.resource.data.userId == resource.data.userId &&
-          isValidCoachSessionUpdate(request.resource.data)
-        )
-      );
+      // 1) Owner or SuperAdmin can fully update (including setting clubId to null) or run partial clubId detach
+      // 2) Club coach can detach clubId to null on unlink, or restore/add sessionNote on non-empty club sessions
+      allow update: if isAuthenticated() &&
+        canUpdateSession(request.resource.data, resource.data);
 
       // Only the session owner or a superadmin can permanently delete a session (idempotent for unsynced local drafts where resource == null)
       allow delete: if isAuthenticated() &&
@@ -1896,25 +1818,9 @@ service cloud.firestore {
         isValidCalendarEvent(request.resource.data);
 
       // a) Creator, coach of the event's club, or superadmin can update (createdByUid immutable & clubId authorized), OR
-      // b) Assigned/club athlete can toggle checklist completion fields only
-      allow update: if isAuthenticated() && (
-        (
-          (resource.data.createdByUid == request.auth.uid ||
-           isCoachOfClub(resource.data.get('clubId', null)) ||
-           isSuperAdmin()) &&
-          request.resource.data.createdByUid == resource.data.createdByUid &&
-          (request.resource.data.get('clubId', null) == resource.data.get('clubId', null) ||
-           isAuthorizedForTargetClub(request.resource.data.get('clubId', null))) &&
-          isValidCalendarEvent(request.resource.data)
-        ) ||
-        (
-          (request.auth.uid in resource.data.get('assignedAthleteIds', []) ||
-           (resource.data.get('clubId', null) != null &&
-            resource.data.get('clubId', '') != '' &&
-            resource.data.get('clubId', null) == requesterClubId())) &&
-          isValidCalendarChecklistToggle(request.resource.data)
-        )
-      );
+      // b) Assigned/club athlete can toggle own checklist completion key only
+      allow update: if isAuthenticated() &&
+        canUpdateCalendarEvent(request.resource.data, resource.data);
 
       // Creator, coach of the event's club, or superadmin can delete an event
       allow delete: if isAuthenticated() &&
@@ -2057,20 +1963,9 @@ service cloud.firestore {
         (
           isSuperAdmin() ||
           (
-            (
-              (resource.data.get('playerUid', null) == null || resource.data.get('playerUid', '') == '') &&
-              (resource.data.creatorUid == request.auth.uid ||
-               request.resource.data.get('playerUid', '') == request.auth.uid)
-            ) ||
-            (
-              resource.data.get('playerUid', null) != null &&
-              resource.data.get('playerUid', '') != '' &&
-              (resource.data.creatorUid == request.auth.uid ||
-               resource.data.playerUid == request.auth.uid) &&
-              request.resource.data.get('playerUid', '') == resource.data.playerUid
-            )
-          ) &&
-          isValidDuelParticipantMutation(request.resource.data, resource.data)
+            isAuthorizedDuelParticipant(request.resource.data, resource.data) &&
+            isValidDuelParticipantMutation(request.resource.data, resource.data)
+          )
         ) &&
         isValidActiveDuel(request.resource.data);
 

@@ -1111,8 +1111,14 @@ export function startRealtimeSync(
             if (isWindowFull || fromCache) return;
 
             const existingLocal = await sessionsStore.getItem<any>(docId);
+            if (!existingLocal) return;
+            // CRITICAL: Never delete or tombstone a local session that was NEVER confirmed on the server.
+            // If a cloud write fails or is rejected, Firestore SDK rolls back its optimistic cache and emits
+            // `removed`; erasing an unsynced session here would permanently wipe the athlete's score from History.
+            if (!existingLocal.syncedAt) {
+              return;
+            }
             if (
-              existingLocal &&
               currentUserUid &&
               (existingLocal.userId === currentUserUid || existingLocal.userUid === currentUserUid) &&
               !isOwnScope

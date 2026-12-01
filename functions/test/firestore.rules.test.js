@@ -17,6 +17,7 @@ const {
   collection,
   getDocs,
   query,
+  where,
   limit,
   increment
 } = require("firebase/firestore");
@@ -779,6 +780,170 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
       updateDoc(doc(coachDb, "sessions", "SES-CLUB"), {
         sessionNote: "Great grouping",
         updatedAt: now
+      })
+    );
+  });
+
+  it("PROD-REGRESSION: full ScoringView session & draft create/update + coach query succeed well under 1000-expression limit", async () => {
+    const now = Date.now();
+    const clubId = "CLB-u-coach-real";
+    await seedDocs({
+      "users/u-coach-real": {
+        uid: "u-coach-real",
+        email: "coach.real@test.com",
+        fullName: "Coach Real",
+        role: "coach",
+        clubId,
+        isClubCreator: true,
+        plan: "PRO"
+      },
+      "users/u-coach-other": {
+        uid: "u-coach-other",
+        email: "coach.other@test.com",
+        fullName: "Coach Other",
+        role: "coach",
+        clubId: "CLB-u-coach-other",
+        isClubCreator: true,
+        plan: "PRO"
+      },
+      "users/u-ath-real": {
+        uid: "u-ath-real",
+        email: "ath.real@test.com",
+        fullName: "Athlete Real",
+        role: "archer",
+        clubId,
+        coachId: "u-coach-real",
+        plan: "FREE"
+      }
+    });
+
+    const athDb = authedDb("u-ath-real");
+    const coachDb = authedDb("u-coach-real");
+    const otherCoachDb = authedDb("u-coach-other");
+
+    const fullSession = {
+      id: "SES-FULL-101010",
+      userId: "u-ath-real",
+      userName: "Athlete Real",
+      clubId,
+      timestamp: now,
+      updatedAt: now,
+      practiceType: "Clasificatoria",
+      bowType: "Recurve",
+      distance: 70,
+      distanceUnit: "m",
+      distanceValue: 70,
+      sightMark: "4.85",
+      format: "WA 720 (70m)",
+      endsCount: 12,
+      arrowsPerEnd: 6,
+      maxScore: 720,
+      score: 658,
+      ends: [
+        { arrows: ["X", "10", "10", "9", "9", "8"], subtotal: 56 },
+        { arrows: ["10", "10", "9", "9", "9", "8"], subtotal: 55 }
+      ],
+      sessionNote: "Viento cruzado derecha a izquierda, buen anclaje en la segunda serie.",
+      impacts: [
+        { x: 0.02, y: -0.01, score: "X", endIndex: 0 },
+        { x: -0.04, y: 0.03, score: "10", endIndex: 0 }
+      ],
+      isDraft: false,
+      isVolumeOnly: false,
+      isAnalysisSession: true,
+      singleBlockSaved: false,
+      deletedByArcher: false,
+      restoredByCoach: false,
+      totalArrowsVolume: 72,
+      distanceWalkedM: 1850,
+      gpsDistanceM: 1820,
+      stepsCount: 2450,
+      activeKcal: 312,
+      bowPoundageLbs: 42,
+      avgHeartRateBpm: 112,
+      maxHeartRateBpm: 138,
+      bowConfig: {
+        id: "bow-1",
+        name: "Hoyt Formula",
+        type: "Recurve",
+        brand: "Hoyt",
+        model: "XD",
+        poundage: 42,
+        drawLength: 29,
+        defaultDistance: 70,
+        hand: "RH"
+      },
+      biometrics: {
+        activeKcal: 312,
+        distanceWalkedM: 1850,
+        stepsCount: 2450,
+        avgHeartRateBpm: 112,
+        maxHeartRateBpm: 138,
+        isAnalysisSession: true,
+        bowWrist: "left",
+        avgStabilityPct: 87.4,
+        avgPrepSeconds: 3.2,
+        avgAimSeconds: 4.1,
+        avgReleaseJumpCm: 1.4,
+        analysisShots: [{ stability: 88, prepS: 3.1, aimS: 4.0, jumpCm: 1.3 }]
+      },
+      blockStats: {
+        b1Score: 326,
+        b2Score: 332,
+        diff: 6,
+        completedB2: true
+      }
+    };
+
+    // 1. Full ScoringView session create + update succeed
+    await assertSucceeds(setDoc(doc(athDb, "sessions", fullSession.id), fullSession));
+    await assertSucceeds(
+      setDoc(doc(athDb, "sessions", fullSession.id), {
+        ...fullSession,
+        score: 660,
+        sessionNote: "Actualizado tras revisión de flecha.",
+        updatedAt: now + 5000
+      })
+    );
+
+    // 2. Full Draft session create + update succeed
+    const draftSession = {
+      ...fullSession,
+      id: "SES-DRAFT-u-ath-real",
+      isDraft: true,
+      score: 111,
+      updatedAt: now + 6000
+    };
+    await assertSucceeds(setDoc(doc(athDb, "sessions", draftSession.id), draftSession));
+    await assertSucceeds(
+      setDoc(doc(athDb, "sessions", draftSession.id), {
+        ...draftSession,
+        score: 168,
+        updatedAt: now + 7000
+      })
+    );
+
+    // 3. Linked coach reads and queries session; unlinked coach is denied
+    await assertSucceeds(getDoc(doc(coachDb, "sessions", fullSession.id)));
+    const coachSnap = await assertSucceeds(
+      getDocs(query(collection(coachDb, "sessions"), where("clubId", "==", clubId), limit(20)))
+    );
+    assert.ok(coachSnap.size >= 2);
+    await assertFails(getDoc(doc(otherCoachDb, "sessions", fullSession.id)));
+
+    // 4. Extra keys in biometrics or blockStats are still rejected
+    await assertFails(
+      setDoc(doc(athDb, "sessions", "SES-BAD-BIO"), {
+        ...fullSession,
+        id: "SES-BAD-BIO",
+        biometrics: { ...fullSession.biometrics, injectedKey: "nope" }
+      })
+    );
+    await assertFails(
+      setDoc(doc(athDb, "sessions", "SES-BAD-BLK"), {
+        ...fullSession,
+        id: "SES-BAD-BLK",
+        blockStats: { ...fullSession.blockStats, injectedKey: 99 }
       })
     );
   });

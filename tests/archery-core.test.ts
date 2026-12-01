@@ -1034,11 +1034,12 @@ describe("Archery 101010 — Extracted Matchplay Engine, Multilingual Importer &
     // 1. Firestore rules must expose dedicated owner self-service profile & bow validator
     const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf8");
     assert.ok(
-      rulesSrc.includes("function isValidOwnerProfileFieldsUpdate(data)"),
-      "firestore.rules must define isValidOwnerProfileFieldsUpdate for normal accounts"
+      rulesSrc.includes("function canUpdateUser(userId, data, oldData)") &&
+        rulesSrc.includes("'bowConfig', 'bows', 'physicalData', 'lastActiveAt', 'updatedAt'"),
+      "firestore.rules must define single-pass canUpdateUser with owner self-service personal & bow fields"
     );
     assert.ok(
-      rulesSrc.includes("(isOwner(userId) && isValidOwnerProfileFieldsUpdate(request.resource.data))"),
+      rulesSrc.includes("canUpdateUser(userId, request.resource.data, resource.data)"),
       "match /users/{userId} allow update must authorize owner personal & bow patches independently of club/PRO rules"
     );
 
