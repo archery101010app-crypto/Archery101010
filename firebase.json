@@ -169,6 +169,23 @@
         ]
       },
       {
+        "source": "/Archery101010-WatchFace-Pink.iq",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/octet-stream"
+          },
+          {
+            "key": "Content-Disposition",
+            "value": "attachment; filename=\"Archery101010-WatchFace-Pink.iq\""
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-store, no-cache, must-revalidate"
+          }
+        ]
+      },
+      {
         "source": "**/*.aab",
         "headers": [
           {
