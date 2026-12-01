@@ -92,11 +92,6 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         var batPct = readBatteryPct();
         var dateStr = readShortDate();
 
-        if (mThemeId == 1) {
-            drawThemeBlushPearlDigital(dc, cx, cy, r, hrVal, dateStr, batPct, readStepsFull());
-            return;
-        }
-
         // Clear to pure OLED dark plum-black
         dc.setColor(0x060408, 0x060408);
         dc.clear();
@@ -104,6 +99,9 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         if (mThemeId == 0) {
             drawThemeRoseGoldDiana(dc, cx, cy, r);
             drawRoseGoldTicks(dc, cx, cy, r);
+        } else if (mThemeId == 1) {
+            drawThemeTripleSpotPink(dc, cx, cy, r);
+            drawPinkHourNumerals(dc, cx, cy, r);
         } else if (mThemeId == 2) {
             drawThemeBerryChrono(dc, cx, cy, r);
             drawBerryTicks(dc, cx, cy, r);
@@ -123,10 +121,12 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
             drawPinkBottomPill(dc, cx, cy, r, hrVal, dateStr, batPct);
         }
 
-        // Sculpted Sword Hands + Counterbalanced Seconds Needle
-        var secColor = (mThemeId == 3) ? 0xFDE68A : 0xF472B6;
-        var bodyColor = (mThemeId == 0) ? 0x2A1422 : 0x1E0B1A;
-        drawClockHands(dc, cx, cy, r, bodyColor, secColor);
+        // Clock Hands: Classic Sword Hands on 01, Modern Carbon Arrow Hands with Vanes on 02, 03 & 04
+        if (mThemeId == 0) {
+            drawClockHands(dc, cx, cy, r, 0x2A1422, 0xF472B6);
+        } else {
+            drawArrowHands(dc, cx, cy, r);
+        }
     }
 
     // THEME 0: 01 · ROSE GOLD DIANA (Matte OLED + Deep Rose Target Rings)
@@ -159,76 +159,36 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         dc.drawCircle(cx, cy, (tr * 14) / 100);
     }
 
-    // THEME 1: 02 · BLUSH PEARL DIGITAL (Soft Blush Satin + XL Digital + Battery Arc)
-    private function drawThemeBlushPearlDigital(
-        dc as Graphics.Dc,
-        cx as Lang.Number,
-        cy as Lang.Number,
-        r as Lang.Number,
-        hrVal as Lang.Number,
-        dateStr as Lang.String,
-        batPct as Lang.Number,
-        stepsFull as Lang.String
-    ) as Void {
-        dc.setColor(0xFDF2F8, 0xFDF2F8);
+    // THEME 1: 02 · TRIPLE SPOT PINK (Vegas 3-Spot Triangle in Pink, Berry Magenta & Champagne Gold on OLED)
+    private function drawThemeTripleSpotPink(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
+        dc.setColor(0x050307, 0x050307);
         dc.clear();
+        dc.setColor(0x3B152C, Graphics.COLOR_TRANSPARENT);
+        dc.drawCircle(cx, cy, (r * 75) / 100);
 
-        // Concentric Pastel Satin Rings
-        dc.setColor(0xFCE7F3, Graphics.COLOR_TRANSPARENT);
-        dc.fillCircle(cx, cy, (r * 90) / 100);
-        dc.setColor(0xFBCFE8, Graphics.COLOR_TRANSPARENT);
-        dc.fillCircle(cx, cy, (r * 70) / 100);
-        dc.setColor(0xF9A8D4, Graphics.COLOR_TRANSPARENT);
-        dc.drawCircle(cx, cy, (r * 70) / 100);
-        dc.drawCircle(cx, cy, (r * 50) / 100);
+        var spotR = (r * 21) / 100;
+        drawPinkMiniSpot(dc, cx, cy - ((r * 28) / 100), spotR);
+        drawPinkMiniSpot(dc, cx - ((r * 29) / 100), cy + ((r * 20) / 100), spotR);
+        drawPinkMiniSpot(dc, cx + ((r * 29) / 100), cy + ((r * 20) / 100), spotR);
+    }
 
-        // Outer Berry-Pink Battery Arc
-        var arcR = r - 6;
-        dc.setPenWidth(5);
-        dc.setColor(0xFBCFE8, Graphics.COLOR_TRANSPARENT);
-        dc.drawCircle(cx, cy, arcR);
-        var sweep = (batPct * 360) / 100;
-        if (sweep > 358) { sweep = 358; }
-        if (sweep >= 4) {
-            dc.setColor(0xEC4899, Graphics.COLOR_TRANSPARENT);
-            dc.drawArc(cx, cy, arcR, Graphics.ARC_CLOCKWISE, 90, (90 - sweep + 360) % 360);
-        }
-        dc.setPenWidth(1);
+    private function drawPinkMiniSpot(dc as Graphics.Dc, sx as Lang.Number, sy as Lang.Number, sr as Lang.Number) as Void {
+        dc.setColor(0xF472B6, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(sx, sy, sr);
+        dc.setColor(0x1E0B1A, Graphics.COLOR_TRANSPARENT);
+        dc.drawCircle(sx, sy, sr);
 
-        // Top Dark Pill with Official 101010 Logo
-        drawLogoPill(dc, cx, cy, r);
+        dc.setColor(0xDB2777, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(sx, sy, (sr * 80) / 100);
+        dc.setColor(0x1E0B1A, Graphics.COLOR_TRANSPARENT);
+        dc.drawCircle(sx, sy, (sr * 80) / 100);
+        dc.drawCircle(sx, sy, (sr * 60) / 100);
 
-        // Date
-        dc.setColor(0xBE185D, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, cy - ((r * 32) / 100), Graphics.FONT_XTINY, dateStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        // Big Digital Time
-        var now = System.getClockTime();
-        var hr = now.hour;
-        if (!System.getDeviceSettings().is24Hour) {
-            hr = hr % 12;
-            if (hr == 0) { hr = 12; }
-        }
-        var timeStr = hr.format("%02d") + ":" + now.min.format("%02d");
-        dc.setColor(0x1F0E1B, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, cy - ((r * 2) / 100), Graphics.FONT_NUMBER_HOT, timeStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        // Steps subtitle
-        dc.setColor(0x9D174D, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, cy + ((r * 28) / 100), Graphics.FONT_XTINY, stepsFull + " PASOS", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        // Bottom White Pill Chips (BPM & BAT)
-        var py = cy + ((r * 54) / 100);
-        var pw = (r * 92) / 100;
-        var ph = (r >= 170) ? 28 : 22;
-        dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
-        dc.fillRoundedRectangle(cx - pw / 2, py - ph / 2, pw, ph, ph / 2);
-        dc.setColor(0xEC4899, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(cx - pw / 2, py - ph / 2, pw, ph, ph / 2);
-        var hrTxt = (hrVal > 0) ? (hrVal.toString() + " BPM") : "-- BPM";
-        dc.setColor(0x831843, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx - (pw * 22) / 100, py, Graphics.FONT_XTINY, hrTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(cx + (pw * 24) / 100, py, Graphics.FONT_XTINY, batPct.toString() + "% BAT", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.setColor(0xFDE68A, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(sx, sy, (sr * 40) / 100);
+        dc.setColor(0x1E0B1A, Graphics.COLOR_TRANSPARENT);
+        dc.drawCircle(sx, sy, (sr * 40) / 100);
+        dc.drawCircle(sx, sy, (sr * 20) / 100);
     }
 
     // THEME 2: 03 · BERRY SPORT CHRONO (Matte OLED + Hot Pink Wireframe Target + 2 Sub-dials)
@@ -343,7 +303,7 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
     }
 
     private function drawLogoPill(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
-        var pillY = (mThemeId == 3) ? (cy - ((r * 58) / 100)) : (cy - ((r * 64) / 100));
+        var pillY = (mThemeId == 1 || mThemeId == 3) ? (cy - ((r * 58) / 100)) : (cy - ((r * 64) / 100));
         if (mLogo != null) {
             var lw = mLogo.getWidth();
             var lh = mLogo.getHeight();
@@ -358,7 +318,7 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
     }
 
     private function drawPinkBottomPill(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number, hrVal as Lang.Number, dateStr as Lang.String, batPct as Lang.Number) as Void {
-        var py = (mThemeId == 3) ? (cy + ((r * 56) / 100)) : (cy + ((r * 62) / 100));
+        var py = (mThemeId == 1 || mThemeId == 3) ? (cy + ((r * 56) / 100)) : (cy + ((r * 62) / 100));
         var pw = (r * 98) / 100;
         var ph = (r >= 170) ? 30 : 22;
         dc.setColor(0x140A13, Graphics.COLOR_TRANSPARENT);
@@ -452,7 +412,7 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         dc.fillCircle(cx, cy, (capR >= 8) ? 3 : 2);
     }
 
-    private function drawSwordHand(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, angle as Lang.Double, len as Lang.Number, tail as Lang.Number, halfW as Lang.Float, bodyColor as Lang.Number) as Void {
+    private function drawSwordHand(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, angle as Lang.Float or Lang.Double, len as Lang.Number, tail as Lang.Number, halfW as Lang.Float, bodyColor as Lang.Number) as Void {
         var c = Math.cos(angle);
         var s = Math.sin(angle);
         var px = -s;
@@ -480,6 +440,110 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         ];
         dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
         dc.fillPolygon(inPts);
+    }
+
+    // Modern Carbon Arrow Hands Pinned Dead-Center with Sleek Aerodynamic Sport Vanes
+    private function drawArrowHands(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
+        var isChic = (mThemeId == 3);
+        var vaneH = (mThemeId == 2) ? 0xEC4899 : 0xFF1E8E;
+        var vaneM = isChic ? 0xFF1E8E : 0xF472B6;
+        var vaneS = 0xFDE68A;
+        var outlineColor = isChic ? 0x0A0B0F : 0x060408;
+
+        var now = System.getClockTime();
+        var hourAngle = (((now.hour % 12) + (now.min / 60.0)) * 30.0 - 90.0) * Math.PI / 180.0;
+        var minAngle = ((now.min + (now.sec / 60.0)) * 6.0 - 90.0) * Math.PI / 180.0;
+
+        // kind: 0 = hour, 1 = minute, 2 = seconds
+        drawSingleArrowHand(dc, cx, cy, r, hourAngle, 0, vaneH, isChic);
+        drawSingleArrowHand(dc, cx, cy, r, minAngle, 1, vaneM, isChic);
+
+        if (mShowSeconds && !mIsSleeping) {
+            var secAngle = (now.sec * 6.0 - 90.0) * Math.PI / 180.0;
+            drawSingleArrowHand(dc, cx, cy, r, secAngle, 2, vaneS, false);
+        }
+
+        // Center Bullseye Pin where all 3 arrows are pinned
+        var capR = (r >= 170) ? 7 : 5;
+        dc.setColor(outlineColor, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(cx, cy, capR);
+        dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(2);
+        dc.drawCircle(cx, cy, capR);
+        dc.setPenWidth(1);
+        dc.setColor(0xF472B6, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(cx, cy, (capR >= 7) ? 3 : 2);
+    }
+
+    private function drawSingleArrowHand(
+        dc as Graphics.Dc,
+        cx as Lang.Number,
+        cy as Lang.Number,
+        r as Lang.Number,
+        angle as Lang.Float or Lang.Double,
+        kind as Lang.Number,
+        vaneColor as Lang.Number,
+        darkShaft as Lang.Boolean
+    ) as Void {
+        var len = (kind == 0) ? ((r * 46) / 100) : ((kind == 1) ? ((r * 65) / 100) : ((r * 70) / 100));
+        var shaftW = (kind == 0) ? ((r >= 170) ? 4 : 3) : ((kind == 1) ? ((r >= 170) ? 3 : 2) : 2);
+        var vaneLen = (kind == 0) ? ((r * 11) / 100) : ((kind == 1) ? ((r * 12) / 100) : ((r * 9) / 100));
+        var vaneH = (kind == 0) ? ((r >= 170) ? 7.0 : 5.0) : ((kind == 1) ? ((r >= 170) ? 6.0 : 4.5) : ((r >= 170) ? 4.5 : 3.5));
+        var shaftColor = (kind == 2) ? vaneColor : 0xFFFFFF;
+        var outlineColor = 0x060408;
+
+        var c = Math.cos(angle);
+        var s = Math.sin(angle);
+        var px = -s;
+        var py = c;
+
+        // Vane geometry near outer nock end (modern parabolic/trapezoidal sport vanes)
+        var dTop = len - 4;
+        var dBot = dTop - vaneLen;
+        if (dBot < 10) { dBot = 10; }
+        var dMid = dTop - 5;
+
+        var leftPts = [
+            [cx + (c * dBot + px * 1.0).toNumber(), cy + (s * dBot + py * 1.0).toNumber()],
+            [cx + (c * dMid + px * (1.0 + vaneH)).toNumber(), cy + (s * dMid + py * (1.0 + vaneH)).toNumber()],
+            [cx + (c * dTop + px * (1.0 + vaneH * 0.72)).toNumber(), cy + (s * dTop + py * (1.0 + vaneH * 0.72)).toNumber()],
+            [cx + (c * (dTop - 2) + px * 1.0).toNumber(), cy + (s * (dTop - 2) + py * 1.0).toNumber()]
+        ];
+        var rightPts = [
+            [cx + (c * dBot - px * 1.0).toNumber(), cy + (s * dBot - py * 1.0).toNumber()],
+            [cx + (c * dMid - px * (1.0 + vaneH)).toNumber(), cy + (s * dMid - py * (1.0 + vaneH)).toNumber()],
+            [cx + (c * dTop - px * (1.0 + vaneH * 0.72)).toNumber(), cy + (s * dTop - py * (1.0 + vaneH * 0.72)).toNumber()],
+            [cx + (c * (dTop - 2) - px * 1.0).toNumber(), cy + (s * (dTop - 2) - py * 1.0).toNumber()]
+        ];
+
+        dc.setColor(vaneColor, Graphics.COLOR_TRANSPARENT);
+        dc.fillPolygon(leftPts);
+        dc.fillPolygon(rightPts);
+
+        // Carbon arrow shaft from center pin to outer nock
+        var tipX = cx + (c * len).toNumber();
+        var tipY = cy + (s * len).toNumber();
+        if (darkShaft) {
+            dc.setColor(0xE2E8F0, Graphics.COLOR_TRANSPARENT);
+            dc.setPenWidth(shaftW + 2);
+            dc.drawLine(cx, cy, tipX, tipY);
+            dc.setColor(0x090A0F, Graphics.COLOR_TRANSPARENT);
+            dc.setPenWidth(shaftW);
+            dc.drawLine(cx, cy, tipX, tipY);
+        } else {
+            dc.setColor(outlineColor, Graphics.COLOR_TRANSPARENT);
+            dc.setPenWidth(shaftW + 2);
+            dc.drawLine(cx, cy, tipX, tipY);
+            dc.setColor(shaftColor, Graphics.COLOR_TRANSPARENT);
+            dc.setPenWidth(shaftW);
+            dc.drawLine(cx, cy, tipX, tipY);
+        }
+        dc.setPenWidth(1);
+
+        // Pin nock at outer tip
+        var nockR = (shaftW >= 4) ? 3 : 2;
+        dc.setColor(vaneColor, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(tipX, tipY, nockR);
     }
 
     private function readHeartRate() as Lang.Number {
