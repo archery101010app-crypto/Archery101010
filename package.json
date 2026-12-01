@@ -1,6 +1,6 @@
 {
   "name": "archery-app",
-  "version": "2.188.0",
+  "version": "2.189.0",
   "private": true,
   "engines": {
     "node": ">=22.6.0"
