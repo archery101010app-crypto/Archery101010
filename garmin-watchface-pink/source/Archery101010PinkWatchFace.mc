@@ -129,9 +129,10 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         }
     }
 
-    // THEME 0: 01 · ROSE GOLD DIANA (Matte OLED + Deep Rose Target Rings)
+    // THEME 0: 01 · ROSE GOLD DIANA (Matte OLED + Deep Rose Target Rings — crisp antialiased)
     private function drawThemeRoseGoldDiana(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
         var tr = (r * 82) / 100;
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         dc.setColor(0x130A14, Graphics.COLOR_TRANSPARENT);
         dc.fillCircle(cx, cy, tr);
         dc.setColor(0x6B2D52, Graphics.COLOR_TRANSPARENT);
@@ -157,22 +158,26 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         dc.setColor(0xE8B4B8, Graphics.COLOR_TRANSPARENT);
         dc.drawCircle(cx, cy, (tr * 28) / 100);
         dc.drawCircle(cx, cy, (tr * 14) / 100);
+        dc.setPenWidth(1);
     }
 
     // THEME 1: 02 · TRIPLE SPOT PINK (Vegas 3-Spot Triangle in Pink, Berry Magenta & Champagne Gold on OLED)
     private function drawThemeTripleSpotPink(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
         dc.setColor(0x050307, 0x050307);
         dc.clear();
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         dc.setColor(0x3B152C, Graphics.COLOR_TRANSPARENT);
         dc.drawCircle(cx, cy, (r * 75) / 100);
 
         var spotR = (r * 21) / 100;
-        drawPinkMiniSpot(dc, cx, cy - ((r * 28) / 100), spotR);
-        drawPinkMiniSpot(dc, cx - ((r * 29) / 100), cy + ((r * 20) / 100), spotR);
-        drawPinkMiniSpot(dc, cx + ((r * 29) / 100), cy + ((r * 20) / 100), spotR);
+        drawPinkMiniSpot(dc, cx, cy - ((r * 26) / 100), spotR, r);
+        drawPinkMiniSpot(dc, cx - ((r * 29) / 100), cy + ((r * 19) / 100), spotR, r);
+        drawPinkMiniSpot(dc, cx + ((r * 29) / 100), cy + ((r * 19) / 100), spotR, r);
+        dc.setPenWidth(1);
     }
 
-    private function drawPinkMiniSpot(dc as Graphics.Dc, sx as Lang.Number, sy as Lang.Number, sr as Lang.Number) as Void {
+    private function drawPinkMiniSpot(dc as Graphics.Dc, sx as Lang.Number, sy as Lang.Number, sr as Lang.Number, r as Lang.Number) as Void {
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         dc.setColor(0xF472B6, Graphics.COLOR_TRANSPARENT);
         dc.fillCircle(sx, sy, sr);
         dc.setColor(0x1E0B1A, Graphics.COLOR_TRANSPARENT);
@@ -189,11 +194,13 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         dc.setColor(0x1E0B1A, Graphics.COLOR_TRANSPARENT);
         dc.drawCircle(sx, sy, (sr * 40) / 100);
         dc.drawCircle(sx, sy, (sr * 20) / 100);
+        dc.setPenWidth(1);
     }
 
     // THEME 2: 03 · BERRY SPORT CHRONO (Matte OLED + Hot Pink Wireframe Target + 2 Sub-dials)
     private function drawThemeBerryChrono(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
         var tr = (r * 82) / 100;
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         dc.setColor(0x4A1937, Graphics.COLOR_TRANSPARENT);
         dc.drawCircle(cx, cy, tr);
         dc.setColor(0x6E204E, Graphics.COLOR_TRANSPARENT);
@@ -206,11 +213,13 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         dc.drawCircle(cx, cy, (tr * 34) / 100);
         dc.setColor(0xE8B4B8, Graphics.COLOR_TRANSPARENT);
         dc.drawCircle(cx, cy, (tr * 16) / 100);
+        dc.setPenWidth(1);
     }
 
     // THEME 3: 04 · DIANA PINK CHIC (Solid Pastel-Glam 10-Ring Target + 1-12 Numerals)
     private function drawThemePinkTargetChic(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
         var tr = (r * 74) / 100;
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         // Pearl White 1-2
         dc.setColor(0xFFF5F9, Graphics.COLOR_TRANSPARENT);
         dc.fillCircle(cx, cy, tr);
@@ -241,6 +250,7 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         dc.setColor(0x2D1528, Graphics.COLOR_TRANSPARENT);
         dc.drawCircle(cx, cy, (tr * 20) / 100);
         dc.drawCircle(cx, cy, (tr * 10) / 100);
+        dc.setPenWidth(1);
     }
 
     private function drawRoseGoldTicks(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number) as Void {
@@ -307,72 +317,136 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         if (mLogo != null) {
             var lw = mLogo.getWidth();
             var lh = mLogo.getHeight();
-            var pw = lw + 18;
-            var ph = lh + 10;
+            var pw = lw + 22;
+            var ph = lh + 12;
             dc.setColor(0x140A13, Graphics.COLOR_TRANSPARENT);
             dc.fillRoundedRectangle(cx - pw / 2, pillY - ph / 2, pw, ph, ph / 2);
+            dc.setPenWidth((r >= 170) ? 2 : 1);
             dc.setColor(0xEC4899, Graphics.COLOR_TRANSPARENT);
             dc.drawRoundedRectangle(cx - pw / 2, pillY - ph / 2, pw, ph, ph / 2);
+            dc.setPenWidth(1);
             dc.drawBitmap(cx - lw / 2, pillY - lh / 2, mLogo);
         }
     }
 
+    // Dynamic Zero-Overlap Pink Bottom Pill (measured with dc.getTextWidthInPixels)
     private function drawPinkBottomPill(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number, hrVal as Lang.Number, dateStr as Lang.String, batPct as Lang.Number) as Void {
+        var font = Graphics.FONT_XTINY;
+        var fh = dc.getFontHeight(font);
         var py = (mThemeId == 1 || mThemeId == 3) ? (cy + ((r * 56) / 100)) : (cy + ((r * 62) / 100));
-        var pw = (r * 98) / 100;
-        var ph = (r >= 170) ? 30 : 22;
+
+        var hrTxt = (hrVal > 0) ? hrVal.toString() : "--";
+        var batTxt = batPct.toString() + "%";
+        var dotR = (r >= 170) ? 4 : 3;
+        var dotGap = (r >= 170) ? 6 : 4;
+        var sepGap = (r >= 170) ? 18 : 11;
+        var padX = (r >= 170) ? 18 : 11;
+
+        var wHrNum = dc.getTextWidthInPixels(hrTxt, font);
+        var wHrBlock = (dotR * 2) + dotGap + wHrNum;
+        var wDate = dc.getTextWidthInPixels(dateStr, font);
+        var wBat = dc.getTextWidthInPixels(batTxt, font);
+
+        var contentW = wHrBlock + sepGap + wDate + sepGap + wBat;
+        var pw = contentW + (padX * 2);
+        var ph = fh + ((r >= 170) ? 10 : 6);
+
         dc.setColor(0x140A13, Graphics.COLOR_TRANSPARENT);
         dc.fillRoundedRectangle(cx - pw / 2, py - ph / 2, pw, ph, ph / 2);
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         dc.setColor(0xEC4899, Graphics.COLOR_TRANSPARENT);
         dc.drawRoundedRectangle(cx - pw / 2, py - ph / 2, pw, ph, ph / 2);
+        dc.setPenWidth(1);
 
-        var hrTxt = (hrVal > 0) ? (hrVal.toString() + " BPM") : "-- BPM";
-        var batTxt = batPct.toString() + "%";
+        var curX = cx - (contentW / 2);
+
         dc.setColor(0xF472B6, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx - (pw * 28) / 100, py, Graphics.FONT_XTINY, hrTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.fillCircle(curX + dotR, py, dotR);
+        curX += (dotR * 2) + dotGap;
+        dc.drawText(curX, py, font, hrTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        curX += wHrNum;
+
+        dc.setColor(0x9D386E, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(curX + (sepGap / 2), py, (r >= 170) ? 2 : 1);
+        curX += sepGap;
+
         dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx + (pw * 4) / 100, py, Graphics.FONT_XTINY, dateStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(curX, py, font, dateStr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        curX += wDate;
+
+        dc.setColor(0x9D386E, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(curX + (sepGap / 2), py, (r >= 170) ? 2 : 1);
+        curX += sepGap;
+
         dc.setColor(0xFDE68A, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx + (pw * 34) / 100, py, Graphics.FONT_XTINY, batTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(curX, py, font, batTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
+    // Crisp Berry Sub-Dials with Zero Vertical Text Touching
     private function drawBerrySubDials(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number, hrVal as Lang.Number, batPct as Lang.Number) as Void {
-        var sr = (r * 19) / 100;
+        var sr = (r * 23) / 100;
         var offX = (r * 48) / 100;
+        var font = Graphics.FONT_XTINY;
+        var fh = dc.getFontHeight(font);
+        var dyTop = (fh * 40) / 100;
+        var dyBot = (fh * 44) / 100;
+        var ringPen = (r >= 170) ? 3 : 2;
+
         dc.setColor(0x120814, Graphics.COLOR_TRANSPARENT);
         dc.fillCircle(cx - offX, cy, sr);
         dc.setColor(0xEC4899, Graphics.COLOR_TRANSPARENT);
-        dc.setPenWidth(2);
+        dc.setPenWidth(ringPen);
         dc.drawCircle(cx - offX, cy, sr);
+        dc.setPenWidth(1);
         dc.setColor(0xF472B6, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx - offX, cy - (sr / 4), Graphics.FONT_XTINY, (hrVal > 0) ? hrVal.toString() : "--", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(cx - offX, cy - dyTop, font, (hrVal > 0) ? hrVal.toString() : "--", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         dc.setColor(0xFBCFE8, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx - offX, cy + (sr / 3), Graphics.FONT_XTINY, "BPM", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(cx - offX, cy + dyBot, font, "BPM", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
         dc.setColor(0x120814, Graphics.COLOR_TRANSPARENT);
         dc.fillCircle(cx + offX, cy, sr);
         dc.setColor(0xE8B4B8, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(ringPen);
         dc.drawCircle(cx + offX, cy, sr);
-        dc.setColor(0xF5D0C5, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx + offX, cy - (sr / 4), Graphics.FONT_XTINY, batPct.toString() + "%", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(0xFBCFE8, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx + offX, cy + (sr / 3), Graphics.FONT_XTINY, "BAT", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         dc.setPenWidth(1);
+        dc.setColor(0xF5D0C5, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(cx + offX, cy - dyTop, font, batPct.toString() + "%", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.setColor(0xFBCFE8, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(cx + offX, cy + dyBot, font, "BAT", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
+    // Dynamic Zero-Overlap Steps + Date Pill
     private function drawStepsBottomPill(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number, stepsStr as Lang.String, dateStr as Lang.String) as Void {
+        var font = Graphics.FONT_XTINY;
+        var fh = dc.getFontHeight(font);
         var py = cy + ((r * 62) / 100);
-        var pw = (r * 92) / 100;
-        var ph = (r >= 170) ? 30 : 22;
+        var sepGap = (r >= 170) ? 18 : 11;
+        var padX = (r >= 170) ? 18 : 12;
+
+        var wSteps = dc.getTextWidthInPixels(stepsStr, font);
+        var wDate = dc.getTextWidthInPixels(dateStr, font);
+        var contentW = wSteps + sepGap + wDate;
+        var pw = contentW + (padX * 2);
+        var ph = fh + ((r >= 170) ? 10 : 6);
+
         dc.setColor(0x140A13, Graphics.COLOR_TRANSPARENT);
         dc.fillRoundedRectangle(cx - pw / 2, py - ph / 2, pw, ph, ph / 2);
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         dc.setColor(0xEC4899, Graphics.COLOR_TRANSPARENT);
         dc.drawRoundedRectangle(cx - pw / 2, py - ph / 2, pw, ph, ph / 2);
+        dc.setPenWidth(1);
 
+        var curX = cx - (contentW / 2);
         dc.setColor(0xF472B6, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx - (pw * 18) / 100, py, Graphics.FONT_XTINY, stepsStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(curX, py, font, stepsStr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        curX += wSteps;
+
+        dc.setColor(0x9D386E, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(curX + (sepGap / 2), py, (r >= 170) ? 2 : 1);
+        curX += sepGap;
+
         dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx + (pw * 24) / 100, py, Graphics.FONT_XTINY, dateStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(curX, py, font, dateStr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
     private function drawClockHands(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, r as Lang.Number, bodyColor as Lang.Number, secColor as Lang.Number) as Void {
@@ -380,8 +454,8 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         var hourAngle = (((now.hour % 12) + (now.min / 60.0)) * 30.0 - 90.0) * Math.PI / 180.0;
         var minAngle = ((now.min + (now.sec / 60.0)) * 6.0 - 90.0) * Math.PI / 180.0;
 
-        drawSwordHand(dc, cx, cy, hourAngle, (r * 48) / 100, (r * 10) / 100, (r >= 170) ? 7.0 : 5.0, bodyColor);
-        drawSwordHand(dc, cx, cy, minAngle, (r * 68) / 100, (r * 12) / 100, (r >= 170) ? 5.5 : 4.0, bodyColor);
+        drawSwordHand(dc, cx, cy, hourAngle, (r * 48) / 100, (r * 10) / 100, (r >= 170) ? 9.0 : 5.5, bodyColor);
+        drawSwordHand(dc, cx, cy, minAngle, (r * 68) / 100, (r * 12) / 100, (r >= 170) ? 7.0 : 4.5, bodyColor);
 
         if (mShowSeconds && !mIsSleeping && mThemeId != 2) {
             var secAngle = (now.sec * 6.0 - 90.0) * Math.PI / 180.0;
@@ -394,22 +468,24 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
             var x2 = cx + (cosS * tipLen).toNumber();
             var y2 = cy + (sinS * tipLen).toNumber();
             dc.setColor(bodyColor, Graphics.COLOR_TRANSPARENT);
-            dc.setPenWidth(4);
+            dc.setPenWidth((r >= 170) ? 5 : 4);
             dc.drawLine(x1, y1, x2, y2);
             dc.setColor(secColor, Graphics.COLOR_TRANSPARENT);
-            dc.setPenWidth(2);
+            dc.setPenWidth((r >= 170) ? 3 : 2);
             dc.drawLine(x1, y1, x2, y2);
-            dc.fillCircle(cx - (cosS * ((r * 11) / 100)).toNumber(), cy - (sinS * ((r * 11) / 100)).toNumber(), 3);
+            dc.fillCircle(cx - (cosS * ((r * 11) / 100)).toNumber(), cy - (sinS * ((r * 11) / 100)).toNumber(), (r >= 170) ? 4 : 3);
             dc.setPenWidth(1);
         }
 
-        var capR = (r >= 170) ? 8 : 6;
+        var capR = (r >= 170) ? 9 : 6;
         dc.setColor(bodyColor, Graphics.COLOR_TRANSPARENT);
         dc.fillCircle(cx, cy, capR);
+        dc.setPenWidth((r >= 170) ? 2 : 1);
         dc.setColor(0xE8B4B8, Graphics.COLOR_TRANSPARENT);
         dc.drawCircle(cx, cy, capR);
+        dc.setPenWidth(1);
         dc.setColor(secColor, Graphics.COLOR_TRANSPARENT);
-        dc.fillCircle(cx, cy, (capR >= 8) ? 3 : 2);
+        dc.fillCircle(cx, cy, (capR >= 9) ? 4 : 2);
     }
 
     private function drawSwordHand(dc as Graphics.Dc, cx as Lang.Number, cy as Lang.Number, angle as Lang.Float or Lang.Double, len as Lang.Number, tail as Lang.Number, halfW as Lang.Float, bodyColor as Lang.Number) as Void {
@@ -486,9 +562,9 @@ class Archery101010PinkWatchFaceView extends WatchUi.WatchFace {
         darkShaft as Lang.Boolean
     ) as Void {
         var len = (kind == 0) ? ((r * 46) / 100) : ((kind == 1) ? ((r * 65) / 100) : ((r * 70) / 100));
-        var shaftW = (kind == 0) ? ((r >= 170) ? 4 : 3) : ((kind == 1) ? ((r >= 170) ? 3 : 2) : 2);
-        var vaneLen = (kind == 0) ? ((r * 11) / 100) : ((kind == 1) ? ((r * 12) / 100) : ((r * 9) / 100));
-        var vaneH = (kind == 0) ? ((r >= 170) ? 7.0 : 5.0) : ((kind == 1) ? ((r >= 170) ? 6.0 : 4.5) : ((r >= 170) ? 4.5 : 3.5));
+        var shaftW = (kind == 0) ? ((r >= 170) ? 5 : 3) : ((kind == 1) ? ((r >= 170) ? 4 : 2) : ((r >= 170) ? 3 : 2));
+        var vaneLen = (kind == 0) ? ((r * 12) / 100) : ((kind == 1) ? ((r * 13) / 100) : ((r * 10) / 100));
+        var vaneH = (kind == 0) ? ((r >= 170) ? 8.0 : 5.0) : ((kind == 1) ? ((r >= 170) ? 7.0 : 4.5) : ((r >= 170) ? 5.0 : 3.5));
         var shaftColor = (kind == 2) ? vaneColor : 0xFFFFFF;
         var outlineColor = 0x060408;
 
