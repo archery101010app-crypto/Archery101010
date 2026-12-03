@@ -1183,15 +1183,21 @@ export function normalizeShotRecord(raw: any, fallbackShotNumber = 1): AnalysisS
       : "CLEAN";
   const hrRaw = Number(raw?.heartRateBpm ?? raw?.bpm) || 0;
 
+  const clampPt = (val: any): number => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return 0;
+    return Math.max(-1.08, Math.min(1.08, num));
+  };
+
   const parsePts = (arr: any): NormalizedTargetPoint[] => {
     if (!Array.isArray(arr)) return [];
     return arr
       .map((p: any) => {
         if (Array.isArray(p) && p.length >= 2) {
-          return { x: Number(p[0]) || 0, y: Number(p[1]) || 0 };
+          return { x: clampPt(p[0]), y: clampPt(p[1]) };
         }
         if (p && typeof p === "object") {
-          return { x: Number(p.x) || 0, y: Number(p.y) || 0 };
+          return { x: clampPt(p.x), y: clampPt(p.y) };
         }
         return null;
       })
@@ -1202,9 +1208,9 @@ export function normalizeShotRecord(raw: any, fallbackShotNumber = 1): AnalysisS
   const aimPoints = parsePts(raw?.aimPoints ?? raw?.a);
   const relRaw = raw?.releasePoint ?? raw?.r;
   const releasePoint: NormalizedTargetPoint = Array.isArray(relRaw)
-    ? { x: Number(relRaw[0]) || 0, y: Number(relRaw[1]) || 0 }
+    ? { x: clampPt(relRaw[0]), y: clampPt(relRaw[1]) }
     : relRaw && typeof relRaw === "object"
-    ? { x: Number(relRaw.x) || 0, y: Number(relRaw.y) || 0 }
+    ? { x: clampPt(relRaw.x), y: clampPt(relRaw.y) }
     : aimPoints[aimPoints.length - 1] || { x: 0, y: 0 };
 
   return {

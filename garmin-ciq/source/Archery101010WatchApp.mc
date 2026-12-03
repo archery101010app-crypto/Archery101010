@@ -290,6 +290,7 @@ class Archery101010WatchView extends WatchUi.View {
     hidden var mAnaAy as Lang.Array<Lang.Float>? = null;
     hidden var mAnaAz as Lang.Array<Lang.Float>? = null;
     hidden var mAnaPeak as Lang.Array<Lang.Float>? = null;
+    hidden var mAnaGx as Lang.Array<Lang.Float>? = null;
     hidden var mAnaGy as Lang.Array<Lang.Float>? = null;
     hidden var mAnaGz as Lang.Array<Lang.Float>? = null;
     hidden var mAnaIdx as Lang.Number = 0;
@@ -302,8 +303,10 @@ class Archery101010WatchView extends WatchUi.View {
     hidden var mBoxSumAx as Lang.Float = 0.0;
     hidden var mBoxSumAy as Lang.Float = 0.0;
     hidden var mBoxSumAz as Lang.Float = 0.0;
+    hidden var mBoxSumGx as Lang.Float = 0.0;
     hidden var mBoxSumGy as Lang.Float = 0.0;
     hidden var mBoxSumGz as Lang.Float = 0.0;
+    hidden var mCurGxRad as Lang.Float = 0.0;
     hidden var mBoxCnt as Lang.Number = 0;
     hidden var mBoxPeakJerkMg as Lang.Float = 0.0;
     hidden var mAutoQuietMs as Lang.Number = 0;
@@ -418,6 +421,7 @@ class Archery101010WatchView extends WatchUi.View {
             mAnaAz = new [mAnaSize] as Lang.Array<Lang.Float>;
             mAnaPeak = new [mAnaSize] as Lang.Array<Lang.Float>;
             if (!isLowRamDevice) {
+                mAnaGx = new [mAnaSize] as Lang.Array<Lang.Float>;
                 mAnaGy = new [mAnaSize] as Lang.Array<Lang.Float>;
                 mAnaGz = new [mAnaSize] as Lang.Array<Lang.Float>;
             }
@@ -433,6 +437,7 @@ class Archery101010WatchView extends WatchUi.View {
             mAnaAy = null;
             mAnaAz = null;
             mAnaPeak = null;
+            mAnaGx = null;
             mAnaGy = null;
             mAnaGz = null;
             mAnaIdx = 0;
@@ -1025,6 +1030,7 @@ class Archery101010WatchView extends WatchUi.View {
             mBoxSumAx = mBoxSumAx + ax;
             mBoxSumAy = mBoxSumAy + ay;
             mBoxSumAz = mBoxSumAz + az;
+            mBoxSumGx = mBoxSumGx + mCurGxRad;
             mBoxSumGy = mBoxSumGy + gyRad;
             mBoxSumGz = mBoxSumGz + gzRad;
             mBoxCnt = mBoxCnt + 1;
@@ -1047,9 +1053,11 @@ class Archery101010WatchView extends WatchUi.View {
                     yBuf[mAnaIdx] = (mBoxSumAy / mBoxCnt).toFloat();
                     zBuf[mAnaIdx] = (mBoxSumAz / mBoxCnt).toFloat();
                     pBuf[mAnaIdx] = mBoxPeakJerkMg;
+                    var gxBuf = mAnaGx;
                     var gyBuf = mAnaGy;
                     var gzBuf = mAnaGz;
-                    if (gyBuf != null && gzBuf != null) {
+                    if (gxBuf != null && gyBuf != null && gzBuf != null) {
+                        gxBuf[mAnaIdx] = (mBoxSumGx / mBoxCnt).toFloat();
                         gyBuf[mAnaIdx] = (mBoxSumGy / mBoxCnt).toFloat();
                         gzBuf[mAnaIdx] = (mBoxSumGz / mBoxCnt).toFloat();
                     }
@@ -1061,6 +1069,7 @@ class Archery101010WatchView extends WatchUi.View {
                 mBoxSumAx = 0.0;
                 mBoxSumAy = 0.0;
                 mBoxSumAz = 0.0;
+                mBoxSumGx = 0.0;
                 mBoxSumGy = 0.0;
                 mBoxSumGz = 0.0;
                 mBoxCnt = 0;
@@ -1070,6 +1079,7 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function processAccelSampleMg(ax as Lang.Float, ay as Lang.Float, az as Lang.Float, now as Lang.Number) as Void {
+        mCurGxRad = 0.0;
         processInertialSample25Hz(ax, ay, az, 0.0, 0.0, 100, now);
     }
 
@@ -1085,10 +1095,12 @@ class Archery101010WatchView extends WatchUi.View {
         if (xs == null || ys == null || zs == null) {
             return;
         }
+        var gxs = null;
         var gys = null;
         var gzs = null;
         if (mHasHardwareGyro && (sensorData has :gyroscopeData) && sensorData.gyroscopeData != null) {
             var gyr = sensorData.gyroscopeData;
+            gxs = gyr.x;
             gys = gyr.y;
             gzs = gyr.z;
         }
@@ -1097,6 +1109,7 @@ class Archery101010WatchView extends WatchUi.View {
         var dtMs = (n > 1) ? (1000 / n) : 40;
         for (var i = 0; i < n; i++) {
             var sampleMs = batchEndMs - ((n - 1 - i) * dtMs);
+            mCurGxRad = (gxs != null && i < gxs.size() && gxs[i] != null) ? (gxs[i].toFloat() * 0.0174533) : 0.0;
             var gyRad = (gys != null && i < gys.size() && gys[i] != null) ? (gys[i].toFloat() * 0.0174533) : 0.0;
             var gzRad = (gzs != null && i < gzs.size() && gzs[i] != null) ? (gzs[i].toFloat() * 0.0174533) : 0.0;
             processInertialSample25Hz(xs[i].toFloat(), ys[i].toFloat(), zs[i].toFloat(), gyRad, gzRad, dtMs, sampleMs);
@@ -1742,8 +1755,9 @@ class Archery101010WatchView extends WatchUi.View {
         var xs = imu[0] as Lang.Array<Lang.Float>;
         var ys = imu[1] as Lang.Array<Lang.Float>;
         var zs = imu[2] as Lang.Array<Lang.Float>;
-        var gys = imu[3] as Lang.Array<Lang.Float>;
-        var gzs = imu[4] as Lang.Array<Lang.Float>;
+        var gxs = imu[3] as Lang.Array<Lang.Float>;
+        var gys = imu[4] as Lang.Array<Lang.Float>;
+        var gzs = imu[5] as Lang.Array<Lang.Float>;
         var faceRadiusCm = geom[0];
         var distCm = geom[1];
         var nxArr = outBufs[0] as Lang.Array<Lang.Float>;
@@ -1754,13 +1768,14 @@ class Archery101010WatchView extends WatchUi.View {
         var refAy = 0.0;
         var refAz = 0.0;
         var refAx = 0.0;
+        var refGx = 0.0;
         var refGy = 0.0;
         var refGz = 0.0;
         var refN = 0;
         var biasN = 0;
         var hasRealGyro = false;
         for (var r = 0; r < effCount; r++) {
-            if (gys[r].abs() > 0.001 || gzs[r].abs() > 0.001) {
+            if (gxs[r].abs() > 0.001 || gys[r].abs() > 0.001 || gzs[r].abs() > 0.001) {
                 hasRealGyro = true;
             }
             var ageMs = endMs - tsArr[r];
@@ -1770,7 +1785,8 @@ class Archery101010WatchView extends WatchUi.View {
                 refAz = refAz + zs[r];
                 refN = refN + 1;
                 var rMag = Math.sqrt(xs[r] * xs[r] + ys[r] * ys[r] + zs[r] * zs[r]).toFloat();
-                if ((rMag - 1000.0).abs() <= 46.0 && gys[r].abs() <= 0.12 && gzs[r].abs() <= 0.12) {
+                if ((rMag - 1000.0).abs() <= 46.0 && gxs[r].abs() <= 0.12 && gys[r].abs() <= 0.12 && gzs[r].abs() <= 0.12) {
+                    refGx = refGx + gxs[r];
                     refGy = refGy + gys[r];
                     refGz = refGz + gzs[r];
                     biasN = biasN + 1;
@@ -1791,8 +1807,11 @@ class Archery101010WatchView extends WatchUi.View {
         refAx = refAx / refN;
         refAy = refAy / refN;
         refAz = refAz / refN;
+        var biasGx = (biasN >= 2) ? (refGx / biasN) : 0.0;
         var biasGy = (biasN >= 2) ? (refGy / biasN) : 0.0;
         var biasGz = (biasN >= 2) ? (refGz / biasN) : 0.0;
+        if (biasGx > 0.045) { biasGx = 0.045; }
+        if (biasGx < -0.045) { biasGx = -0.045; }
         if (biasGy > 0.045) { biasGy = 0.045; }
         if (biasGy < -0.045) { biasGy = -0.045; }
         if (biasGz > 0.045) { biasGz = 0.045; }
@@ -1831,9 +1850,12 @@ class Archery101010WatchView extends WatchUi.View {
             var dtSec = (m > 0) ? ((tsArr[m] - tsArr[m - 1]).toFloat() / 1000.0) : 0.05;
             if (dtSec < 0.015) { dtSec = 0.015; }
             if (dtSec > 0.20) { dtSec = 0.20; }
-            sAx = 0.45 * sAx + 0.55 * xs[m];
-            sAy = 0.45 * sAy + 0.55 * ys[m];
-            sAz = 0.45 * sAz + 0.55 * zs[m];
+            var rawMagM = Math.sqrt(xs[m] * xs[m] + ys[m] * ys[m] + zs[m] * zs[m]).toFloat();
+            // Exact Wear OS shock-gated gravity filter (0.05 on shock, 0.24 steady)
+            var alphaG = ((rawMagM - 1000.0).abs() > 56.0) ? 0.05 : 0.24;
+            sAx = (1.0 - alphaG) * sAx + alphaG * xs[m];
+            sAy = (1.0 - alphaG) * sAy + alphaG * ys[m];
+            sAz = (1.0 - alphaG) * sAz + alphaG * zs[m];
             var sNorm = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
             if (sNorm < 400.0) { sNorm = 1000.0; }
             var curSin = (wristSign * sAx) / sNorm;
@@ -1841,13 +1863,14 @@ class Archery101010WatchView extends WatchUi.View {
             if (curSin < -0.98) { curSin = -0.98; }
             var accPitch = -(Math.asin(curSin).toFloat() - refElevRad) * 0.28;
             if (useGyro) {
+                var cGx = gxs[m] - biasGx;
                 var cGy = gys[m] - biasGy;
                 var cGz = gzs[m] - biasGz;
-                var rawMagM = Math.sqrt(xs[m] * xs[m] + ys[m] * ys[m] + zs[m] * zs[m]).toFloat();
                 var gShock = ((rawMagM - 1000.0).abs() > 56.0) ? 0.08 : 1.0;
                 if (m > 0) {
-                    gYaw = gYaw + (-(cGy * uy + cGz * uz)) * gShock * dtSec * 0.28;
-                    gPitch = 0.82 * (gPitch + (-(cGy * ly + cGz * lz)) * gShock * dtSec * 0.28) + 0.18 * accPitch;
+                    // Exact Wear OS 3D gravity-aligned yaw & complementary pitch fusion
+                    gYaw = gYaw + (-(cGx * ux + cGy * uy + cGz * uz)) * gShock * dtSec * 0.28;
+                    gPitch = 0.84 * (gPitch + (-(cGy * ly + cGz * lz)) * gShock * dtSec * 0.28) + 0.16 * accPitch;
                 } else {
                     gPitch = accPitch;
                 }
@@ -1889,8 +1912,15 @@ class Archery101010WatchView extends WatchUi.View {
             meanPitch = meanPitch / cN;
         }
         for (var p = 0; p < effCount; p++) {
-            nxArr[p] = ((Math.tan(nxArr[p] - meanYaw).toFloat() * distCm) / faceRadiusCm).toFloat();
-            nyArr[p] = ((Math.tan(nyArr[p] - meanPitch).toFloat() * distCm) / faceRadiusCm).toFloat();
+            var px = ((Math.tan(nxArr[p] - meanYaw).toFloat() * distCm) / faceRadiusCm).toFloat();
+            var py = ((Math.tan(nyArr[p] - meanPitch).toFloat() * distCm) / faceRadiusCm).toFloat();
+            // Exact Wear OS [-1.08, 1.08] target clamping so trajectories never fly off-screen
+            if (px > 1.08) { px = 1.08; }
+            if (px < -1.08) { px = -1.08; }
+            if (py > 1.08) { py = 1.08; }
+            if (py < -1.08) { py = -1.08; }
+            nxArr[p] = px;
+            nyArr[p] = py;
         }
         return [refAx, refAy, refAz] as Lang.Array<Lang.Float>;
     }
@@ -1915,44 +1945,69 @@ class Archery101010WatchView extends WatchUi.View {
                 baseN = baseN + 1;
             }
         }
-        var gdLimitMg = (baseN > 0) ? ((baseGd / baseN) * 2.25 + 22.0) : 42.0;
-        if (gdLimitMg < 38.0) { gdLimitMg = 38.0; }
-        if (gdLimitMg > 115.0) { gdLimitMg = 115.0; }
-        var settleRad = (baseN > 0) ? ((baseRad / baseN) * 2.05 + 0.07) : 0.24;
+        var anchorMeanGd = (baseN > 0) ? (baseGd / baseN) : 20.0;
+        var anchorMeanRad = (baseN > 0) ? (baseRad / baseN) : 0.09;
+        var gdLimitMg = anchorMeanGd * 2.25 + 21.0;
+        if (gdLimitMg < 40.0) { gdLimitMg = 40.0; }
+        if (gdLimitMg > 112.0) { gdLimitMg = 112.0; }
+        var settleRad = anchorMeanRad * 2.05 + 0.06;
         if (settleRad < 0.21) { settleRad = 0.21; }
-        if (settleRad > 0.38) { settleRad = 0.38; }
+        if (settleRad > 0.36) { settleRad = 0.36; }
+        // Exact Wear OS adaptive gravDriftLimit (m/s^2 -> mg) instead of hair-trigger raw 32mg
+        var gravDriftLimitMg = anchorMeanGd * 1.78 + 19.0;
+        if (gravDriftLimitMg < 31.0) { gravDriftLimitMg = 31.0; }
+        if (gravDriftLimitMg > 74.0) { gravDriftLimitMg = 74.0; }
 
-        // Start backward scan ~90ms before release so pre-break micro-recoil never collapses Aiming to 2 points
-        var scanStart = effCount - 2;
-        while (scanStart > 2 && (endMs - tsArr[scanStart]) < 90) {
-            scanStart = scanStart - 1;
-        }
-        var settleIdx = 1;
-        for (var sIdx = scanStart; sIdx >= 1; sIdx--) {
-            var radNorm = Math.sqrt(nxArr[sIdx] * nxArr[sIdx] + nyArr[sIdx] * nyArr[sIdx]).toFloat();
-            var prevIdx = sIdx;
-            while (prevIdx > 0 && (tsArr[sIdx] - tsArr[prevIdx - 1]) <= 350) {
+        // Precompute 240ms moving-average outOfAimMask (exact parity with Wear OS & Web)
+        var outMask = new [effCount] as Lang.Array<Lang.Boolean>;
+        for (var mi = 0; mi < effCount; mi++) {
+            var winStart = tsArr[mi] - 240;
+            var sumR = 0.0;
+            var sumG = 0.0;
+            var wN = 0;
+            for (var mj = mi; mj >= 0 && tsArr[mj] >= winStart; mj--) {
+                sumR = sumR + Math.sqrt(nxArr[mj] * nxArr[mj] + nyArr[mj] * nyArr[mj]).toFloat();
+                sumG = sumG + gdArr[mj];
+                wN = wN + 1;
+            }
+            var meanR = (wN > 0) ? (sumR / wN) : 0.0;
+            var meanG = (wN > 0) ? (sumG / wN) : 0.0;
+            var prevIdx = mi;
+            while (prevIdx > 0 && (tsArr[mi] - tsArr[prevIdx - 1]) <= 350) {
                 prevIdx = prevIdx - 1;
             }
-            var driftMg = (gdArr[sIdx] - gdArr[prevIdx]).abs();
+            var driftMg = (gdArr[mi] - gdArr[prevIdx]).abs();
             var pathLenNorm = 0.0;
-            for (var pStep = sIdx; pStep > prevIdx; pStep--) {
+            for (var pStep = mi; pStep > prevIdx; pStep--) {
                 var sDx = nxArr[pStep] - nxArr[pStep - 1];
                 var sDy = nyArr[pStep] - nyArr[pStep - 1];
                 pathLenNorm = pathLenNorm + Math.sqrt(sDx * sDx + sDy * sDy).toFloat();
             }
-            var dNx = nxArr[sIdx] - nxArr[prevIdx];
-            var dNy = nyArr[sIdx] - nyArr[prevIdx];
+            var dNx = nxArr[mi] - nxArr[prevIdx];
+            var dNy = nyArr[mi] - nyArr[prevIdx];
             var netDriftNorm = Math.sqrt(dNx * dNx + dNy * dNy).toFloat();
             var oldestRadNorm = Math.sqrt(nxArr[prevIdx] * nxArr[prevIdx] + nyArr[prevIdx] * nyArr[prevIdx]).toFloat();
             var isMonotonicApproach = (oldestRadNorm > settleRad * 0.85 && netDriftNorm > settleRad * 0.90 && pathLenNorm > 0.01 && (netDriftNorm / pathLenNorm) >= 0.82);
-            if (gdArr[sIdx] > gdLimitMg || radNorm > settleRad || driftMg > 32.0 || isMonotonicApproach) {
-                var priorIdx = sIdx;
-                while (priorIdx > 0 && (tsArr[sIdx] - tsArr[priorIdx]) < 620) {
-                    priorIdx = priorIdx - 1;
+            outMask[mi] = (meanR > settleRad || meanG > gdLimitMg || driftMg > gravDriftLimitMg || isMonotonicApproach);
+        }
+
+        // Disjoint 650ms two-window hysteresis backward scan (exact parity with Wear OS)
+        var scanStart = effCount - 2;
+        while (scanStart > 3 && (endMs - tsArr[scanStart]) < 80) {
+            scanStart = scanStart - 1;
+        }
+        var settleIdx = (scanStart < effCount - 3) ? scanStart : (effCount - 3);
+        if (settleIdx < 1) { settleIdx = 1; }
+        for (var sIdx = scanStart; sIdx >= 1; sIdx--) {
+            if (outMask[sIdx]) {
+                var priorIdx = -1;
+                for (var p = sIdx - 1; p >= 0; p--) {
+                    if ((tsArr[sIdx] - tsArr[p]) >= 650) {
+                        priorIdx = p;
+                        break;
+                    }
                 }
-                var priorRad = Math.sqrt(nxArr[priorIdx] * nxArr[priorIdx] + nyArr[priorIdx] * nyArr[priorIdx]).toFloat();
-                if (priorIdx == 0 || gdArr[priorIdx] > gdLimitMg || priorRad > settleRad) {
+                if (priorIdx < 0 || outMask[priorIdx]) {
                     settleIdx = sIdx + 1;
                     break;
                 }
@@ -1960,7 +2015,7 @@ class Archery101010WatchView extends WatchUi.View {
             settleIdx = sIdx;
         }
         if (settleIdx < 1) { settleIdx = 1; }
-        if (settleIdx > effCount - 2) { settleIdx = effCount - 2; }
+        if (settleIdx > effCount - 3) { settleIdx = (effCount >= 4) ? (effCount - 3) : 1; }
 
         var prepStartIdx = 0;
         var sawLift = false;
@@ -2205,6 +2260,7 @@ class Archery101010WatchView extends WatchUi.View {
         var ys = new [count] as Lang.Array<Lang.Float>;
         var zs = new [count] as Lang.Array<Lang.Float>;
         var pks = new [count] as Lang.Array<Lang.Float>;
+        var gxs = new [count] as Lang.Array<Lang.Float>;
         var gys = new [count] as Lang.Array<Lang.Float>;
         var gzs = new [count] as Lang.Array<Lang.Float>;
         var tsArr = new [count] as Lang.Array<Lang.Number>;
@@ -2218,6 +2274,7 @@ class Archery101010WatchView extends WatchUi.View {
                 ys[k] = mAnaAy[rIdx];
                 zs[k] = mAnaAz[rIdx];
                 pks[k] = (mAnaPeak != null && mAnaPeak[rIdx] != null) ? mAnaPeak[rIdx] : 0.0;
+                gxs[k] = (mAnaGx != null && mAnaGx[rIdx] != null) ? mAnaGx[rIdx] : 0.0;
                 gys[k] = (mAnaGy != null && mAnaGy[rIdx] != null) ? mAnaGy[rIdx] : 0.0;
                 gzs[k] = (mAnaGz != null && mAnaGz[rIdx] != null) ? mAnaGz[rIdx] : 0.0;
                 k = k - 1;
@@ -2225,14 +2282,14 @@ class Archery101010WatchView extends WatchUi.View {
         }
 
         var effCount = findReleaseEffectiveCount(xs, ys, zs, pks, tsArr, count);
-        var faceRadiusCm = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : 61.0));
+        var faceRadiusCm = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr.equals("Compound")) ? 40.0 : 61.0)));
         var distCm = (distanceM * 100.0 > 1000.0) ? (distanceM * 100.0) : 1000.0;
 
         var geom = [faceRadiusCm, distCm] as Lang.Array<Lang.Float>;
         var nxArr = new [effCount] as Lang.Array<Lang.Float>;
         var nyArr = new [effCount] as Lang.Array<Lang.Float>;
         var gdArr = new [effCount] as Lang.Array<Lang.Float>;
-        var refVec = projectAimingTrajectory([xs, ys, zs, gys, gzs], tsArr, effCount, geom, [nxArr, nyArr, gdArr]);
+        var refVec = projectAimingTrajectory([xs, ys, zs, gxs, gys, gzs], tsArr, effCount, geom, [nxArr, nyArr, gdArr]);
         var idxPair = findSettleAndPrepIndices(nxArr, nyArr, gdArr, tsArr, effCount);
         var prepStartIdx = idxPair[0];
         var settleIdx = idxPair[1];
