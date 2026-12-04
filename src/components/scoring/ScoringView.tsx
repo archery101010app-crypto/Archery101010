@@ -3762,46 +3762,47 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               initial={{ scale: 0.92, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.92, opacity: 0 }}
-              className="bg-[#0D1017] border border-white/10 rounded-3xl p-5 w-full max-w-sm max-h-[90dvh] overflow-y-auto overscroll-contain flex flex-col gap-4 text-start shadow-2xl"
+              className="bg-[#0B0E15] border border-white/[0.12] rounded-[26px] p-5 w-full max-w-sm max-h-[90dvh] overflow-y-auto overscroll-contain flex flex-col gap-3.5 text-start shadow-2xl"
             >
               {/* Header */}
-              <div className="flex items-center justify-between border-b border-white/5 pb-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-cyan-neon/10 border border-cyan-neon/30 flex items-center justify-center text-cyan-neon shrink-0">
-                    <Crosshair size={18} />
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-cyan-neon/12 border border-cyan-neon/30 flex items-center justify-center text-cyan-neon shrink-0">
+                    <Crosshair size={18} aria-hidden="true" />
                   </div>
                   <div className="min-w-0">
-                    <h3 className="text-white text-xs sm:text-sm font-black uppercase tracking-wide break-words leading-tight">
+                    <h3 className="text-white text-[13.5px] sm:text-sm font-black uppercase tracking-wide break-words leading-tight">
                       {tx("Centro y Ajuste de Mira", "Group Center & Sight Adjustment")}
                     </h3>
-                    <p className="text-[11.6px] text-white break-words leading-tight tabular-nums">
+                    <p className="text-xs font-semibold text-[#94A3B8] break-words leading-tight tabular-nums mt-0.5">
                       {config.bowType === "Recurve"
                         ? t("bowRecurve")
                         : config.bowType === "Compound"
                         ? t("bowCompound")
                         : t("bowBarebow")}{" "}
-                      · {shootingDistanceLabel} · {tx("Dianas WA", "WA Targets")}
+                      · {shootingDistanceLabel}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowDispersionDrawer(false)}
-                  className="p-1.5 rounded-full bg-white/5 hover:bg-white/10 text-white hover:text-white transition cursor-pointer shrink-0"
+                  aria-label={tx("Cerrar", "Close")}
+                  className="w-8 h-8 rounded-full bg-white/[0.06] border border-white/10 hover:bg-white/12 text-white flex items-center justify-center transition cursor-pointer shrink-0"
                 >
-                  <X size={16} />
+                  <X size={15} aria-hidden="true" />
                 </button>
               </div>
 
               {/* Scope Switcher: End actual vs Toda la sesión */}
-              <div className="grid grid-cols-2 gap-1.5 bg-[#090B0E] p-1 rounded-xl border border-white/5">
+              <div className="grid grid-cols-2 gap-1.5 bg-[#06080C] p-1 rounded-[13px] border border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => setDispersionScope("END")}
-                  className={`h-9 rounded-lg font-black text-[11.6px] uppercase tracking-wider flex items-center justify-center whitespace-nowrap transition cursor-pointer tabular-nums ${
+                  className={`h-9 rounded-[9px] font-black text-xs uppercase tracking-wider flex items-center justify-center whitespace-nowrap transition cursor-pointer tabular-nums ${
                     dispersionScope === "END"
-                      ? "bg-cyan-neon text-black"
-                      : "text-white hover:text-white"
+                      ? "bg-cyan-neon text-[#020305]"
+                      : "text-[#CBD5E1] hover:text-white"
                   }`}
                 >
                   End {currentEndIdx + 1} ({currentEndImpacts.length} {tx("fl.", "arr.")})
@@ -3809,10 +3810,10 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 <button
                   type="button"
                   onClick={() => setDispersionScope("GLOBAL")}
-                  className={`h-9 rounded-lg font-black text-[11.6px] uppercase tracking-wider flex items-center justify-center whitespace-nowrap transition cursor-pointer tabular-nums ${
+                  className={`h-9 rounded-[9px] font-black text-xs uppercase tracking-wider flex items-center justify-center whitespace-nowrap transition cursor-pointer tabular-nums ${
                     dispersionScope === "GLOBAL"
-                      ? "bg-cyan-neon text-black"
-                      : "text-white hover:text-white"
+                      ? "bg-cyan-neon text-[#020305]"
+                      : "text-[#CBD5E1] hover:text-white"
                   }`}
                 >
                   {tx("Sesión", "Session")} ({impacts.length} {tx("fl.", "arr.")})
@@ -3822,90 +3823,91 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               {/* Content */}
               {activeAnalysis && activeAnalysis.count > 0 ? (
                 <div className="flex flex-col gap-3">
-                  {/* Compass / Direction Card */}
-                  <div className="bg-neutral-950/70 border border-white/5 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="text-[10.5px] font-black uppercase text-white tracking-wider">
-                        {tx("Desviación del Grupo", "Group Offset")}
+                  {/* 1. Dirección del Grupo + Distancia al Centro (2 columnas grandes y limpias) */}
+                  <div className="bg-[#06080D] border border-white/[0.09] rounded-[18px] py-3.5 px-4 grid grid-cols-[1fr_1px_1fr] items-center gap-3">
+                    <div className="flex flex-col items-center justify-center text-center gap-1 min-w-0">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#94A3B8] leading-tight break-words">
+                        {tx("Dirección del Grupo", "Group Direction")}
                       </span>
-                      <div className="text-xl font-black text-white mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums">
-                        <span>{activeAnalysis.clockDirection}</span>
-                        <span className="text-xs font-bold text-cyan-neon tabular-nums">
-                          ({activeAnalysis.distanceFromCenterCm.toFixed(1)} {tx("cm del centro", "cm from center")})
-                        </span>
-                      </div>
+                      <span className="text-[25px] font-black text-white leading-none tabular-nums">
+                        {activeAnalysis.clockDirection}
+                      </span>
                     </div>
-                    <div className="px-2.5 py-1 rounded-xl bg-cyan-neon/10 border border-cyan-neon/30 text-cyan-neon font-black text-[11.6px] text-center shrink-0">
-                      {activeAnalysis.groupQuality}
+                    <div className="w-[1px] h-9 bg-white/10" />
+                    <div className="flex flex-col items-center justify-center text-center gap-1 min-w-0">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#94A3B8] leading-tight break-words">
+                        {tx("Distancia al Centro", "From Center")}
+                      </span>
+                      <span className="text-[23px] font-black text-cyan-neon leading-none tabular-nums">
+                        {activeAnalysis.distanceFromCenterCm.toFixed(1)}{" "}
+                        <span className="text-[13.5px] font-extrabold">cm</span>
+                      </span>
                     </div>
                   </div>
 
-                  {/* Sight Direction Recommendations */}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {/* Horizontal */}
-                    <div className="bg-neutral-950/60 border border-white/5 rounded-2xl p-3 flex flex-col gap-1">
-                      <span className="text-[10.5px] font-black uppercase text-white tracking-wider">
-                        {tx("Deriva Horizontal", "Horizontal Windage")}
-                      </span>
-                      <span className="text-xs font-bold text-white tabular-nums">
-                        {activeAnalysis.deltaXCm === 0 
-                          ? tx("Centrado", "Centered")
-                          : `${Math.abs(activeAnalysis.deltaXCm).toFixed(1)} cm ${activeAnalysis.deltaXCm > 0 ? tx("Derecha", "Right") : tx("Izquierda", "Left")}`}
-                      </span>
-                      <div className="mt-1 pt-1 border-t border-white/5">
-                        <span className="text-[11.6px] font-black text-yellow-gold uppercase">
-                          {activeAnalysis.horizontalDirection !== "CENTRADO"
-                            ? isEs
-                              ? `Mover a la ${activeAnalysis.horizontalDirection}`
-                              : `Move ${activeAnalysis.horizontalDirection === "DERECHA" ? "Right" : "Left"}`
-                            : tx("Centrado", "Centered")}
+                  {/* 2. Hacia dónde mover tu mira (2 tarjetas simétricas con acción directa) */}
+                  <div className="flex flex-col gap-2">
+                    <span className="text-[10.5px] font-black uppercase tracking-widest text-[#94A3B8] px-1">
+                      {tx("Hacia dónde mover tu mira", "Where to move your sight")}
+                    </span>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {/* Horizontal */}
+                      <div className="bg-[#06080D] border border-white/10 rounded-[18px] py-3.5 px-3 flex flex-col items-center text-center gap-2">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#94A3B8]">
+                          {tx("Horizontal", "Horizontal")}
+                        </span>
+                        <div className="w-full min-h-[36px] rounded-[11px] bg-yellow-gold/10 border border-yellow-gold/35 px-2 py-1.5 text-[12.5px] font-black uppercase tracking-wide text-yellow-gold flex items-center justify-center whitespace-nowrap">
+                          {activeAnalysis.horizontalDirection === "DERECHA"
+                            ? `→ ${tx("Derecha", "Right")}`
+                            : activeAnalysis.horizontalDirection === "IZQUIERDA"
+                            ? `← ${tx("Izquierda", "Left")}`
+                            : `● ${tx("Centrado", "Centered")}`}
+                        </div>
+                        <span className="text-[12.5px] font-bold text-white tabular-nums leading-tight break-words">
+                          {activeAnalysis.deltaXCm === 0
+                            ? tx("0.0 cm centrado", "0.0 cm centered")
+                            : `${Math.abs(activeAnalysis.deltaXCm).toFixed(1)} cm ${
+                                activeAnalysis.deltaXCm > 0
+                                  ? tx("a la derecha", "right")
+                                  : tx("a la izquierda", "left")
+                              }`}
                         </span>
                       </div>
-                    </div>
 
-                    {/* Vertical */}
-                    <div className="bg-neutral-950/60 border border-white/5 rounded-2xl p-3 flex flex-col gap-1">
-                      <span className="text-[10.5px] font-black uppercase text-white tracking-wider">
-                        {tx("Elevación Vertical", "Vertical Elevation")}
-                      </span>
-                      <span className="text-xs font-bold text-white tabular-nums">
-                        {activeAnalysis.deltaYCm === 0 
-                          ? tx("Centrado", "Centered")
-                          : `${Math.abs(activeAnalysis.deltaYCm).toFixed(1)} cm ${activeAnalysis.deltaYCm > 0 ? tx("Arriba", "High") : tx("Abajo", "Low")}`}
-                      </span>
-                      <div className="mt-1 pt-1 border-t border-white/5">
-                        <span className="text-[11.6px] font-black text-yellow-gold uppercase">
-                          {activeAnalysis.verticalDirection !== "CENTRADO"
-                            ? isEs
-                              ? `Mover hacia ${activeAnalysis.verticalDirection}`
-                              : `Move ${activeAnalysis.verticalDirection === "ARRIBA" ? "Up" : "Down"}`
-                            : tx("Centrado", "Centered")}
+                      {/* Vertical */}
+                      <div className="bg-[#06080D] border border-white/10 rounded-[18px] py-3.5 px-3 flex flex-col items-center text-center gap-2">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#94A3B8]">
+                          {tx("Vertical", "Vertical")}
+                        </span>
+                        <div className="w-full min-h-[36px] rounded-[11px] bg-yellow-gold/10 border border-yellow-gold/35 px-2 py-1.5 text-[12.5px] font-black uppercase tracking-wide text-yellow-gold flex items-center justify-center whitespace-nowrap">
+                          {activeAnalysis.verticalDirection === "ARRIBA"
+                            ? `↑ ${tx("Arriba", "Up")}`
+                            : activeAnalysis.verticalDirection === "ABAJO"
+                            ? `↓ ${tx("Abajo", "Down")}`
+                            : `● ${tx("Centrado", "Centered")}`}
+                        </div>
+                        <span className="text-[12.5px] font-bold text-white tabular-nums leading-tight break-words">
+                          {activeAnalysis.deltaYCm === 0
+                            ? tx("0.0 cm centrado", "0.0 cm centered")
+                            : `${Math.abs(activeAnalysis.deltaYCm).toFixed(1)} cm ${
+                                activeAnalysis.deltaYCm > 0
+                                  ? tx("arriba", "high")
+                                  : tx("abajo", "low")
+                              }`}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Target Face & Dispersion spread compact 2-column row */}
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="bg-neutral-950/60 border border-white/5 rounded-2xl p-3 flex flex-col gap-0.5 min-w-0">
-                      <span className="text-[10.5px] font-black uppercase text-white tracking-wider">{tx("Diana Oficial", "Official Target")}</span>
-                      <span className="tabular-nums font-bold text-xs text-white break-words leading-tight">{activeAnalysis.targetName}</span>
-                    </div>
-                    <div className="bg-neutral-950/60 border border-white/5 rounded-2xl p-3 flex flex-col gap-0.5 min-w-0">
-                      <span className="text-[10.5px] font-black uppercase text-white tracking-wider">{tx("Diámetro Grupo", "Group Spread")}</span>
-                      <span className="tabular-nums font-black text-xs text-cyan-neon">Ø {activeAnalysis.spreadCm.toFixed(1)} cm</span>
-                    </div>
-                  </div>
-
-                  {/* Summary Tip */}
-                  <div className="bg-neutral-950/60 border border-white/5 rounded-2xl p-3 text-xs text-white font-medium leading-relaxed flex items-start gap-2.5">
-                    <Compass size={15} className="text-cyan-neon shrink-0 mt-0.5" />
-                    <span className="leading-snug [text-wrap:pretty]">{activeAnalysis.adviceText}</span>
+                  {/* 3. Resumen directo: Sigue el impacto */}
+                  <div className="bg-[#06080D] border border-cyan-neon/25 rounded-[14px] py-2.5 px-3.5 text-[12.5px] text-[#E2E8F0] font-semibold leading-snug flex items-center gap-2.5">
+                    <Compass size={17} aria-hidden="true" className="text-cyan-neon shrink-0" />
+                    <span className="[text-wrap:pretty]">{activeAnalysis.adviceText}</span>
                   </div>
                 </div>
               ) : (
                 <div className="py-8 text-center text-xs text-white flex flex-col items-center gap-2">
-                  <Target size={28} className="text-white" />
+                  <Target size={28} aria-hidden="true" className="text-white" />
                   <span className="[text-wrap:pretty]">
                     {tx(
                       "Aún no hay impactos registrados en este ámbito. Dispara y marca tus flechas en la diana.",
@@ -3915,15 +3917,19 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 </div>
               )}
 
-              {/* Sight Mark Decimal Input (supports dot 4.85 & comma 4,85 via parseLocaleDecimal) */}
-              <div className="bg-neutral-950/60 border border-white/5 rounded-2xl p-3 flex items-center justify-between gap-3">
+              {/* 4. Sight Mark Decimal Input */}
+              <div className="bg-[#06080D] border border-white/10 rounded-2xl py-3 px-3.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <span className="text-[10.5px] font-black uppercase text-white tracking-wider block">
+                  <span className="text-[11.5px] font-black uppercase text-white tracking-wider block leading-tight">
                     {tx("Marca de Mira", "Sight Mark")} ({shootingDistanceLabel})
                   </span>
-                  {normalizedSightMark !== undefined && (
-                    <span className="text-[10.5px] text-cyan-neon font-bold tabular-nums">
+                  {normalizedSightMark !== undefined ? (
+                    <span className="text-[10.5px] text-cyan-neon font-bold tabular-nums mt-0.5 block">
                       = {normalizedSightMark}
+                    </span>
+                  ) : (
+                    <span className="text-[10.5px] text-[#94A3B8] font-semibold mt-0.5 block">
+                      {tx("Anota tu referencia actual", "Save your current mark")}
                     </span>
                   )}
                 </div>
@@ -3933,17 +3939,17 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                   value={sightMarkInput}
                   onChange={(e) => setSightMarkInput(e.target.value)}
                   placeholder="4.85 / 4,85"
-                  className="w-28 bg-[#090B0E] border border-white/10 focus:border-cyan-neon rounded-xl px-2.5 py-1.5 text-center text-xs font-black text-white tabular-nums outline-none transition"
+                  className="w-28 h-9 bg-[#0B0F17] border border-white/15 focus:border-cyan-neon rounded-xl px-2.5 text-center text-xs font-black text-white tabular-nums outline-none transition shrink-0"
                 />
               </div>
 
-              {/* Close Button */}
+              {/* 5. Close Button */}
               <button
                 type="button"
                 onClick={() => setShowDispersionDrawer(false)}
-                className="w-full h-11 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white font-bold text-xs uppercase flex items-center justify-center whitespace-nowrap cursor-pointer transition"
+                className="w-full h-11 rounded-[14px] bg-[#1A202C] hover:bg-[#232B3A] border border-white/10 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center whitespace-nowrap cursor-pointer transition"
               >
-                {tx("Cerrar Análisis", "Close Analysis")}
+                {tx("Cerrar", "Close")}
               </button>
             </motion.div>
           </div>
