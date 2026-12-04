@@ -2627,94 +2627,76 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
         </div>
       )}
 
-      {/* Biometric Telemetry Bar: Distancia Recorrida + Kcal + Pulso Bluetooth + Smartwatch */}
-      <div className="bg-[#080B10] border border-white/[0.10] rounded-2xl px-2.5 sm:px-3.5 py-2.5 sm:py-3 flex items-center justify-between gap-1.5 sm:gap-2 relative overflow-hidden">
-        <div
-          className="absolute top-0 left-12 right-12 h-[2px]"
-          style={{
-            background:
-              "linear-gradient(90deg, transparent, #00A8F3 25%, #FF0000 50%, #FFF200 75%, transparent)"
-          }}
-        />
-        <div className="flex items-center justify-around gap-1 sm:gap-2 min-w-0 flex-1">
-          <div className="flex flex-col items-center justify-center text-center min-w-0 flex-1 pe-1 sm:pe-2 border-e border-white/10">
+      {/* Biometric Telemetry Grid: 4 Cuadros Simétricos Individuales (Distancia · Kcal · Pulso · Smartwatch) */}
+      <div className="grid grid-cols-[1fr_1fr_1fr_1.15fr] gap-1.5 sm:gap-2 w-full">
+        {/* 1. Cuadro Distancia */}
+        <div className="bg-[#080B11] border border-white/[0.11] rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-2 flex flex-col items-center justify-center text-center gap-1 min-w-0">
+          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-[#94A3B8] flex items-center justify-center gap-1 leading-tight break-words max-w-full">
             <span
-              className={`text-[10.5px] sm:text-[12px] font-black uppercase tracking-tight sm:tracking-wider text-white flex items-center justify-center gap-1 leading-tight whitespace-nowrap ${
-                isEs ? "" : "min-w-0 max-w-full"
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                gpsActive ? "bg-[#00A8F3]" : "bg-[#FFF200]"
               }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  gpsActive
-                    ? "bg-[#00A8F3]"
-                    : "bg-[#FFF200]"
-                }`}
-              />
-              <span className={isEs ? "sm:hidden" : "sm:hidden break-words leading-tight max-w-full"}>{t("cardDistance")}</span>
-              <span className={isEs ? "hidden sm:inline" : "hidden sm:inline break-words leading-tight max-w-full"}>{t("cardWalked")}</span>
-            </span>
-            <span className="text-[14.5px] sm:text-[17px] font-black text-white tabular-nums mt-0.5 sm:mt-1 leading-tight break-words max-w-full">
-              {formatWalkedDistanceRegional(distanceWalkedM, unitSystem)}
-            </span>
-          </div>
-
-          <div className="flex flex-col items-center justify-center text-center min-w-0 px-1 sm:px-2 border-e border-white/10">
-            <span
-              className={`text-[10.5px] sm:text-[12px] font-black uppercase tracking-tight sm:tracking-wider text-white leading-tight whitespace-nowrap ${
-                isEs ? "" : "break-words leading-tight max-w-full"
-              }`}
-            >
-              KCAL
-            </span>
-            <span className="text-[14.5px] sm:text-[17px] font-black text-white tabular-nums mt-0.5 sm:mt-1 leading-tight whitespace-nowrap">
-              {activeKcal} <span className="text-[12px] sm:text-[14px] font-black text-white">kcal</span>
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setIsBleHrModalOpen(true)}
-            aria-label={t("bleHrTitle")}
-            className="flex flex-col items-center justify-center text-center min-w-0 px-1 sm:px-2 cursor-pointer active:scale-95 transition"
-          >
-            <span
-              className={`text-[10.5px] sm:text-[12px] font-black uppercase tracking-tight sm:tracking-wider text-white flex items-center justify-center gap-1 leading-tight whitespace-nowrap ${
-                isEs ? "" : "min-w-0 max-w-full"
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  (bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30) ||
-                  (watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000)
-                    ? "bg-[#00C853]"
-                    : avgHeartRateBpm >= 30
-                    ? "bg-[#FF1E1E]"
-                    : "bg-[#6E7785]"
-                }`}
-              />
-              <span className={isEs ? undefined : "break-words leading-tight max-w-full"}>{tx("PULSO", "BPM")}</span>
-            </span>
-            <span className="text-[14.5px] sm:text-[17px] font-black text-white tabular-nums mt-0.5 sm:mt-1 leading-tight whitespace-nowrap">
-              {bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30
-                ? `${bleHrStatus.currentBpm} BPM`
-                : watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000
-                ? `${watchLiveHr.bpm} BPM`
-                : avgHeartRateBpm >= 30
-                ? `${avgHeartRateBpm} BPM`
-                : tx("Pulso BT", "BT HR")}
-            </span>
-          </button>
+            />
+            <span className="sm:hidden">{t("cardDistance")}</span>
+            <span className="hidden sm:inline">{t("cardWalked")}</span>
+          </span>
+          <span className="text-[14.5px] sm:text-[16.5px] font-black text-white tabular-nums leading-tight break-words max-w-full">
+            {formatWalkedDistanceRegional(distanceWalkedM, unitSystem)}
+          </span>
         </div>
 
+        {/* 2. Cuadro Kcal */}
+        <div className="bg-[#080B11] border border-white/[0.11] rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-2 flex flex-col items-center justify-center text-center gap-1 min-w-0">
+          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-[#94A3B8] leading-tight">
+            KCAL
+          </span>
+          <span className="text-[14.5px] sm:text-[16.5px] font-black text-white tabular-nums leading-tight whitespace-nowrap">
+            {activeKcal} <span className="text-[11.5px] sm:text-[13px] font-extrabold text-[#CBD5E1]">kcal</span>
+          </span>
+        </div>
+
+        {/* 3. Cuadro Pulso */}
+        <button
+          type="button"
+          onClick={() => setIsBleHrModalOpen(true)}
+          aria-label={t("bleHrTitle")}
+          className="bg-[#080B11] border border-white/[0.11] hover:border-white/25 rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-2 flex flex-col items-center justify-center text-center gap-1 min-w-0 cursor-pointer active:scale-95 transition"
+        >
+          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-[#94A3B8] flex items-center justify-center gap-1 leading-tight break-words max-w-full">
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                (bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30) ||
+                (watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000)
+                  ? "bg-[#00C853]"
+                  : avgHeartRateBpm >= 30
+                  ? "bg-[#FF1E1E]"
+                  : "bg-[#6E7785]"
+              }`}
+            />
+            <span>{tx("PULSO", "BPM")}</span>
+          </span>
+          <span className="text-[14px] sm:text-[16.5px] font-black text-white tabular-nums leading-tight whitespace-nowrap">
+            {bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30
+              ? `${bleHrStatus.currentBpm} BPM`
+              : watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000
+              ? `${watchLiveHr.bpm} BPM`
+              : avgHeartRateBpm >= 30
+              ? `${avgHeartRateBpm} BPM`
+              : tx("Pulso BT", "BT HR")}
+          </span>
+        </button>
+
+        {/* 4. Cuadro Smartwatch */}
         <button
           type="button"
           onClick={() => setIsWatchModalOpen(true)}
           aria-label="Smartwatch"
-          className="px-2 sm:px-3 py-2 rounded-xl bg-[#FFF200] hover:brightness-105 text-black font-black text-[12px] sm:text-[13.5px] uppercase tracking-tight sm:tracking-wider flex items-center justify-center gap-1 sm:gap-1.5 shrink-0 cursor-pointer active:scale-95 transition"
+          className="bg-[#FFF200] hover:brightness-105 border border-[#FFF200] rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-1.5 text-[#020305] font-black flex flex-col items-center justify-center gap-1 min-w-0 cursor-pointer active:scale-95 transition"
         >
-          <Watch size={14} aria-hidden="true" className="shrink-0" />
-          <span className="hidden min-[390px]:inline">Smartwatch</span>
-          <span className="min-[390px]:hidden">{tx("Reloj", "Watch")}</span>
+          <Watch size={15} aria-hidden="true" className="shrink-0" />
+          <span className="text-[9.5px] sm:text-[11px] font-black uppercase tracking-wide leading-none">
+            Smartwatch
+          </span>
         </button>
       </div>
 
@@ -2900,7 +2882,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
           </div>
         ) : mode === "TARGET" ? (
           // TARGET MODE (Diana SVG)
-          <div className="flex-1 flex flex-col items-center justify-between gap-2 relative w-full max-w-[344px] mx-auto">
+          <div className="flex-1 flex flex-col items-center justify-between gap-2 relative w-full mx-auto">
             {/* Floating Animated Shot Value Badge */}
             <AnimatePresence>
               {animatingValue && (
@@ -2935,40 +2917,24 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               )}
             </AnimatePresence>
 
-            {/* Quick Actions Bar: Clics de Mira & Compartir Diana */}
-            <div className="w-full flex items-center justify-between gap-2 px-0.5">
-              <button
-                type="button"
-                onClick={() => setShowDispersionDrawer(true)}
-                className="flex-1 py-1.5 px-3 rounded-xl bg-[#0D1017] border border-white/[0.1] hover:border-cyan-neon/50 text-white font-black text-[12px] uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-95 transition cursor-pointer"
-              >
-                <Crosshair size={13} className="text-cyan-neon shrink-0" />
-                <span>{tx("Ajuste de Mira", "Sight Adjust")}</span>
-                {activeAnalysis && activeAnalysis.count > 0 && (
-                  <span className="text-[10.5px] px-1.5 py-0.5 rounded-md bg-cyan-neon/15 text-cyan-neon tabular-nums">
-                    {activeAnalysis.clockDirection}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleShareShotChart}
-                disabled={isGeneratingImage}
-                className="py-1.5 px-3.5 rounded-xl bg-[#0D1017] border border-yellow-gold/35 hover:border-yellow-gold text-yellow-gold font-black text-[12px] uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-95 transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
-                title={tx(
-                  "Generar y compartir imagen de la diana con sello 101010 THE APP",
-                  "Generate and share target image with 101010 THE APP stamp"
-                )}
-              >
-                <Camera size={13} />
-                <span>{isGeneratingImage ? tx("Generando", "Generating") : tx("Foto Diana", "Target Photo")}</span>
-              </button>
-            </div>
+            {/* Botón Largo de Lado a Lado ARRIBA de la Diana: Foto Diana */}
+            <button
+              type="button"
+              onClick={handleShareShotChart}
+              disabled={isGeneratingImage}
+              className="w-full min-h-[38px] py-2 px-3.5 rounded-xl bg-[#0B0E15] border border-yellow-gold/40 hover:border-yellow-gold text-yellow-gold font-black text-[12px] uppercase tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+              title={tx(
+                "Generar y compartir imagen de la diana con sello 101010 THE APP",
+                "Generate and share target image with 101010 THE APP stamp"
+              )}
+            >
+              <Camera size={14} className="shrink-0" />
+              <span>{isGeneratingImage ? tx("Generando", "Generating") : tx("Foto Diana", "Target Photo")}</span>
+            </button>
             
             {/* Diana Central (+10% adicional: 344px, centrada y armónica) */}
             <div className="flex justify-center items-center py-0.5 relative w-full">
-              <div className="relative overflow-visible">
+              <div className="relative overflow-visible w-full max-w-[344px]">
                 <svg
                   ref={dianaRef}
                   viewBox="0 0 100 100"
@@ -3077,10 +3043,25 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               </div>
             </div>
 
-            {/* Historial de Ends Scrollable en Diana */}
-            <div className="w-full flex flex-col gap-1 z-10 px-0.5">
-              <div className="flex justify-between items-center text-[10.5px] font-black uppercase text-white tracking-widest px-1">
-                <span>{tx("Historial de Tiradas (Ends)", "End History")}</span>
+            {/* Botón Largo de Lado a Lado ABAJO de la Diana: Ajuste de Mira */}
+            <button
+              type="button"
+              onClick={() => setShowDispersionDrawer(true)}
+              className="w-full min-h-[38px] py-2 px-3.5 rounded-xl bg-[#0B0E15] border border-cyan-neon/35 hover:border-cyan-neon/65 text-white font-black text-[12px] uppercase tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition cursor-pointer z-10"
+            >
+              <Crosshair size={14} className="text-cyan-neon shrink-0" />
+              <span>{tx("Ajuste de Mira", "Sight Adjust")}</span>
+              {activeAnalysis && activeAnalysis.count > 0 && (
+                <span className="text-[10.5px] px-1.5 py-0.5 rounded-md bg-cyan-neon/15 text-cyan-neon tabular-nums">
+                  {activeAnalysis.clockDirection}
+                </span>
+              )}
+            </button>
+
+            {/* Puntuación por Ends Scrollable en Diana */}
+            <div className="w-full flex flex-col gap-1 z-10">
+              <div className="flex justify-between items-center text-[11px] font-black uppercase text-white tracking-widest px-1">
+                <span>{tx("Puntuación", "Score")}</span>
                 <span className="text-cyan-neon font-bold">Total: {calculateTotalScore()} pts</span>
               </div>
               <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
@@ -3100,7 +3081,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                       }}
                       className={`flex flex-col items-center justify-center p-1.5 rounded-xl border min-w-[54px] cursor-pointer transition-all text-white ${
                         isCurrent 
-                          ? "border-cyan-neon bg-cyan-neon/15 shadow-glow-cyan" 
+                          ? "border-cyan-neon bg-cyan-neon/15" 
                           : isCompleted 
                             ? "border-neutral-800 bg-neutral-900/60 hover:border-neutral-700" 
                             : "border-neutral-900/35 bg-neutral-950/45"
