@@ -326,7 +326,11 @@ class Archery101010WatchView extends WatchUi.View {
     hidden var mLastCalibrateZeroTs as Lang.Long = 0l;
     hidden var mLastRemoteStartTs as Lang.Long = 0l;
     hidden var mLastRemoteStopTs as Lang.Long = 0l;
+    hidden var mLastConsumedStartTs as Lang.Long = 0l;
     hidden var mManualStartPhoneTs as Lang.Long = 0l;
+    hidden var mManualStartFromWatch as Lang.Boolean = false;
+    hidden var mManualBaselineSeeded as Lang.Boolean = false;
+    hidden var mLastAnaReleaseTimer as Lang.Number = 0;
 
     // Adaptive Polling & Optical HR state
     hidden var mLastLocalActionMs as Lang.Number = 0;
@@ -363,6 +367,8 @@ class Archery101010WatchView extends WatchUi.View {
     public var lastCtaH as Lang.Number = 26;
     public var lastPairSaveY as Lang.Number = 149;
     public var lastPairSaveH as Lang.Number = 25;
+    public var lastAnaRowY as Lang.Number = 118;
+    public var lastAnaBtnH as Lang.Number = 36;
 
     hidden var mBootWindowUntilMs as Lang.Number = 0;
     hidden var mDrawStage as Lang.String = "U_FONT";
@@ -531,7 +537,9 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function onHide() as Void {
-        pauseSensorTimer();
+        if (!analysisMode && !manualAnalysisRecording && mPendingCmdQueue.size() == 0) {
+            pauseSensorTimer();
+        }
         saveStateToStorage();
     }
 
@@ -906,6 +914,8 @@ class Archery101010WatchView extends WatchUi.View {
         mConfirmFinishUntilMs = 0;
         mConfirmResetUntilMs = 0;
         mConfirmExitUntilMs = 0;
+        mManualStartFromWatch = false;
+        mLastAnaReleaseTimer = 0;
         try {
             if (Toybox has :ActivityMonitor) {
                 var monInfo = ActivityMonitor.getInfo();
@@ -1232,7 +1242,7 @@ class Archery101010WatchView extends WatchUi.View {
                 }
                 var pollIntervalMs = (mPendingCmdQueue.size() > 0) ? 700 : getAdaptiveCloudPollIntervalMs(now);
                 var sinceLocalMs = (now >= mLastLocalActionMs) ? (now - mLastLocalActionMs) : 999999;
-                if ((now - mLastCloudPollMs) >= pollIntervalMs && (mPendingCmdQueue.size() > 0 || sinceLocalMs >= 1500)) {
+                if ((now - mLastCloudPollMs) >= pollIntervalMs && (mPendingCmdQueue.size() > 0 || manualAnalysisRecording || sinceLocalMs >= 1500)) {
                     mLastCloudPollMs = now;
                     pollFirestoreCloud();
                 }
@@ -1257,7 +1267,7 @@ class Archery101010WatchView extends WatchUi.View {
             } catch (ex) {}
         }
         if (analysisMode && manualAnalysisRecording) {
-            if ((now - manualAnalysisStartTimerMs) >= 24000) {
+            if ((now - manualAnalysisStartTimerMs) >= 30000) {
                 stopManualAnalysis(true);
             } else {
                 WatchUi.requestUpdate();
@@ -1369,6 +1379,53 @@ class Archery101010WatchView extends WatchUi.View {
                     var slV = data["sensitivityLevel"].toNumber();
                     if (slV != null) { sensitivityLevel = clampInt(slV, 0, 2); }
                 }
+                if (data.hasKey("type") && data["type"] != null) {
+                    var msgType = data["type"].toString();
+                    var cmdTs = 0l;
+                    if (data.hasKey("ts") && data["ts"] != null) {
+                        var parsedCmdTs = parsePositiveLongFromChars(data["ts"].toString(), 0);
+                        if (parsedCmdTs != null) { cmdTs = parsedCmdTs; }
+                    }
+                    if (msgType.equals("ANALYSIS_MANUAL_START")) {
+                        mManualBaselineSeeded = true;
+                        autoDetectEnabled = false;
+                        if (!analysisMode) {
+                            analysisMode = true;
+                            ensureAnalysisBuffersAllocated();
+                        }
+                        syncHighFreqAccelerometer();
+                        if (cmdTs <= 0l || (cmdTs != mLastRemoteStartTs && cmdTs != mLastConsumedStartTs)) {
+                            if (cmdTs > 0l) { mLastRemoteStartTs = cmdTs; }
+                            startManualAnalysisWithPhoneTs(false, 120, cmdTs);
+                        }
+                        return;
+                    } else if (msgType.equals("ANALYSIS_MANUAL_STOP")) {
+                        mManualBaselineSeeded = true;
+                        if (cmdTs <= 0l || cmdTs != mLastRemoteStopTs) {
+                            if (cmdTs > 0l) { mLastRemoteStopTs = cmdTs; }
+                            if (manualAnalysisRecording) {
+                                stopManualAnalysisWithPhoneTs(false, 120, cmdTs);
+                            } else if (cmdTs > 0l && mLastRemoteStartTs > 0l && cmdTs > mLastRemoteStartTs && mLastRemoteStartTs != mLastConsumedStartTs) {
+                                emitLateManualWindowFromPhone(mLastRemoteStartTs, cmdTs, 120);
+                            }
+                        }
+                        return;
+                    } else if (msgType.equals("TOGGLE_AUTO_DETECT")) {
+                        if (data.hasKey("enabled")) {
+                            autoDetectEnabled = (data["enabled"] == true);
+                            syncHighFreqAccelerometer();
+                            saveStateToStorage();
+                            WatchUi.requestUpdate();
+                        }
+                        return;
+                    } else if (msgType.equals("ANALYSIS_CALIBRATE_ZERO")) {
+                        if (cmdTs <= 0l || cmdTs != mLastCalibrateZeroTs) {
+                            if (cmdTs > 0l) { mLastCalibrateZeroTs = cmdTs; }
+                            captureGarminZeroVecAndSync();
+                        }
+                        return;
+                    }
+                }
                 if (data.hasKey("autoDetectEnabled")) {
                     autoDetectEnabled = (data["autoDetectEnabled"] == true);
                 }
@@ -1376,16 +1433,29 @@ class Archery101010WatchView extends WatchUi.View {
                     var nextAna = (data["analysisMode"] == true);
                     if (nextAna != analysisMode) {
                         analysisMode = nextAna;
-                        if (analysisMode && screenIdx == 0) {
-                            screenIdx = 1;
-                        } else if (!analysisMode) {
+                        if (analysisMode) {
+                            ensureAnalysisBuffersAllocated();
+                            if (screenIdx == 0) {
+                                screenIdx = 1;
+                            }
+                        } else {
                             manualAnalysisRecording = false;
                             manualAnalysisStartTimerMs = 0;
+                            mManualStartPhoneTs = 0l;
+                            mManualStartFromWatch = false;
                         }
                     }
                 }
                 if (data.hasKey("analysisCalibrationJson") && data["analysisCalibrationJson"] != null) {
-                    applyCalibrationJsonString(data["analysisCalibrationJson"].toString(), System.getTimer(), 150);
+                    var bleUpdatedAt = 0l;
+                    if (data.hasKey("updatedAt") && data["updatedAt"] != null) {
+                        var pUpd = parsePositiveLongFromChars(data["updatedAt"].toString(), 0);
+                        if (pUpd != null) { bleUpdatedAt = pUpd; }
+                    } else if (data.hasKey("_ts") && data["_ts"] != null) {
+                        var pTs = parsePositiveLongFromChars(data["_ts"].toString(), 0);
+                        if (pTs != null) { bleUpdatedAt = pTs; }
+                    }
+                    applyCalibrationJsonString(data["analysisCalibrationJson"].toString(), System.getTimer(), 150, bleUpdatedAt);
                 }
                 syncHighFreqAccelerometer();
                 syncGpsTrackingState();
@@ -1636,15 +1706,19 @@ class Archery101010WatchView extends WatchUi.View {
         if (!analysisMode || manualAnalysisRecording) {
             return;
         }
+        if (!notifyPhone && phoneStartTs > 0l && phoneStartTs == mLastConsumedStartTs) {
+            return;
+        }
         ensureAnalysisBuffersAllocated();
         manualAnalysisRecording = true;
+        mAutoPendingMs = 0;
+        mAutoQuietMs = 0;
+        syncHighFreqAccelerometer();
         var nowT = System.getTimer();
         var safeLag = (lagMs > 0 && lagMs <= 12000) ? lagMs : 0;
         manualAnalysisStartTimerMs = nowT - safeLag;
-        mManualStartPhoneTs = (phoneStartTs > 0l) ? phoneStartTs : 0l;
-        if (notifyPhone) {
-            mLastRemoteStartTs = Time.now().value().toLong() * 1000l + 3000l;
-        }
+        mManualStartFromWatch = notifyPhone;
+        mManualStartPhoneTs = notifyPhone ? 0l : ((phoneStartTs > 0l) ? phoneStartTs : 0l);
         screenIdx = 1;
         mLastLocalActionMs = nowT;
         markUserActivity(true);
@@ -1674,21 +1748,47 @@ class Archery101010WatchView extends WatchUi.View {
         var safeLag = (lagMs > 0 && lagMs <= 9000) ? lagMs : 0;
         var endTimer = nowT - safeLag;
         var startTimer = manualAnalysisStartTimerMs;
-        if (mManualStartPhoneTs > 0l && phoneStopTs > mManualStartPhoneTs) {
-            var phoneDurMs = (phoneStopTs - mManualStartPhoneTs).toNumber();
-            if (phoneDurMs >= 550 && phoneDurMs <= 28000) {
+        var consumedPhoneStart = mManualStartPhoneTs;
+        if (!mManualStartFromWatch && consumedPhoneStart > 0l && phoneStopTs > consumedPhoneStart) {
+            var phoneDurMs = (phoneStopTs - consumedPhoneStart).toNumber();
+            if (phoneDurMs < 550) {
+                manualAnalysisRecording = false;
+                manualAnalysisStartTimerMs = 0;
+                mLastConsumedStartTs = consumedPhoneStart;
+                mManualStartPhoneTs = 0l;
+                mManualStartFromWatch = false;
+                WatchUi.requestUpdate();
+                return;
+            }
+            if (phoneDurMs <= 32000) {
                 startTimer = endTimer - phoneDurMs;
             }
         }
-        if (endTimer <= startTimer + 350) {
+        if (endTimer <= startTimer) {
             endTimer = nowT;
         }
-        if (notifyPhone && phoneStopTs <= 0l) {
-            mLastRemoteStopTs = Time.now().value().toLong() * 1000l + 3000l;
+        if ((endTimer - startTimer) < 550) {
+            manualAnalysisRecording = false;
+            manualAnalysisStartTimerMs = 0;
+            if (consumedPhoneStart > 0l) {
+                mLastConsumedStartTs = consumedPhoneStart;
+            }
+            mManualStartPhoneTs = 0l;
+            mManualStartFromWatch = false;
+            mLastLocalActionMs = nowT;
+            if (notifyPhone) {
+                enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
+            }
+            WatchUi.requestUpdate();
+            return;
+        }
+        if (consumedPhoneStart > 0l) {
+            mLastConsumedStartTs = consumedPhoneStart;
         }
         manualAnalysisRecording = false;
         manualAnalysisStartTimerMs = 0;
         mManualStartPhoneTs = 0l;
+        mManualStartFromWatch = false;
         mLastLocalActionMs = nowT;
         markUserActivity(true);
         safeVibrate([
@@ -1704,8 +1804,12 @@ class Archery101010WatchView extends WatchUi.View {
         if (!analysisMode || manualAnalysisRecording || phoneStartTs <= 0l || phoneStopTs <= phoneStartTs) {
             return;
         }
+        if (phoneStartTs == mLastConsumedStartTs) {
+            return;
+        }
         var durMs = (phoneStopTs - phoneStartTs).toNumber();
-        if (durMs < 550 || durMs > 28000 || mAnaCount < 6 || mAnaT == null) {
+        mLastConsumedStartTs = phoneStartTs;
+        if (durMs < 550 || durMs > 32000 || mAnaCount < 6 || mAnaT == null) {
             return;
         }
         var nowT = System.getTimer();
@@ -2776,12 +2880,28 @@ class Archery101010WatchView extends WatchUi.View {
             return;
         }
 
+        if (!isAutoShot && (endTimer - startTimer) < 550) {
+            if (notifyPhoneStopFallback) {
+                enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
+            }
+            WatchUi.requestUpdate();
+            return;
+        }
+
+        var winStartTimer = startTimer;
+        if (mLastAnaReleaseTimer > 0 && (endTimer - mLastAnaReleaseTimer) > 900 && (endTimer - mLastAnaReleaseTimer) < 30000) {
+            var minCleanTimer = mLastAnaReleaseTimer + 450;
+            if (minCleanTimer > winStartTimer && (endTimer - minCleanTimer) >= 650) {
+                winStartTimer = minCleanTimer;
+            }
+        }
+
         var count = 0;
         var maxWork = (mAnaSize <= 185) ? 145 : ((mAnaSize <= 385) ? 260 : 600);
         for (var i = 0; i < mAnaCount && count < maxWork; i++) {
             var idx = (mAnaIdx - 1 - i + mAnaSize) % mAnaSize;
             var st = mAnaT[idx];
-            if (st != null && st >= startTimer && st <= endTimer) {
+            if (st != null && st >= winStartTimer && st <= endTimer) {
                 count = count + 1;
             }
         }
@@ -2805,7 +2925,7 @@ class Archery101010WatchView extends WatchUi.View {
         for (var j = 0; j < mAnaCount && k >= 0; j++) {
             var rIdx = (mAnaIdx - 1 - j + mAnaSize) % mAnaSize;
             var rt = mAnaT[rIdx];
-            if (rt != null && rt >= startTimer && rt <= endTimer) {
+            if (rt != null && rt >= winStartTimer && rt <= endTimer) {
                 tsArr[k] = rt;
                 xs[k] = mAnaAx[rIdx];
                 ys[k] = mAnaAy[rIdx];
@@ -2821,6 +2941,7 @@ class Archery101010WatchView extends WatchUi.View {
         var effCount = findReleaseEffectiveCount([xs, ys, zs, gxs, gys, gzs], pks, tsArr, count, isAutoShot ? (startTimer + 9485) : 0);
         pks = null;
         var releaseTimer = (effCount < count) ? tsArr[effCount] : tsArr[effCount - 1];
+        mLastAnaReleaseTimer = releaseTimer;
         var faceRadiusCm = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr.equals("Compound")) ? 40.0 : 61.0)));
         var distCm = (distanceM * 100.0 > 1000.0) ? (distanceM * 100.0) : 1000.0;
 
@@ -3594,7 +3715,7 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     (:typecheck(false))
-    function applyCalibrationJsonString(calJson as Lang.String, nowTimer as Lang.Number, defaultLagMs as Lang.Number) as Void {
+    function applyCalibrationJsonString(calJson as Lang.String, nowTimer as Lang.Number, defaultLagMs as Lang.Number, phoneUpdatedAt as Lang.Long) as Void {
         if (calJson.length() == 0) {
             return;
         }
@@ -3616,11 +3737,14 @@ class Archery101010WatchView extends WatchUi.View {
         var nowEpochMs = Time.now().value().toLong() * 1000l;
         var reqZero = extractJsonLong(calJson, "\"calibrateZeroAt\":");
         if (reqZero != null && reqZero > 0l && reqZero != mLastCalibrateZeroTs) {
-            if (mLastCalibrateZeroTs == 0l && (nowEpochMs - reqZero) > 15000l) {
+            var zeroAgeMs = (phoneUpdatedAt > 0l) ? (phoneUpdatedAt - reqZero).abs() : (nowEpochMs - reqZero).abs();
+            if (mLastCalibrateZeroTs == 0l && zeroAgeMs > 15000l) {
                 mLastCalibrateZeroTs = reqZero;
-            } else if ((nowEpochMs - reqZero).abs() <= 20000l) {
+            } else if (zeroAgeMs <= 20000l) {
                 mLastCalibrateZeroTs = reqZero;
                 captureGarminZeroVecAndSync();
+            } else {
+                mLastCalibrateZeroTs = reqZero;
             }
         }
         if (!analysisMode) {
@@ -3628,35 +3752,64 @@ class Archery101010WatchView extends WatchUi.View {
         }
         var reqStart = extractJsonLong(calJson, "\"manualStartAt\":");
         var reqStop = extractJsonLong(calJson, "\"manualStopAt\":");
-        if (reqStart != null && reqStart > 0l && reqStart > mLastRemoteStartTs && (reqStop == null || reqStop < reqStart)) {
-            if ((nowEpochMs - reqStart) <= 30000l) {
-                mLastRemoteStartTs = reqStart;
-                startManualAnalysisWithPhoneTs(false, defaultLagMs, reqStart);
-            } else {
-                mLastRemoteStartTs = reqStart;
+        var isWatchOrigStart = (calJson.find("\"manualStartSource\":\"watch\"") != null);
+        if (!mManualBaselineSeeded && !manualAnalysisRecording) {
+            mManualBaselineSeeded = true;
+            if (isWatchOrigStart) {
+                if (reqStart != null && reqStart > 0l) {
+                    mLastRemoteStartTs = reqStart;
+                    mLastConsumedStartTs = reqStart;
+                }
+                if (reqStop != null && reqStop > 0l) {
+                    mLastRemoteStopTs = reqStop;
+                }
+                return;
+            }
+            if (reqStop != null && reqStop > 0l && (reqStart == null || reqStop >= reqStart)) {
+                var initStopAge = (phoneUpdatedAt > 0l) ? (phoneUpdatedAt - reqStop) : (nowEpochMs - reqStop);
+                if (initStopAge > 15000l) {
+                    mLastRemoteStopTs = reqStop;
+                    if (reqStart != null && reqStart > 0l) {
+                        mLastRemoteStartTs = reqStart;
+                        mLastConsumedStartTs = reqStart;
+                    }
+                    return;
+                }
+            } else if (reqStart != null && reqStart > 0l) {
+                var initStartAge = (phoneUpdatedAt > 0l) ? (phoneUpdatedAt - reqStart) : (nowEpochMs - reqStart);
+                if (initStartAge > 35000l) {
+                    mLastRemoteStartTs = reqStart;
+                    mLastConsumedStartTs = reqStart;
+                    return;
+                }
             }
         }
-        if (reqStop != null && reqStop > 0l && reqStop > mLastRemoteStopTs && (reqStart == null || reqStop >= reqStart)) {
-            if (mLastRemoteStopTs == 0l && (nowEpochMs - reqStop) > 10000l) {
-                mLastRemoteStopTs = reqStop;
-                if (reqStart != null && reqStart > mLastRemoteStartTs) {
-                    mLastRemoteStartTs = reqStart;
-                }
-            } else if ((nowEpochMs - reqStop) <= 20000l) {
-                mLastRemoteStopTs = reqStop;
-                if (reqStart != null && reqStart > mLastRemoteStartTs) {
-                    mLastRemoteStartTs = reqStart;
-                }
-                if (manualAnalysisRecording) {
-                    if (reqStart != null && reqStart > 0l && reqStop > reqStart) {
-                        mManualStartPhoneTs = reqStart;
-                    }
-                    stopManualAnalysisWithPhoneTs(false, defaultLagMs, reqStop);
-                } else if (reqStart != null && reqStart > 0l && reqStop > reqStart) {
-                    emitLateManualWindowFromPhone(reqStart, reqStop, defaultLagMs);
-                }
+        if (reqStart != null && reqStart > 0l && reqStart != mLastRemoteStartTs && reqStart != mLastConsumedStartTs && (reqStop == null || reqStop < reqStart)) {
+            var startAge = (phoneUpdatedAt > 0l) ? (phoneUpdatedAt - reqStart) : (nowEpochMs - reqStart);
+            mLastRemoteStartTs = reqStart;
+            if (isWatchOrigStart) {
+                mLastConsumedStartTs = reqStart;
+            } else if (startAge <= 35000l) {
+                startManualAnalysisWithPhoneTs(false, defaultLagMs, reqStart);
             } else {
-                mLastRemoteStopTs = reqStop;
+                mLastConsumedStartTs = reqStart;
+            }
+        }
+        if (reqStop != null && reqStop > 0l && reqStop != mLastRemoteStopTs && (reqStart == null || reqStop >= reqStart)) {
+            var stopAge = (phoneUpdatedAt > 0l) ? (phoneUpdatedAt - reqStop) : (nowEpochMs - reqStop);
+            mLastRemoteStopTs = reqStop;
+            if (reqStart != null && reqStart > 0l) {
+                mLastRemoteStartTs = reqStart;
+            }
+            if (manualAnalysisRecording) {
+                if (!mManualStartFromWatch && !isWatchOrigStart && reqStart != null && reqStart > 0l && reqStop > reqStart) {
+                    mManualStartPhoneTs = reqStart;
+                }
+                stopManualAnalysisWithPhoneTs(false, defaultLagMs, reqStop);
+            } else if (!isWatchOrigStart && stopAge <= 25000l && reqStart != null && reqStart > 0l && reqStop > reqStart && reqStart != mLastConsumedStartTs) {
+                emitLateManualWindowFromPhone(reqStart, reqStop, defaultLagMs);
+            } else if (reqStart != null && reqStart > 0l) {
+                mLastConsumedStartTs = reqStart;
             }
         }
     }
@@ -3707,6 +3860,7 @@ class Archery101010WatchView extends WatchUi.View {
             var fsCalJson = extractFsString(fields, "analysisCalibrationJson", "");
             var cloudLastCmdId = extractFsString(fields, "lastWatchCmdId", "");
             var calZeroTs = extractFsLong(fields, "calibrateZeroAt", 0l);
+            var fsUpdatedAt = extractFsLong(fields, "updatedAt", 0l);
 
             var hasEndArrowsField = false;
             var parsedEndArrows = [] as Lang.Array<Lang.String>;
@@ -3750,6 +3904,7 @@ class Archery101010WatchView extends WatchUi.View {
                     manualAnalysisRecording = false;
                     manualAnalysisStartTimerMs = 0;
                     mManualStartPhoneTs = 0l;
+                    mManualStartFromWatch = false;
                     syncHighFreqAccelerometer();
                 }
                 if (mPendingCmdQueue.size() == 0 && !mAwaitingPhoneSync && (mLastLocalActionMs == 0 || elapsedSinceLocal > 6000)) {
@@ -3763,33 +3918,32 @@ class Archery101010WatchView extends WatchUi.View {
 
             if (mPendingCmdQueue.size() > 0) {
                 flushNextQueuedCommand();
-                return;
-            }
-
-            var switchedToNewSession = (incomingSid.length() > 0 && currentSessionId.length() > 0 && !incomingSid.equals(currentSessionId));
-            if (switchedToNewSession) {
-                mAwaitingPhoneSync = false;
-                mLatestEnqueuedCmdId = "";
-                resetAllCounters(incomingSid);
-            } else if (incomingSid.length() > 0) {
-                currentSessionId = incomingSid;
-            }
-
-            // AUD-GAR-01: Never overwrite local arrow/score state while queue has items OR until cloud catches up to latest command
-            var cmdIdMatched = (mLatestEnqueuedCmdId.length() == 0) || cloudLastCmdId.equals(mLatestEnqueuedCmdId);
-            if (mAwaitingPhoneSync && cmdIdMatched) {
-                if ((fsArrows == arrowsCount && fsScore == totalScore && fsEnd == currentEnd) || fsArrows > arrowsCount) {
+            } else {
+                var switchedToNewSession = (incomingSid.length() > 0 && currentSessionId.length() > 0 && !incomingSid.equals(currentSessionId));
+                if (switchedToNewSession) {
                     mAwaitingPhoneSync = false;
+                    mLatestEnqueuedCmdId = "";
+                    resetAllCounters(incomingSid);
+                } else if (incomingSid.length() > 0) {
+                    currentSessionId = incomingSid;
                 }
-            }
 
-            var recentlyTapped = (nowTimer >= mLastLocalActionMs) && (elapsedSinceLocal < 3500);
-            if (!recentlyTapped && cmdIdMatched && !mAwaitingPhoneSync) {
-                arrowsCount = fsArrows;
-                totalScore = fsScore;
-                currentEnd = fsEnd;
-                if (hasEndArrowsField) {
-                    currentEndArrows = parsedEndArrows;
+                // AUD-GAR-01: Never overwrite local arrow/score state while queue has items OR until cloud catches up to latest command
+                var cmdIdMatched = (mLatestEnqueuedCmdId.length() == 0) || cloudLastCmdId.equals(mLatestEnqueuedCmdId);
+                if (mAwaitingPhoneSync && cmdIdMatched) {
+                    if ((fsArrows == arrowsCount && fsScore == totalScore && fsEnd == currentEnd) || fsArrows > arrowsCount) {
+                        mAwaitingPhoneSync = false;
+                    }
+                }
+
+                var recentlyTapped = (nowTimer >= mLastLocalActionMs) && (elapsedSinceLocal < 3500);
+                if (!recentlyTapped && cmdIdMatched && !mAwaitingPhoneSync) {
+                    arrowsCount = fsArrows;
+                    totalScore = fsScore;
+                    currentEnd = fsEnd;
+                    if (hasEndArrowsField) {
+                        currentEndArrows = parsedEndArrows;
+                    }
                 }
             }
 
@@ -3817,6 +3971,7 @@ class Archery101010WatchView extends WatchUi.View {
                     manualAnalysisRecording = false;
                     manualAnalysisStartTimerMs = 0;
                     mManualStartPhoneTs = 0l;
+                    mManualStartFromWatch = false;
                     mAutoQuietMs = 0;
                     mAutoPendingMs = 0;
                 }
@@ -3825,17 +3980,20 @@ class Archery101010WatchView extends WatchUi.View {
             // Top-level zero-gravity reference calibration fallback
             var nowEpochTop = Time.now().value().toLong() * 1000l;
             if (calZeroTs > 0l && calZeroTs != mLastCalibrateZeroTs) {
-                if (mLastCalibrateZeroTs == 0l && (nowEpochTop - calZeroTs) > 15000l) {
+                var topZeroAge = (fsUpdatedAt > 0l) ? (fsUpdatedAt - calZeroTs).abs() : (nowEpochTop - calZeroTs).abs();
+                if (mLastCalibrateZeroTs == 0l && topZeroAge > 15000l) {
                     mLastCalibrateZeroTs = calZeroTs;
-                } else if ((nowEpochTop - calZeroTs).abs() <= 20000l) {
+                } else if (topZeroAge <= 20000l) {
                     mLastCalibrateZeroTs = calZeroTs;
                     captureGarminZeroVecAndSync();
+                } else {
+                    mLastCalibrateZeroTs = calZeroTs;
                 }
             }
 
             // Clock-skew-immune Cloud Calibration & INICIO -> FINAL Window (with late-window recovery)
             if (fsCalJson.length() > 0) {
-                applyCalibrationJsonString(fsCalJson, nowTimer, 450);
+                applyCalibrationJsonString(fsCalJson, nowTimer, 450, fsUpdatedAt);
             }
 
             syncHighFreqAccelerometer();
@@ -4086,6 +4244,8 @@ class Archery101010WatchView extends WatchUi.View {
         var aBtnW = (statBoxW - aGap) / 2;
         var aBtnH = isMono ? (isCompactMono ? 25 : 28) : (36.0 * s).toNumber();
         var aRad = isMono ? 5 : (10.0 * s).toNumber();
+        lastAnaRowY = aRowY;
+        lastAnaBtnH = aBtnH;
 
         var startBtnX = cx - (statBoxW / 2);
         var startInv = isMono && !manualAnalysisRecording;
@@ -5331,7 +5491,7 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
                 return true;
             }
         } else if (mView.screenIdx == 1 && mView.analysisMode) {
-            if (ty >= (114.0 * s) && ty <= (162.0 * s)) {
+            if (ty >= (mView.lastAnaRowY - 6) && ty <= (mView.lastAnaRowY + mView.lastAnaBtnH + 8)) {
                 if (tx < (cx - (2.5 * s))) {
                     mView.startManualAnalysis(true);
                     return true;

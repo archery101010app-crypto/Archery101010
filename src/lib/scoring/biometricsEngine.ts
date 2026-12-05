@@ -87,7 +87,7 @@ export type WatchCommandMessage =
       avgHeartRateBpm?: number;
       maxHeartRateBpm?: number;
     }
-  | { type: "TOGGLE_AUTO_DETECT"; enabled: boolean; sensitivityLevel?: 0 | 1 | 2 }
+  | { type: "TOGGLE_AUTO_DETECT"; enabled: boolean; sensitivityLevel?: 0 | 1 | 2; source?: string }
   | { type: "ANALYSIS_SHOT"; analysisShotJson: string; heartRateBpm?: number }
   | { type: "ANALYSIS_MANUAL_START"; ts?: number; source?: string }
   | { type: "ANALYSIS_MANUAL_STOP"; ts?: number; source?: string }
@@ -141,6 +141,7 @@ const WATCH_CLIENT_SESSION_KEY = "archery_watch_client_session_v2";
 const WATCH_CLIENT_DEVICE_ID_KEY = "archery_watch_client_device_id";
 const PENDING_WATCH_CMDS_SESSION_KEY = "archery_pending_watch_cmds";
 const PENDING_WATCH_CMD_TTL_MS = 60_000;
+export const PENDING_ANALYSIS_SHOT_TTL_MS = 2 * 60 * 60 * 1000; // 2h TTL for queued offline round shots & zero-cal vectors
 const WATCH_PAIRING_OPEN_MS = 14 * 60 * 1000;
 const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
 const PAIRING_CODE_RE = /^[0-9]{3}$/;
@@ -481,6 +482,7 @@ export function getSessionActiveKcal(session: any, userProfile?: any): number {
 // ============================================================================
 
 const watchCommandListeners = new Set<(msg: WatchCommandMessage) => void>();
+const analysisCommandListeners = new Set<(msg: WatchCommandMessage) => void>();
 const seenNativeCmdIds = new Set<string>();
 const pendingWatchCommands: WatchCommandPayload[] = [];
 const watchStatusListeners = new Set<(status: WatchConnectionStatus) => void>();
@@ -594,13 +596,25 @@ function getWatchCmdTimestampMs(cmd: WatchCommandPayload): number {
   return Number.isFinite(rawTs) && rawTs > 0 ? rawTs : 0;
 }
 
+function isAnalysisOnlyWatchCmd(cmd: { type?: string } | null | undefined): boolean {
+  const t = String(cmd?.type || "");
+  return t === "ANALYSIS_SHOT" || t === "ANALYSIS_SHOT_DATA" || t === "ANALYSIS_ZERO_VECTOR";
+}
+
+export function getPendingWatchCmdTtlMs(cmd: { type?: string } | null | undefined): number {
+  if (isAnalysisOnlyWatchCmd(cmd)) {
+    return PENDING_ANALYSIS_SHOT_TTL_MS;
+  }
+  return PENDING_WATCH_CMD_TTL_MS;
+}
+
 function persistPendingWatchCommandsToSession(): void {
   if (typeof window === "undefined") return;
   try {
     const now = Date.now();
     for (let i = pendingWatchCommands.length - 1; i >= 0; i--) {
       const ts = getWatchCmdTimestampMs(pendingWatchCommands[i]);
-      if (!ts || now - ts >= PENDING_WATCH_CMD_TTL_MS) {
+      if (!ts || now - ts >= getPendingWatchCmdTtlMs(pendingWatchCommands[i])) {
         pendingWatchCommands.splice(i, 1);
       }
     }
@@ -633,7 +647,7 @@ function rehydratePendingWatchCommandsFromSession(): void {
         continue;
       }
       const ts = getWatchCmdTimestampMs(item as WatchCommandPayload);
-      if (!ts || now - ts >= PENDING_WATCH_CMD_TTL_MS) {
+      if (!ts || now - ts >= getPendingWatchCmdTtlMs(item as WatchCommandPayload)) {
         mutated = true;
         continue;
       }
@@ -697,6 +711,10 @@ function dispatchWatchCommandInternal(jsonOrObj: any): string {
         bufferIncomingWatchCommand(parsed);
       }
       return "DELIVERED";
+    }
+
+    if (isAnalysisOnlyWatchCmd(parsed) && analysisCommandListeners.size === 0) {
+      bufferIncomingWatchCommand(parsed);
     }
 
     watchCommandListeners.forEach((listener) => {
@@ -1807,7 +1825,7 @@ function schedulePhoneCloudWatchPush(snapshot: BiometricSessionSnapshot): void {
   lastPushedSessionActive = nextSessionActive;
   lastPushedSessionId = nextSessionId;
 
-  const nextCalSig = `${Boolean(snapshot.analysisMode)}|${snapshot.analysisCalibrationJson || ""}`;
+  const nextCalSig = `${Boolean(snapshot.analysisMode)}|${Boolean(snapshot.autoDetectEnabled)}|${snapshot.analysisCalibrationJson || ""}`;
   const calChanged = nextCalSig !== lastPushedAnalysisCalSig;
   if (calChanged) {
     lastPushedAnalysisCalSig = nextCalSig;
@@ -2209,8 +2227,20 @@ export async function connectWatchClientToPairingCode(
  * Broadcasts or persists Smartwatch state updates so open smartwatches (Wear OS, Connect IQ, WatchOS, Web Watch)
  * and the main session view stay synchronized with zero latency.
  */
-export function publishWatchState(snapshot: BiometricSessionSnapshot): void {
+let lastPublishedWatchUpdatedAt = 0;
+
+export function publishWatchState(rawSnapshot: BiometricSessionSnapshot): void {
   if (typeof window === "undefined") return;
+  const monotonicNow = Math.max(
+    Date.now(),
+    Number(rawSnapshot.updatedAt) || 0,
+    lastPublishedWatchUpdatedAt + 1
+  );
+  lastPublishedWatchUpdatedAt = monotonicNow;
+  const snapshot: BiometricSessionSnapshot = {
+    ...rawSnapshot,
+    updatedAt: monotonicNow
+  };
   const serialized = JSON.stringify(snapshot);
   try {
     localStorage.setItem(WATCH_STORAGE_KEY, serialized);
@@ -2463,9 +2493,11 @@ export function sendWatchCommand(cmd: WatchCommandMessage): void {
 }
 
 export function subscribeWatchMessages(
-  onMessage: (msg: WatchCommandMessage) => void
+  onMessage: (msg: WatchCommandMessage) => void,
+  options?: { handlesAnalysis?: boolean }
 ): () => void {
   if (typeof window === "undefined") return () => {};
+  const handlesAnalysis = Boolean(options?.handlesAnalysis);
 
   let channel: BroadcastChannel | null = null;
   try {
@@ -2473,7 +2505,11 @@ export function subscribeWatchMessages(
       channel = new BroadcastChannel(WATCH_CHANNEL_NAME);
       channel.onmessage = (ev) => {
         if (ev?.data && ev.data.type) {
-          onMessage(ev.data as WatchCommandMessage);
+          const incoming = ev.data as WatchCommandPayload;
+          if (isAnalysisOnlyWatchCmd(incoming) && analysisCommandListeners.size === 0) {
+            bufferIncomingWatchCommand(incoming);
+          }
+          onMessage(incoming);
         }
       };
     }
@@ -2489,6 +2525,9 @@ export function subscribeWatchMessages(
       try {
         const parsed = JSON.parse(e.newValue) as WatchCommandPayload;
         if (parsed && parsed.type) {
+          if (isAnalysisOnlyWatchCmd(parsed) && analysisCommandListeners.size === 0) {
+            bufferIncomingWatchCommand(parsed);
+          }
           onMessage(parsed);
         }
       } catch {}
@@ -2499,29 +2538,32 @@ export function subscribeWatchMessages(
 
   // Register listener in the multi-subscriber Set (never overwrites or deletes other subscribers)
   watchCommandListeners.add(onMessage);
+  if (handlesAnalysis) {
+    analysisCommandListeners.add(onMessage);
+  }
   ensureGlobalNativeWatchDispatcher();
   (window as any).__archeryWatchListenerReady = watchCommandListeners.size > 0;
 
-  // Rehydrate & immediately flush any non-expired (< 60_000ms) commands buffered before this listener mounted
+  // Rehydrate & immediately flush any non-expired commands buffered before this listener mounted.
+  // Preserve 2h ANALYSIS_SHOT / ANALYSIS_ZERO_VECTOR items until an Analysis-capable subscriber mounts!
   rehydratePendingWatchCommandsFromSession();
   if (pendingWatchCommands.length > 0 && watchCommandListeners.size > 0) {
     const now = Date.now();
     const buffered = pendingWatchCommands.splice(0, pendingWatchCommands.length);
-    let deliveredToActiveListener = false;
     buffered.forEach((cmd) => {
       const ts = getWatchCmdTimestampMs(cmd);
-      if (ts && now - ts < PENDING_WATCH_CMD_TTL_MS) {
-        try {
-          onMessage(cmd);
-          deliveredToActiveListener = true;
-        } catch {}
+      if (!ts || now - ts >= getPendingWatchCmdTtlMs(cmd)) {
+        return;
       }
-    });
-    if (deliveredToActiveListener || pendingWatchCommands.length === 0) {
+      if (isAnalysisOnlyWatchCmd(cmd) && !handlesAnalysis) {
+        pendingWatchCommands.push(cmd);
+        return;
+      }
       try {
-        sessionStorage.removeItem(PENDING_WATCH_CMDS_SESSION_KEY);
+        onMessage(cmd);
       } catch {}
-    }
+    });
+    persistPendingWatchCommandsToSession();
   }
 
   // Notify native Android / iOS bridges that JS listener is ready and flush any natively queued commands
@@ -2542,6 +2584,7 @@ export function subscribeWatchMessages(
   return () => {
     window.removeEventListener("storage", handleStorage);
     watchCommandListeners.delete(onMessage);
+    analysisCommandListeners.delete(onMessage);
     if (typeof window !== "undefined") {
       (window as any).__archeryWatchListenerReady = watchCommandListeners.size > 0;
       if (watchCommandListeners.size === 0) {

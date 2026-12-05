@@ -58,10 +58,13 @@ const {
 } = await import("../src/lib/scoring/shotAnalysisEngine.ts");
 
 const {
+  PENDING_ANALYSIS_SHOT_TTL_MS,
   buildPhoneCloudSessionFields,
   computeWatchOwnerHash,
   generateWatchSessionToken,
-  shouldAcceptCloudWatchHeartRate
+  getPendingWatchCmdTtlMs,
+  shouldAcceptCloudWatchHeartRate,
+  subscribeWatchMessages
 } = await import("../src/lib/scoring/biometricsEngine.ts");
 
 const {
@@ -1891,6 +1894,399 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
     assert.ok(
       miniWatchSrc.includes("iosAccelSign"),
       "SmartwatchMiniApp.tsx must normalize iOS WebKit DeviceMotionEvent acceleration sign"
+    );
+  });
+
+  it("rejects sub-550ms accidental INICIO -> FINAL double-taps without fabricating 10s pre-INICIO shots", () => {
+    const preHistoryStart = baseEpochMs - 4000;
+    const manualStart = baseEpochMs + 6100;
+    const accidentalDoubleTapEnd = manualStart + 320; // 320ms < 550ms minimum manual window
+    const bufferWithPriorShot = sampleCanonicalOlympicShot(
+      makeUniformTimestamps(preHistoryStart, accidentalDoubleTapEnd, 20)
+    );
+
+    const rejected = analyzeImuShotWindow({
+      shotNumber: 2,
+      samples: bufferWithPriorShot,
+      manualStartTimestampMs: manualStart,
+      releaseTimestampMs: accidentalDoubleTapEnd,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT"
+    });
+    assert.equal(
+      rejected,
+      null,
+      "Sub-550ms manual double-tap must return null instead of falling back to 10s pre-INICIO history"
+    );
+
+    const subBoundary = analyzeImuShotWindow({
+      shotNumber: 2,
+      samples: bufferWithPriorShot,
+      manualStartTimestampMs: manualStart,
+      releaseTimestampMs: manualStart + 549,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT"
+    });
+    assert.equal(subBoundary, null, "549ms manual window must be rejected cleanly");
+
+    const validBoundaryStart = baseEpochMs + 2800;
+    const validBoundaryEnd = baseEpochMs + 6300;
+    const accepted = analyzeImuShotWindow({
+      shotNumber: 2,
+      samples: sampleCanonicalOlympicShot(makeUniformTimestamps(validBoundaryStart, validBoundaryEnd, 20)),
+      manualStartTimestampMs: validBoundaryStart,
+      releaseTimestampMs: validBoundaryEnd,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT"
+    });
+    assert.ok(accepted, "Valid >= 550ms manual window must reconstruct cleanly");
+  });
+
+  it("isolates rapid consecutive manual shots via minWindowStartTimestampMs and defaults instant-FINAL followThroughPct to 92", () => {
+    // Shot #1 releases at baseEpochMs + 6200 with strong recoil shock; Shot #2 happens right after.
+    const shot1Samples = sampleCanonicalOlympicShot(
+      makeUniformTimestamps(baseEpochMs, baseEpochMs + 6600, 20)
+    ).map((s) =>
+      s.t >= baseEpochMs + 6200 && s.t <= baseEpochMs + 6350
+        ? { ...s, ax: s.ax + 14.0, az: s.az - 11.0, gy: 3.4, gz: -2.8 }
+        : s
+    );
+
+    const shot2OffsetMs = 6300;
+    const shot2CleanSamples = sampleCanonicalOlympicShot(
+      makeUniformTimestamps(baseEpochMs, baseEpochMs + 6200, 20)
+    ).map((s) => ({
+      ...s,
+      t: s.t + shot2OffsetMs
+    }));
+
+    const combinedStream = [
+      ...shot1Samples.filter((s) => s.t < baseEpochMs + shot2OffsetMs + 350),
+      ...shot2CleanSamples.filter((s) => s.t >= baseEpochMs + shot2OffsetMs + 350)
+    ];
+
+    const shot1ReleaseMs = baseEpochMs + 6200;
+    const shot2StartMs = baseEpochMs + 6300; // Overlaps Shot #1 recoil if unclamped
+    const shot2InstantFinalMs = baseEpochMs + shot2OffsetMs + 6200; // Pressed right at release (0 post-80ms samples)
+
+    const isolatedShot2 = analyzeImuShotWindow({
+      shotNumber: 2,
+      samples: combinedStream,
+      manualStartTimestampMs: shot2StartMs,
+      minWindowStartTimestampMs: shot1ReleaseMs + 450,
+      releaseTimestampMs: shot2InstantFinalMs,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT"
+    });
+    const standaloneShot2 = analyzeImuShotWindow({
+      shotNumber: 2,
+      samples: shot2CleanSamples,
+      manualStartTimestampMs: shot2OffsetMs + baseEpochMs + 350,
+      releaseTimestampMs: shot2InstantFinalMs,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT"
+    });
+
+    assert.ok(isolatedShot2 && standaloneShot2, "Consecutive Shot #2 must reconstruct cleanly");
+    assert.equal(
+      isolatedShot2.followThroughPct,
+      92,
+      "Instant FINAL right at release (<2 post-80ms samples) must default followThroughPct to 92 across Web/WearOS/watchOS/CIQ"
+    );
+    assert.ok(
+      Math.abs(isolatedShot2.aimSeconds - standaloneShot2.aimSeconds) <= 0.15,
+      `Shot #1 recoil bled into Shot #2 aimSeconds: ${isolatedShot2.aimSeconds} vs ${standaloneShot2.aimSeconds}`
+    );
+    assert.equal(isolatedShot2.stabilityPct, standaloneShot2.stabilityPct);
+  });
+
+  it("preserves queued ANALYSIS_SHOT commands for 2h in biometricsEngine and enforces manual single-consumption + clock-skew safety across all platforms", () => {
+    assert.equal(PENDING_ANALYSIS_SHOT_TTL_MS, 2 * 60 * 60 * 1000);
+    assert.equal(getPendingWatchCmdTtlMs({ type: "ANALYSIS_SHOT" }), 2 * 60 * 60 * 1000);
+    assert.equal(getPendingWatchCmdTtlMs({ type: "ANALYSIS_SHOT_DATA" }), 2 * 60 * 60 * 1000);
+    assert.equal(getPendingWatchCmdTtlMs({ type: "ANALYSIS_ZERO_VECTOR" }), 2 * 60 * 60 * 1000);
+    assert.equal(getPendingWatchCmdTtlMs({ type: "ANALYSIS_MANUAL_START" }), 60_000);
+    assert.equal(getPendingWatchCmdTtlMs({ type: "ANALYSIS_MANUAL_STOP" }), 60_000);
+    assert.equal(getPendingWatchCmdTtlMs({ type: "INCREMENT_ARROW" }), 60_000);
+
+    const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf8");
+    assert.ok(
+      rulesSrc.includes("'analysisShots'") && rulesSrc.includes("'avgReleaseJumpCm'"),
+      "firestore.rules must keep the deployed sessions.biometrics analysis whitelist the client writes against"
+    );
+
+    const analysisViewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/analysis/AnalysisView.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      !analysisViewSrc.includes("Number(msg.ts) > 0 ? Number(msg.ts) : Date.now()") &&
+        analysisViewSrc.includes('bowWrist: calibration.bowWrist === "RIGHT" ? "right" : "left"'),
+      "AnalysisView.tsx must stamp manualStartAt/manualStopAt in phone clock domain and normalize persisted biometrics.bowWrist"
+    );
+
+    const miniWatchSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/watch/SmartwatchMiniApp.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      miniWatchSrc.includes("lastConsumedPhoneStartRef") &&
+        miniWatchSrc.includes("applyRemoteManualStart") &&
+        miniWatchSrc.includes("applyRemoteManualStop"),
+      "SmartwatchMiniApp.tsx must unify remote manual INICIO/FINAL handling with single-consumption guards"
+    );
+
+    const wearSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/wear/src/main/java/com/archery101010/app/WearMainActivity.java"),
+      "utf8"
+    );
+    assert.ok(
+      wearSrc.includes("lastConsumedPhoneStartTs") &&
+        wearSrc.includes("applyPhoneManualCalibrationWindow") &&
+        wearSrc.includes("manualStartFromWatch"),
+      "WearMainActivity.java must enforce single-consumption and phone-clock staleness checks on manual windows"
+    );
+
+    const androidBridgeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/app/src/main/java/com/archery101010/app/MainActivity.java"),
+      "utf8"
+    );
+    assert.ok(
+      androidBridgeSrc.includes('calObj.remove("manualStartAt")') &&
+        androidBridgeSrc.includes('calObj.remove("manualStopAt")'),
+      "Android MainActivity cached snapshot must strip manualStartAt/manualStopAt on watch ANALYSIS_SHOT / ANALYSIS_MANUAL_STOP"
+    );
+
+    const watchOsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/WatchApp/Archery101010WatchApp.swift"),
+      "utf8"
+    );
+    assert.ok(
+      watchOsSrc.includes("lastConsumedPhoneStartTs") &&
+        watchOsSrc.includes("manualStartFromWatch") &&
+        watchOsSrc.includes("hasSeededManualBaseline"),
+      "watchOS app must enforce single-consumption and clock-skew-safe manual window guards"
+    );
+
+    const iosBridgeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios/App/App/ArcheryWatchSessionManager.swift"),
+      "utf8"
+    );
+    assert.ok(
+      iosBridgeSrc.includes("isEphemeralManualCmd") &&
+        iosBridgeSrc.includes("stripManualWindowFromCalibration"),
+      "iOS WatchSessionManager must never queue ephemeral manual start/stop into transferUserInfo and must strip completed manual windows"
+    );
+
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    assert.ok(
+      ciqSrc.includes("mLastConsumedStartTs") &&
+        ciqSrc.includes("mManualStartFromWatch") &&
+        ciqSrc.includes("mManualBaselineSeeded") &&
+        !ciqSrc.includes("Time.now().value().toLong() * 1000l + 3000l"),
+      "Garmin CIQ app must never mix watch RTC into phone manualStartAt/manualStopAt watermarks and must guard single consumption"
+    );
+  });
+
+  it("retains buffered ANALYSIS_SHOT and ANALYSIS_ZERO_VECTOR across non-Analysis subscribers until AnalysisView mounts", () => {
+    interface MockWatchWindow {
+      addEventListener: (type: string, cb: unknown) => void;
+      removeEventListener: (type: string, cb: unknown) => void;
+      __onNativeWatchMessage?: (payload: string) => string;
+      __archeryWatchListenerReady?: boolean;
+    }
+    const g = globalThis as unknown as {
+      window?: MockWatchWindow;
+      sessionStorage?: Storage;
+    };
+    const prevWin = g.window;
+    const prevSess = g.sessionStorage;
+
+    const memSession = new Map<string, string>();
+    const mockSessionStorage = {
+      getItem: (k: string) => (memSession.has(k) ? memSession.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        memSession.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        memSession.delete(k);
+      },
+      clear: () => memSession.clear(),
+      key: (i: number) => Array.from(memSession.keys())[i] ?? null,
+      get length() {
+        return memSession.size;
+      }
+    } as Storage;
+
+    const mockWindow: MockWatchWindow = {
+      addEventListener() {},
+      removeEventListener() {}
+    };
+
+    g.sessionStorage = mockSessionStorage;
+    g.window = mockWindow;
+
+    try {
+      const scoringReceived: string[] = [];
+      const modalReceived: string[] = [];
+      const analysisReceived: string[] = [];
+
+      // 1. ScoringView (non-analysis subscriber) mounts first
+      const unsubScoring = subscribeWatchMessages((msg) => {
+        scoringReceived.push(msg.type);
+      });
+      assert.equal(typeof mockWindow.__onNativeWatchMessage, "function");
+      assert.ok(mockWindow.__onNativeWatchMessage);
+
+      const now = Date.now();
+      mockWindow.__onNativeWatchMessage(
+        JSON.stringify({
+          type: "INCREMENT_ARROW",
+          delta: 1,
+          cmdId: `test-inc-${now}`,
+          _ts: now
+        })
+      );
+      mockWindow.__onNativeWatchMessage(
+        JSON.stringify({
+          type: "ANALYSIS_SHOT",
+          analysisShotJson: '{"v":1,"id":"SHOT-BUF-1","n":1,"ts":1730000111000}',
+          cmdId: `test-shot-${now}`,
+          _ts: now
+        })
+      );
+      mockWindow.__onNativeWatchMessage(
+        JSON.stringify({
+          type: "ANALYSIS_ZERO_VECTOR",
+          zeroGravityVec: [0.1, 9.75, 0.8],
+          cmdId: `test-zero-${now}`,
+          _ts: now
+        })
+      );
+
+      assert.deepEqual(scoringReceived, ["INCREMENT_ARROW", "ANALYSIS_SHOT", "ANALYSIS_ZERO_VECTOR"]);
+      assert.ok(
+        memSession.has("archery_pending_watch_cmds"),
+        "ANALYSIS_SHOT & ANALYSIS_ZERO_VECTOR must remain persisted in sessionStorage when no Analysis subscriber is mounted"
+      );
+      unsubScoring();
+
+      // 2. Another non-Analysis subscriber (e.g., SmartwatchMiniApp modal on Home) mounts and unmounts
+      const unsubModal = subscribeWatchMessages((msg) => {
+        modalReceived.push(msg.type);
+      });
+      assert.deepEqual(
+        modalReceived,
+        [],
+        "Non-analysis subscriber must not drain buffered ANALYSIS_SHOT / ANALYSIS_ZERO_VECTOR items"
+      );
+      assert.ok(
+        memSession.has("archery_pending_watch_cmds"),
+        "Buffered ANALYSIS_SHOT must still remain in sessionStorage after modal mount"
+      );
+      unsubModal();
+
+      // 3. AnalysisView mounts with { handlesAnalysis: true } -> receives both buffered items once and drains buffer
+      const unsubAnalysis = subscribeWatchMessages(
+        (msg) => {
+          analysisReceived.push(msg.type);
+        },
+        { handlesAnalysis: true }
+      );
+      assert.deepEqual(analysisReceived, ["ANALYSIS_SHOT", "ANALYSIS_ZERO_VECTOR"]);
+      assert.equal(
+        memSession.has("archery_pending_watch_cmds"),
+        false,
+        "sessionStorage buffer must clear once AnalysisView consumes buffered ANALYSIS_SHOT / ANALYSIS_ZERO_VECTOR"
+      );
+      unsubAnalysis();
+    } finally {
+      g.window = prevWin;
+      g.sessionStorage = prevSess;
+    }
+  });
+
+  it("prevents watch manual start/stop echo loops, auto-vs-manual double shots, and headless screen-off stale windows", () => {
+    const analysisViewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/analysis/AnalysisView.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      analysisViewSrc.includes('setManualStartSource("watch")') &&
+        analysisViewSrc.includes('setManualStartSource("phone")') &&
+        analysisViewSrc.includes('msgSourceStr === "phone_manual"') &&
+        analysisViewSrc.includes("{ handlesAnalysis: true }") &&
+        !analysisViewSrc.includes("const phoneStop = Date.now();\n        setManualStopAt(phoneStop);"),
+      "AnalysisView.tsx must tag manualStartSource, ignore same-tab phone_manual echoes, and never echo manualStopAt back on watch ANALYSIS_MANUAL_STOP"
+    );
+
+    const miniWatchSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/watch/SmartwatchMiniApp.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      miniWatchSrc.includes('parsed?.manualStartSource === "watch"') &&
+        miniWatchSrc.includes('source === "watch_manual"') &&
+        miniWatchSrc.includes("pendingShotRef.current.active = false"),
+      "SmartwatchMiniApp.tsx must ignore watch-originated manual start echoes and clear pending auto shots on manual start"
+    );
+
+    const wearDataServiceSrc = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "android/app/src/main/java/com/archery101010/app/WearDataLayerService.java"
+      ),
+      "utf8"
+    );
+    assert.ok(
+      wearDataServiceSrc.includes('calObj.remove("manualStartAt")') &&
+        wearDataServiceSrc.includes('calObj.remove("manualStopAt")') &&
+        wearDataServiceSrc.includes('existingCal.remove("manualStartAt")'),
+      "Headless WearDataLayerService.java must strip completed and expired manualStartAt/manualStopAt from cached snapshots"
+    );
+
+    const wearMainSrc = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "android/wear/src/main/java/com/archery101010/app/WearMainActivity.java"
+      ),
+      "utf8"
+    );
+    assert.ok(
+      wearMainSrc.includes("boolean isWatchOriginatedStart") &&
+        wearMainSrc.includes('"watch".equals(cal.optString("manualStartSource", ""))') &&
+        !wearMainSrc.includes("lastHandledManualStopAt = endMs;"),
+      "WearMainActivity.java must block watch-originated manual start echoes and keep lastHandledManualStopAt strictly in phone clock domain"
+    );
+
+    const watchOsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/WatchApp/Archery101010WatchApp.swift"),
+      "utf8"
+    );
+    assert.ok(
+      watchOsSrc.includes("let autoOn = autoDetectEnabled && !manualRecActive") &&
+        watchOsSrc.includes('let isWatchOriginatedStart = (calObj["manualStartSource"] as? String) == "watch"') &&
+        !watchOsSrc.includes("lastHandledStopAt = endMs"),
+      "watchOS app must disable auto-detection while manualAnalysisRecording is active and ignore watch-originated manual start echoes"
+    );
+
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    assert.ok(
+      ciqSrc.includes("isWatchOrigStart") &&
+        ciqSrc.includes("mAutoPendingMs = 0;") &&
+        ciqSrc.includes("lastAnaRowY"),
+      "Garmin CIQ app must ignore watch-originated manual start echoes, reset auto-detector state on manual start, and use exact button touch hitboxes"
     );
   });
 });

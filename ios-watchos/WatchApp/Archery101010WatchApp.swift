@@ -98,7 +98,13 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     @Published var hrSensorStatus: String = "idle"
     @Published var autoDetectEnabled: Bool = false
     @Published var analysisMode: Bool = false
-    @Published var manualAnalysisRecording: Bool = false
+    @Published var manualAnalysisRecording: Bool = false {
+        didSet {
+            imuLock.lock()
+            isManualRecordingOnImuQueue = manualAnalysisRecording
+            imuLock.unlock()
+        }
+    }
     @Published var manualAnalysisElapsedSec: Double = 0.0
     @Published var lastAnalysisStabPct: Int = 0
     @Published var sensitivityLevel: Int = 1 // 0: BAJA/LOW, 1: MEDIA/MED, 2: ALTA/HIGH
@@ -129,9 +135,13 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     private var manualAnalysisStartMs: Int64 = 0
     private var manualStartPhoneTs: Int64 = 0
+    private var manualStartFromWatch: Bool = false
     private var manualTimer: Timer?
     private var lastHandledStartAt: Int64 = 0
     private var lastHandledStopAt: Int64 = 0
+    private var lastConsumedPhoneStartTs: Int64 = 0
+    private var hasSeededManualBaseline: Bool = false
+    private var lastAnalysisReleaseMs: Int64 = 0
     private var lastHandledCalibrateAt: Int64 = 0
 
     var isSpanish: Bool {
@@ -244,6 +254,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     private var peakTimesMs: [Int64] = []
 
     // Post-release 220ms follow-through verification (100% IMU)
+    private var isManualRecordingOnImuQueue: Bool = false
     private var pendingShotActive: Bool = false
     private var pendingShotStartMs: Int64 = 0
     private var pendingFollowN: Int = 0
@@ -393,6 +404,13 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         seenHrSampleIds.removeAll()
         heartRateAnchor = nil
         lastAnalysisStabPct = 0
+        lastAnalysisReleaseMs = 0
+        manualAnalysisRecording = false
+        manualStartFromWatch = false
+        manualAnalysisStartMs = 0
+        manualStartPhoneTs = 0
+        manualTimer?.invalidate()
+        manualTimer = nil
         scorepadHintText = ""
         imuLock.lock()
         accelCandidateStepT.removeAll()
@@ -708,9 +726,10 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             latestGyroRad = activeGyro
             lastGyroMs = nowMs
         }
+        let manualRecActive = isManualRecordingOnImuQueue
         imuLock.unlock()
 
-        let autoOn = autoDetectEnabled
+        let autoOn = autoDetectEnabled && !manualRecActive
         let sens = sensitivityLevel
 
         // Gait / bow-carry cadence lock
@@ -1753,6 +1772,12 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                     if let d = node["doubleValue"] as? Double { return Int(round(d)) }
                     return fallback
                 }
+                func fsInt64(_ key: String, _ fallback: Int64) -> Int64 {
+                    guard let node = fields[key] as? [String: Any] else { return fallback }
+                    if let s = node["integerValue"] as? String, let n = Int64(s) { return n }
+                    if let d = node["doubleValue"] as? Double, d.isFinite { return Int64(d) }
+                    return fallback
+                }
                 func fsDouble(_ key: String, _ fallback: Double) -> Double {
                     guard let node = fields[key] as? [String: Any] else { return fallback }
                     if let d = node["doubleValue"] as? Double { return d }
@@ -1801,8 +1826,9 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                     let fsAnalysis = fsBool("analysisMode", ptStr == "Análisis")
                     let fsAuto = fsBool("autoDetectEnabled", self.autoDetectEnabled)
                     let calJson = ((fields["analysisCalibrationJson"] as? [String: Any])?["stringValue"] as? String) ?? ""
+                    let fsUpdatedAt = fsInt64("updatedAt", 0)
 
-                    let remoteSig = "\(sessionActive ? 1 : 0)|\(incomingSid)|\(fsArrows)|\(fsScore)|\(fsEnd)|\(endArrowsJoined)|\(fsDistM)|\(fsPerEnd)|\(fsEnds)|\(fsSens)"
+                    let remoteSig = "\(sessionActive ? 1 : 0)|\(incomingSid)|\(fsArrows)|\(fsScore)|\(fsEnd)|\(endArrowsJoined)|\(fsDistM)|\(fsPerEnd)|\(fsEnds)|\(fsSens)|\(fsAnalysis ? 1 : 0)|\(fsAuto ? 1 : 0)|\(calJson)"
                     if self.lastRemoteStateSig.isEmpty {
                         self.lastRemoteStateSig = remoteSig
                     } else if self.lastRemoteStateSig != remoteSig {
@@ -1873,7 +1899,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                     }
 
                     if !calJson.isEmpty {
-                        self.applyCalibrationJson(calJson, nowMs: nowMs)
+                        self.applyCalibrationJson(calJson, nowMs: nowMs, phoneUpdatedAtMs: fsUpdatedAt, defaultLagMs: 350)
                     }
 
                     let cloudWalk = Double(fsInt("distanceWalkedM", 0))
@@ -1900,7 +1926,12 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     // MARK: - Analysis Mode & Shot Recording
 
-    private func applyCalibrationJson(_ calJson: String, nowMs: Int64) {
+    private func applyCalibrationJson(
+        _ calJson: String,
+        nowMs: Int64,
+        phoneUpdatedAtMs: Int64 = 0,
+        defaultLagMs: Int64 = 0
+    ) {
         guard !calJson.isEmpty,
               let calData = calJson.data(using: .utf8),
               let calObj = try? JSONSerialization.jsonObject(with: calData) as? [String: Any] else {
@@ -1927,50 +1958,94 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
         let reqStart = (calObj["manualStartAt"] as? Int64) ?? Int64((calObj["manualStartAt"] as? Double) ?? 0)
         let reqStop = (calObj["manualStopAt"] as? Int64) ?? Int64((calObj["manualStopAt"] as? Double) ?? 0)
+        let isWatchOriginatedStart = (calObj["manualStartSource"] as? String) == "watch"
         let reqCal = (calObj["calibrateZeroAt"] as? Int64) ?? Int64((calObj["calibrateZeroAt"] as? Double) ?? 0)
 
-        if reqCal > 0 && reqCal != lastHandledCalibrateAt && abs(nowMs - reqCal) <= 20_000 {
-            if lastHandledCalibrateAt == 0 && (nowMs - reqCal) > 12_000 {
+        if reqCal > 0 && reqCal != lastHandledCalibrateAt {
+            let calFresh = phoneUpdatedAtMs > 0 ? (phoneUpdatedAtMs - reqCal) <= 20_000 : abs(nowMs - reqCal) <= 20_000
+            if lastHandledCalibrateAt == 0 && ((phoneUpdatedAtMs > 0 && (phoneUpdatedAtMs - reqCal) > 12_000) || (phoneUpdatedAtMs <= 0 && (nowMs - reqCal) > 12_000)) {
                 lastHandledCalibrateAt = reqCal
-            } else {
+            } else if calFresh {
                 lastHandledCalibrateAt = reqCal
                 calibrateZeroReference(notifyPhone: true)
             }
         }
-        if reqStart > 0 && reqStart != lastHandledStartAt && abs(nowMs - reqStart) <= 30_000 && reqStop < reqStart {
-            lastHandledStartAt = reqStart
-            let startLag: Int64 = abs(nowMs - reqStart) <= 12_000 ? max(0, nowMs - reqStart) : 0
-            startManualAnalysis(notifyPhone: false, lagMs: startLag, phoneStartTs: reqStart)
+
+        if !hasSeededManualBaseline {
+            hasSeededManualBaseline = true
+            if !manualAnalysisRecording {
+                let staleOnPhoneClock = phoneUpdatedAtMs > 0 && reqStart > 0 && (phoneUpdatedAtMs - reqStart) > 25_000
+                let staleWithoutPhoneClock = phoneUpdatedAtMs <= 0 && reqStart > 0 && abs(nowMs - reqStart) > 12_000
+                if isWatchOriginatedStart || reqStop >= reqStart || staleOnPhoneClock || staleWithoutPhoneClock {
+                    if reqStart > 0 {
+                        lastHandledStartAt = reqStart
+                        lastConsumedPhoneStartTs = reqStart
+                    }
+                    if reqStop > 0 {
+                        lastHandledStopAt = reqStop
+                    }
+                    return
+                }
+            }
         }
-        if reqStop > 0 && reqStop != lastHandledStopAt && abs(nowMs - reqStop) <= 20_000 {
-            if lastHandledStopAt == 0 && (nowMs - reqStop) > 10_000 {
-                lastHandledStopAt = reqStop
+
+        let startFresh = phoneUpdatedAtMs > 0 ? (phoneUpdatedAtMs - reqStart) <= 35_000 : abs(nowMs - reqStart) <= 35_000
+        if reqStart > 0 && reqStart != lastHandledStartAt && reqStart != lastConsumedPhoneStartTs && reqStop < reqStart && startFresh {
+            lastHandledStartAt = reqStart
+            if isWatchOriginatedStart {
+                lastConsumedPhoneStartTs = reqStart
+            } else if manualAnalysisRecording {
+                if !manualStartFromWatch {
+                    manualStartPhoneTs = reqStart
+                }
             } else {
-                lastHandledStopAt = reqStop
-                if reqStart > 0 {
-                    lastHandledStartAt = reqStart
+                let startLag: Int64 = abs(nowMs - reqStart) <= 9_000 ? max(0, nowMs - reqStart) : defaultLagMs
+                startManualAnalysis(notifyPhone: false, lagMs: startLag, phoneStartTs: reqStart)
+            }
+        }
+
+        let stopFresh = manualAnalysisRecording || (phoneUpdatedAtMs > 0 ? (phoneUpdatedAtMs - reqStop) <= 30_000 : abs(nowMs - reqStop) <= 30_000)
+        if reqStop > 0 && reqStop != lastHandledStopAt && stopFresh {
+            lastHandledStopAt = reqStop
+            if reqStart > 0 {
+                lastHandledStartAt = reqStart
+                if manualAnalysisRecording && !manualStartFromWatch && !isWatchOriginatedStart && manualStartPhoneTs <= 0 {
+                    manualStartPhoneTs = reqStart
                 }
-                let stopLag: Int64 = abs(nowMs - reqStop) <= 9_000 ? max(0, nowMs - reqStop) : 0
-                if manualAnalysisRecording {
-                    stopManualAnalysis(notifyPhone: false, lagMs: stopLag, phoneStopTs: reqStop)
-                } else {
-                    emitLateManualWindowFromPhone(phoneStartTs: reqStart, phoneStopTs: reqStop, stopLagMs: stopLag)
-                }
+            }
+            let stopLag: Int64 = abs(nowMs - reqStop) <= 9_000 ? max(0, nowMs - reqStop) : defaultLagMs
+            if manualAnalysisRecording {
+                stopManualAnalysis(notifyPhone: false, lagMs: stopLag, phoneStopTs: reqStop)
+            } else if !isWatchOriginatedStart {
+                emitLateManualWindowFromPhone(phoneStartTs: reqStart, phoneStopTs: reqStop, stopLagMs: stopLag)
+            } else if reqStart > 0 {
+                lastConsumedPhoneStartTs = reqStart
             }
         }
     }
 
     func startManualAnalysis(notifyPhone: Bool = true, lagMs: Int64 = 0, phoneStartTs: Int64 = 0) {
-        guard analysisMode, !manualAnalysisRecording else { return }
+        guard analysisMode else { return }
+        if phoneStartTs > 0 && phoneStartTs == lastConsumedPhoneStartTs { return }
+        if manualAnalysisRecording {
+            if !manualStartFromWatch && phoneStartTs > 0 {
+                manualStartPhoneTs = phoneStartTs
+            }
+            return
+        }
         startHeartRateStreamingIfSupported()
         syncShotDetectionMotionSensors()
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let safeLag = (lagMs > 0 && lagMs <= 12_000) ? lagMs : 0
         manualAnalysisRecording = true
+        imuQueue.addOperation { [weak self] in
+            self?.pendingShotActive = false
+        }
+        manualStartFromWatch = notifyPhone
         manualAnalysisStartMs = nowMs - safeLag
-        manualStartPhoneTs = max(0, phoneStartTs)
-        if notifyPhone {
-            lastHandledStartAt = nowMs
+        manualStartPhoneTs = notifyPhone ? 0 : max(0, phoneStartTs)
+        if !notifyPhone && phoneStartTs > 0 {
+            lastHandledStartAt = phoneStartTs
         }
         manualAnalysisElapsedSec = Double(safeLag) / 1000.0
         screenIndex = 1 // CounterWatchScreen renders Analysis INICIO/FINAL (tag 0 is CloudCodeWatchScreen!)
@@ -2001,25 +2076,39 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         let safeLag = (lagMs > 0 && lagMs <= 9_000) ? lagMs : 0
         var endMs = nowMs - safeLag
         var startMs = manualAnalysisStartMs
-        if manualStartPhoneTs > 0 && phoneStopTs > manualStartPhoneTs {
+        let consumedPhoneStart = manualStartPhoneTs > 0 ? manualStartPhoneTs : lastHandledStartAt
+        var cancelledSubThreshold = false
+        if !manualStartFromWatch && manualStartPhoneTs > 0 && phoneStopTs > manualStartPhoneTs {
             let phoneDurMs = phoneStopTs - manualStartPhoneTs
             if phoneDurMs >= 550 && phoneDurMs <= 30_000 {
                 startMs = endMs - phoneDurMs
+            } else if phoneDurMs > 0 && phoneDurMs < 550 {
+                cancelledSubThreshold = true
             }
         }
         if endMs <= startMs + 350 {
             endMs = nowMs
         }
-        if notifyPhone && phoneStopTs <= 0 {
-            lastHandledStopAt = endMs
+        if consumedPhoneStart > 0 {
+            lastConsumedPhoneStartTs = consumedPhoneStart
+        }
+        if phoneStopTs > 0 {
+            lastHandledStopAt = phoneStopTs
         }
         manualAnalysisRecording = false
+        manualStartFromWatch = false
         manualAnalysisStartMs = 0
         manualStartPhoneTs = 0
         manualTimer?.invalidate()
         manualTimer = nil
         markUserActivity(isWriteAction: true)
         WKInterfaceDevice.current().play(.stop)
+        if cancelledSubThreshold {
+            if notifyPhone {
+                sendCommandToPhone(["type": "ANALYSIS_MANUAL_STOP", "ts": endMs, "source": "watch_manual"])
+            }
+            return
+        }
         finalizeAnalysisWindow(
             startMs: startMs,
             endMs: endMs,
@@ -2030,6 +2119,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     private func emitLateManualWindowFromPhone(phoneStartTs: Int64, phoneStopTs: Int64, stopLagMs: Int64) {
         guard analysisMode, !manualAnalysisRecording, phoneStartTs > 0, phoneStopTs > phoneStartTs else { return }
+        guard phoneStartTs != lastConsumedPhoneStartTs else { return }
+        lastConsumedPhoneStartTs = phoneStartTs
         let durationMs = phoneStopTs - phoneStartTs
         guard durationMs >= 550 && durationMs <= 30_000 else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -2192,9 +2283,22 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         imuLock.unlock()
 
         let rawEnd: Int64 = endMs
-        let windowStart: Int64 = isAutoShot
+        if !isAutoShot && startMs > 0 && (rawEnd - startMs) < 550 {
+            if notifyPhoneStopFallback {
+                sendCommandToPhone(["type": "ANALYSIS_MANUAL_STOP", "ts": endMs, "source": "watch_manual"])
+            }
+            return
+        }
+        var windowStart: Int64 = isAutoShot
             ? (rawEnd - 10_000)
             : max(rawEnd - 30_000, startMs)
+        if lastAnalysisReleaseMs > 0
+            && (rawEnd - lastAnalysisReleaseMs) > 900
+            && (rawEnd - lastAnalysisReleaseMs) < 30_000
+            && (lastAnalysisReleaseMs + 450) > windowStart
+            && (rawEnd - (lastAnalysisReleaseMs + 450)) >= 650 {
+            windowStart = lastAnalysisReleaseMs + 450
+        }
 
         let windowCandidates: [(t: Int64, ax: Double, ay: Double, az: Double, gx: Double, gy: Double, gz: Double)] = allSnapshot
             .filter { $0.t >= windowStart && $0.t <= rawEnd }
@@ -2636,6 +2740,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             ? max(10, min(200, Int(round(Double(n - 1) * 1000.0 / Double(max(40, preSamples[n - 1].t - preSamples[0].t))))))
             : 100
 
+        lastAnalysisReleaseMs = releaseMs
         arrowCount += 1
         lastAnalysisStabPct = stabPct
         let shotTsMs = releaseMs
@@ -3027,21 +3132,34 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 UserDefaults.standard.set(sensitivityLevel, forKey: "sensitivityLevel")
             }
         case "ANALYSIS_MANUAL_START":
-            if !analysisMode {
-                analysisMode = true
-                syncShotDetectionMotionSensors()
-            }
             if cmdTs > 0 {
-                if cmdTs == lastHandledStartAt { return }
+                if cmdTs == lastHandledStartAt || cmdTs == lastConsumedPhoneStartTs { return }
+                if !manualAnalysisRecording && abs(nowMs - cmdTs) > 45_000 {
+                    lastHandledStartAt = cmdTs
+                    lastConsumedPhoneStartTs = cmdTs
+                    return
+                }
                 lastHandledStartAt = cmdTs
             }
-            let startLag: Int64 = (cmdTs > 0 && abs(nowMs - cmdTs) <= 12_000) ? max(0, nowMs - cmdTs) : 0
+            hasSeededManualBaseline = true
+            autoDetectEnabled = false
+            UserDefaults.standard.set(false, forKey: "autoDetectEnabled_v2")
+            if !analysisMode {
+                analysisMode = true
+            }
+            syncShotDetectionMotionSensors()
+            let startLag: Int64 = (cmdTs > 0 && abs(nowMs - cmdTs) <= 9_000) ? max(0, nowMs - cmdTs) : 0
             startManualAnalysis(notifyPhone: false, lagMs: startLag, phoneStartTs: cmdTs)
         case "ANALYSIS_MANUAL_STOP":
             if cmdTs > 0 {
                 if cmdTs == lastHandledStopAt { return }
+                if !manualAnalysisRecording && abs(nowMs - cmdTs) > 45_000 {
+                    lastHandledStopAt = cmdTs
+                    return
+                }
                 lastHandledStopAt = cmdTs
             }
+            hasSeededManualBaseline = true
             let stopLag: Int64 = (cmdTs > 0 && abs(nowMs - cmdTs) <= 9_000) ? max(0, nowMs - cmdTs) : 0
             if manualAnalysisRecording {
                 stopManualAnalysis(notifyPhone: false, lagMs: stopLag, phoneStopTs: cmdTs)
@@ -3228,7 +3346,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             }
 
             if let calJson = obj["analysisCalibrationJson"] as? String, !calJson.isEmpty {
-                self.applyCalibrationJson(calJson, nowMs: nowMs)
+                let phoneUpd = self.extractCmdInt64(obj["updatedAt"] ?? dict["updated_at"])
+                self.applyCalibrationJson(calJson, nowMs: nowMs, phoneUpdatedAtMs: phoneUpd, defaultLagMs: 0)
             }
 
             if let cmdType = obj["type"] as? String, cmdType != "STATE_UPDATE" {

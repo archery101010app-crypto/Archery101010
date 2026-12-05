@@ -221,6 +221,8 @@ export default function AnalysisView({
   }, [defaultBowType, defaultDistanceM, defaultWrist, user?.uid]);
 
   const [captureMode, setCaptureMode] = useState<"AUTO" | "MANUAL">("MANUAL");
+  const captureModeRef = useRef<"AUTO" | "MANUAL">("MANUAL");
+  captureModeRef.current = captureMode;
   const [shots, setShots] = useState<AnalysisShotRecord[]>([]);
   const shotsRef = useRef<AnalysisShotRecord[]>([]);
   shotsRef.current = shots;
@@ -239,9 +241,11 @@ export default function AnalysisView({
   const [previewLivePanel, setPreviewLivePanel] = useState<boolean>(false);
   const [manualStartAt, setManualStartAt] = useState<number>(0);
   const [manualStopAt, setManualStopAt] = useState<number>(0);
+  const [manualStartSource, setManualStartSource] = useState<"phone" | "watch" | null>(null);
   const [isManualRecording, setIsManualRecording] = useState<boolean>(false);
   const [manualElapsedSec, setManualElapsedSec] = useState<number>(0);
   const [calibrateZeroAt, setCalibrateZeroAt] = useState<number>(0);
+  const [lastDirectWatchMsgAt, setLastDirectWatchMsgAt] = useState<number>(0);
   const isFinishingRef = useRef<boolean>(false);
   const [coachTechnicalNotes, setCoachTechnicalNotes] = useState<
     Array<{ id: string; date: number; content: string }>
@@ -252,10 +256,11 @@ export default function AnalysisView({
   const promptedCalibrationOnceRef = useRef<boolean>(false);
   const prevWatchConnectedRef = useRef<boolean>(false);
   const seenShotKeysRef = useRef<Set<string>>(new Set());
-  const lastShotRecvTsRef = useRef<{ ts: number; shotTs: number; sig: string }>({
+  const lastShotRecvTsRef = useRef<{ ts: number; shotTs: number; sig: string; platform: string }>({
     ts: 0,
     shotTs: 0,
-    sig: ""
+    sig: "",
+    platform: ""
   });
 
   const [watchConnStatus, setWatchConnStatus] = useState<WatchConnectionStatus>({
@@ -300,19 +305,24 @@ export default function AnalysisView({
     cloudStatus.watchLinked &&
     cloudStatus.lastWatchSeenAt > 0 &&
     nowConnMs - cloudStatus.lastWatchSeenAt <= 5 * 60 * 1000;
-  const isWatchConnected = hasNativeWatchConnected || hasCloudWatchConnected;
+  const hasDirectWatchTraffic =
+    lastDirectWatchMsgAt > 0 && nowConnMs - lastDirectWatchMsgAt <= 3 * 60 * 1000;
+  const isWatchConnected =
+    hasNativeWatchConnected || hasCloudWatchConnected || hasDirectWatchTraffic;
 
   // Report whether Análisis is actively capturing/holding shots so idle visits never block OTA updates
   useEffect(() => {
     if (typeof window === "undefined") return;
     const winAny = window as unknown as { __archeryAnalysisActive?: boolean };
-    winAny.__archeryAnalysisActive = Boolean(isWatchConnected || shots.length > 0);
+    winAny.__archeryAnalysisActive = Boolean(
+      isWatchConnected || isManualRecording || shots.length > 0
+    );
     window.dispatchEvent(new CustomEvent("archery-analysis-busy-changed"));
     return () => {
       winAny.__archeryAnalysisActive = false;
       window.dispatchEvent(new CustomEvent("archery-analysis-busy-changed"));
     };
-  }, [isWatchConnected, shots.length]);
+  }, [isWatchConnected, isManualRecording, shots.length]);
 
   // Load saved past Analysis sessions (and resume any active Analysis draft)
   const reloadSavedAnalysisSessions = useCallback(async () => {
@@ -538,15 +548,11 @@ export default function AnalysisView({
           })),
         biometrics: {
           isAnalysisSession: true,
-          bowWrist: calibration.bowWrist,
+          bowWrist: calibration.bowWrist === "RIGHT" ? "right" : "left",
           avgStabilityPct: summary.avgStabilityPct,
           avgPrepSeconds: summary.avgPrepSeconds,
           avgAimSeconds: summary.avgAimSeconds,
           avgReleaseJumpCm: summary.avgReleaseJumpCm,
-          avgHoldMoa: summary.avgHoldMoa,
-          rhythmStdSeconds: summary.rhythmStdSeconds,
-          rhythmConsistencyPct: summary.rhythmConsistencyPct,
-          ...(summary.avgFollowThroughPct ? { avgFollowThroughPct: summary.avgFollowThroughPct } : {}),
           ...(summary.avgHeartRateBpm ? { avgHeartRateBpm: summary.avgHeartRateBpm } : {}),
           ...(summary.maxHeartRateBpm ? { maxHeartRateBpm: summary.maxHeartRateBpm } : {}),
           analysisShots: nextShots.slice(0, 120)
@@ -608,16 +614,14 @@ export default function AnalysisView({
           ? { settleScale: calibration.settleScale }
           : {}),
         ...(manualStartAt > 0 ? { manualStartAt } : {}),
+        ...(manualStartAt > 0 && manualStartSource ? { manualStartSource } : {}),
         ...(manualStopAt > 0 ? { manualStopAt } : {}),
         ...(calibrateZeroAt > 0 ? { calibrateZeroAt } : {})
       }),
       updatedAt: Math.max(
-        sessionStartTsRef.current + shots.length,
         manualStartAt,
         manualStopAt,
         calibrateZeroAt,
-        calibration.calibratedAt || 0,
-        calibration.cycleCalibratedAt || 0,
         shots[shots.length - 1]?.timestamp || 0
       )
     };
@@ -626,6 +630,7 @@ export default function AnalysisView({
     calibration,
     captureMode,
     manualStartAt,
+    manualStartSource,
     manualStopAt,
     calibrateZeroAt,
     bleHrStatus.state,
@@ -638,12 +643,30 @@ export default function AnalysisView({
       return;
     }
     const tick = () => {
-      setManualElapsedSec(Math.max(0, (Date.now() - manualStartAt) / 1000));
+      const elapsed = Math.max(0, (Date.now() - manualStartAt) / 1000);
+      setManualElapsedSec(elapsed);
+      if (elapsed >= 30.0) {
+        const stopNow = Date.now();
+        setManualStopAt(stopNow);
+        setIsManualRecording(false);
+        sendWatchCommand({ type: "ANALYSIS_MANUAL_STOP", ts: stopNow, source: "phone_manual" });
+      }
     };
     tick();
     const id = window.setInterval(tick, 100);
     return () => window.clearInterval(id);
   }, [isManualRecording, manualStartAt]);
+
+  // Clear resolved manualStartAt / manualStopAt stamps after delivery window so reconnecting watches never replay stale windows
+  useEffect(() => {
+    if (isManualRecording || (manualStartAt === 0 && manualStopAt === 0)) return;
+    const clearId = window.setTimeout(() => {
+      setManualStartAt(0);
+      setManualStopAt(0);
+      setManualStartSource(null);
+    }, 6_000);
+    return () => window.clearTimeout(clearId);
+  }, [isManualRecording, manualStartAt, manualStopAt]);
 
   const latestWatchSnapshotRef = useRef<BiometricSessionSnapshot>(liveWatchSnapshot);
   useEffect(() => {
@@ -704,160 +727,205 @@ export default function AnalysisView({
 
   // Listen for real ANALYSIS_SHOT telemetry & state requests coming from Smartwatch (Wear OS or /watch)
   useEffect(() => {
-    return subscribeWatchMessages((msg) => {
-      const incomingHr =
-        "heartRateBpm" in msg && typeof msg.heartRateBpm === "number"
-          ? msg.heartRateBpm
-          : typeof (msg as any).payload?.heartRateBpm === "number"
-          ? (msg as any).payload.heartRateBpm
-          : null;
-      if (incomingHr !== null && incomingHr >= 30 && incomingHr <= 245) {
-        setWatchLiveHr({ bpm: Math.round(incomingHr), at: Date.now() });
-      } else if (incomingHr !== null && incomingHr <= 0 && "type" in msg && String(msg.type) === "HEART_RATE") {
-        setWatchLiveHr({ bpm: 0, at: 0 });
-      }
-      if (msg.type === "REQUEST_STATE") {
-        publishWatchState(latestWatchSnapshotRef.current);
-        return;
-      }
-      if (msg.type === "TOGGLE_AUTO_DETECT" && typeof msg.enabled === "boolean") {
-        setCaptureMode(msg.enabled ? "AUTO" : "MANUAL");
-        return;
-      }
-      if (msg.type === "ANALYSIS_MANUAL_START") {
-        const ts = typeof msg.ts === "number" && msg.ts > 0 ? msg.ts : Date.now();
-        setCaptureMode("MANUAL");
-        setManualStopAt(0);
-        setManualStartAt(ts);
-        setIsManualRecording(true);
-        setHidePrevShotForNext(true);
-        setIsAnalyzingReplay(false);
-        setIsMarkMode(false);
-        triggerHaptic("arrow");
-        return;
-      }
-      if (msg.type === "ANALYSIS_MANUAL_STOP") {
-        const ts = typeof msg.ts === "number" && msg.ts > 0 ? msg.ts : Date.now();
-        setManualStopAt(ts);
-        setIsManualRecording(false);
-        return;
-      }
-      if (msg.type === "ANALYSIS_ZERO_VECTOR") {
-        let vec: [number, number, number] | undefined;
-        if (Array.isArray(msg.zeroGravityVec) && msg.zeroGravityVec.length === 3) {
-          vec = normalizeZeroGravityVecToMs2(msg.zeroGravityVec);
-        } else if (typeof msg.analysisShotJson === "string") {
-          try {
-            const parsed = JSON.parse(msg.analysisShotJson);
-            if (Array.isArray(parsed) && parsed.length === 3) {
-              vec = normalizeZeroGravityVecToMs2(parsed);
-            }
-          } catch {}
-        }
-        if (vec) {
-          setCalibration((prev) => {
-            const next = {
-              ...prev,
-              zeroGravityVec: vec as [number, number, number],
-              calibratedAt: prev.calibratedAt > 0 ? prev.calibratedAt : Date.now()
-            };
-            saveAnalysisCalibration(next, user?.uid);
-            return next;
-          });
-        }
-        return;
-      }
-      if (msg.type === "ANALYSIS_SHOT" && typeof msg.analysisShotJson === "string") {
-        setIsManualRecording(false);
-        const nextNum = shotsRef.current.length + 1;
-        const decoded = decodeCompactShotAnalysis(msg.analysisShotJson, nextNum);
-        if (!decoded) return;
-
-        // Deduplicate simultaneous Bluetooth + Cloud delivery of the SAME shot by capture sourceId
-        // (falling back to physical timestamp + metric signature ONLY for legacy payloads without an explicit id)
-        // — NEVER dropping distinct queued offline shots flushing < 1.2s apart!
-        const hasExplicitSourceId = /"(?:id|sourceId)"\s*:/.test(msg.analysisShotJson);
-        const stableSourceId = String(decoded.sourceId || decoded.id || `SHOT-${decoded.timestamp}`);
-        const dedupKey = `${stableSourceId}|${decoded.timestamp}`;
-        const sigKey = `${decoded.prepSeconds.toFixed(1)}|${decoded.aimSeconds.toFixed(1)}|${decoded.stabilityPct}|${decoded.holdMoa ?? 0}`;
-        const nowRecv = Date.now();
-        const isSamePhysicalDualDelivery =
-          !hasExplicitSourceId &&
-          nowRecv - lastShotRecvTsRef.current.ts < 3000 &&
-          Math.abs(decoded.timestamp - lastShotRecvTsRef.current.shotTs) <= 2200 &&
-          lastShotRecvTsRef.current.sig === sigKey;
-        if (
-          seenShotKeysRef.current.has(stableSourceId) ||
-          seenShotKeysRef.current.has(dedupKey) ||
-          isSamePhysicalDualDelivery
-        ) {
+    return subscribeWatchMessages(
+      (msg) => {
+        if (msg.type === "STATE_UPDATE") {
           return;
         }
-        seenShotKeysRef.current.add(stableSourceId);
-        seenShotKeysRef.current.add(dedupKey);
-        lastShotRecvTsRef.current = { ts: nowRecv, shotTs: decoded.timestamp, sig: sigKey };
+        const msgSourceStr = String((msg as any).source || "");
+        if (msgSourceStr === "phone_manual") {
+          // Ignore same-tab BroadcastChannel echo of commands sent by AnalysisView itself
+          return;
+        }
+        setLastDirectWatchMsgAt(Date.now());
 
-        const bleNow = bleHrRef.current;
-        const resolvedBpm =
-          bleNow.state === "connected" && bleNow.currentBpm >= 30
-            ? bleNow.currentBpm
-            : decoded.heartRateBpm && decoded.heartRateBpm >= 30
-            ? decoded.heartRateBpm
-            : typeof msg.heartRateBpm === "number" && msg.heartRateBpm >= 30
-            ? Math.round(msg.heartRateBpm)
-            : undefined;
-
-        const rawTs = Number(decoded.timestamp) || 0;
-        const clockCorrected = rawTs < 1_577_836_800_000 || rawTs > nowRecv + 300_000;
-        const resolvedTimestamp = clockCorrected ? nowRecv : rawTs;
-        const msgSourceUpper = String((msg as any).source || "").toUpperCase();
-        const inferredPlatform: AnalysisShotPlatform =
-          decoded.source?.platform && decoded.source.platform !== "UNKNOWN"
-            ? decoded.source.platform
-            : msgSourceUpper.endsWith("_CIQ") || msgSourceUpper === "CIQ"
-            ? "CIQ"
-            : msgSourceUpper === "WATCHOS"
-            ? "WATCHOS"
-            : msgSourceUpper === "WEAR_OS"
-            ? "WEAR_OS"
-            : msgSourceUpper === "WEB_WATCH" || msgSourceUpper === "WEB"
-            ? "WEB"
-            : "UNKNOWN";
-        const transport: "CLOUD" | "NATIVE" =
-          (msg as any)._transport === "CLOUD" ? "CLOUD" : "NATIVE";
-
-        const baseEnrichedShot: AnalysisShotRecord = {
-          ...decoded,
-          id: `SHOT-${nowRecv}-${nextNum}`,
-          sourceId: stableSourceId,
-          timestamp: resolvedTimestamp,
-          shotNumber: nextNum,
-          distanceM: calibration.distanceM,
-          bowType: calibration.bowType,
-          ...(resolvedBpm ? { heartRateBpm: resolvedBpm } : {}),
-          source: {
-            platform: inferredPlatform,
-            ...(decoded.source?.sensor ? { sensor: decoded.source.sensor } : {}),
-            ...(decoded.source?.sampleHz ? { sampleHz: decoded.source.sampleHz } : {}),
-            ...(decoded.source?.sampleCount ? { sampleCount: decoded.source.sampleCount } : {}),
-            trajectory: decoded.source?.trajectory || "FULL",
-            schemaVersion: decoded.source?.schemaVersion || 1,
-            transport,
-            ...(clockCorrected ? { clockCorrected: true } : {})
+        const incomingHr =
+          "heartRateBpm" in msg && typeof msg.heartRateBpm === "number"
+            ? msg.heartRateBpm
+            : typeof (msg as any).payload?.heartRateBpm === "number"
+            ? (msg as any).payload.heartRateBpm
+            : null;
+        if (incomingHr !== null && incomingHr >= 30 && incomingHr <= 245) {
+          setWatchLiveHr({ bpm: Math.round(incomingHr), at: Date.now() });
+        } else if (incomingHr !== null && incomingHr <= 0 && "type" in msg && String(msg.type) === "HEART_RATE") {
+          setWatchLiveHr({ bpm: 0, at: 0 });
+        }
+        if (msg.type === "REQUEST_STATE") {
+          publishWatchState(latestWatchSnapshotRef.current);
+          return;
+        }
+        if (msg.type === "TOGGLE_AUTO_DETECT" && typeof msg.enabled === "boolean") {
+          if (msg.enabled) {
+            setIsManualRecording(false);
+            setManualStartAt(0);
+            setManualStopAt(0);
+            setManualStartSource(null);
           }
-        };
-        const enrichedShot = refineShotWithPersonalCycle(baseEnrichedShot, calibration);
+          setCaptureMode(msg.enabled ? "AUTO" : "MANUAL");
+          return;
+        }
+        if (msg.type === "ANALYSIS_MANUAL_START") {
+          // Always stamp manualStartAt in the phone's own clock domain so manualStartAt & manualStopAt never mix skewed clocks,
+          // and tag manualStartSource = "watch" so echoed calibration JSON never triggers phantom re-recordings on watches
+          const phoneNow = Date.now();
+          setCaptureMode("MANUAL");
+          setManualStopAt(0);
+          setManualStartSource("watch");
+          setManualStartAt(phoneNow);
+          setIsManualRecording(true);
+          setHidePrevShotForNext(true);
+          setIsAnalyzingReplay(false);
+          setIsMarkMode(false);
+          triggerHaptic("arrow");
+          return;
+        }
+        if (msg.type === "ANALYSIS_MANUAL_STOP") {
+          // Watch already stopped its own manual window (e.g. <550ms cancel or empty sensor buffer);
+          // clear phone state cleanly without echoing manualStopAt back to the watch!
+          setIsManualRecording(false);
+          setManualStartAt(0);
+          setManualStopAt(0);
+          setManualStartSource(null);
+          setHidePrevShotForNext(false);
+          return;
+        }
+        if (msg.type === "ANALYSIS_ZERO_VECTOR") {
+          let vec: [number, number, number] | undefined;
+          if (Array.isArray(msg.zeroGravityVec) && msg.zeroGravityVec.length === 3) {
+            vec = normalizeZeroGravityVecToMs2(msg.zeroGravityVec);
+          } else if (typeof msg.analysisShotJson === "string") {
+            try {
+              const parsed = JSON.parse(msg.analysisShotJson);
+              if (Array.isArray(parsed) && parsed.length === 3) {
+                vec = normalizeZeroGravityVecToMs2(parsed);
+              }
+            } catch {}
+          }
+          if (vec) {
+            setCalibration((prev) => {
+              const next = {
+                ...prev,
+                zeroGravityVec: vec as [number, number, number],
+                calibratedAt: prev.calibratedAt > 0 ? prev.calibratedAt : Date.now()
+              };
+              saveAnalysisCalibration(next, user?.uid);
+              return next;
+            });
+          }
+          return;
+        }
+        if (msg.type === "ANALYSIS_SHOT" && typeof msg.analysisShotJson === "string") {
+          setIsManualRecording(false);
+          setManualStartAt(0);
+          setManualStopAt(0);
+          setManualStartSource(null);
+          const nextNum = shotsRef.current.length + 1;
+          const decoded = decodeCompactShotAnalysis(msg.analysisShotJson, nextNum);
+          if (!decoded) return;
 
-        const updatedShots = [...shotsRef.current, enrichedShot];
-        shotsRef.current = updatedShots;
-        setShots(updatedShots);
-        setSelectedShotIdx(updatedShots.length - 1);
-        setHidePrevShotForNext(false);
-        setIsMarkMode(false);
-        triggerHaptic("confirm");
-        persistSessionSnapshot(updatedShots, true).catch(() => {});
-      }
-    });
+          const msgSourceUpper = msgSourceStr.toUpperCase();
+          const inferredPlatform: AnalysisShotPlatform =
+            decoded.source?.platform && decoded.source.platform !== "UNKNOWN"
+              ? decoded.source.platform
+              : msgSourceUpper.endsWith("_CIQ") || msgSourceUpper === "CIQ"
+              ? "CIQ"
+              : msgSourceUpper === "WATCHOS"
+              ? "WATCHOS"
+              : msgSourceUpper === "WEAR_OS"
+              ? "WEAR_OS"
+              : msgSourceUpper === "WEB_WATCH" || msgSourceUpper === "WEB"
+              ? "WEB"
+              : "UNKNOWN";
+
+          // Deduplicate simultaneous Bluetooth + Cloud delivery of the SAME shot by capture sourceId
+          // (falling back to physical timestamp + metric signature ONLY for legacy payloads without an explicit id),
+          // plus guard against sub-0.45s identical-signature manual dual emissions — NEVER dropping distinct queued offline shots!
+          const hasExplicitSourceId = /"(?:id|sourceId)"\s*:/.test(msg.analysisShotJson);
+          const stableSourceId = String(decoded.sourceId || decoded.id || `SHOT-${decoded.timestamp}`);
+          const dedupKey = `${stableSourceId}|${decoded.timestamp}`;
+          const sigKey = `${decoded.prepSeconds.toFixed(1)}|${decoded.aimSeconds.toFixed(1)}|${decoded.stabilityPct}|${decoded.holdMoa ?? 0}`;
+          const nowRecv = Date.now();
+          const isSamePhysicalDualDelivery =
+            !hasExplicitSourceId &&
+            nowRecv - lastShotRecvTsRef.current.ts < 3000 &&
+            Math.abs(decoded.timestamp - lastShotRecvTsRef.current.shotTs) <= 2200 &&
+            lastShotRecvTsRef.current.sig === sigKey;
+          const isDuplicateManualWindowShot =
+            captureModeRef.current === "MANUAL" &&
+            lastShotRecvTsRef.current.ts > 0 &&
+            nowRecv - lastShotRecvTsRef.current.ts < 2500 &&
+            lastShotRecvTsRef.current.platform === inferredPlatform &&
+            decoded.timestamp > 0 &&
+            lastShotRecvTsRef.current.shotTs > 0 &&
+            Math.abs(decoded.timestamp - lastShotRecvTsRef.current.shotTs) <= 450 &&
+            (!hasExplicitSourceId || lastShotRecvTsRef.current.sig === sigKey);
+          if (
+            seenShotKeysRef.current.has(stableSourceId) ||
+            seenShotKeysRef.current.has(dedupKey) ||
+            isSamePhysicalDualDelivery ||
+            isDuplicateManualWindowShot
+          ) {
+            return;
+          }
+          seenShotKeysRef.current.add(stableSourceId);
+          seenShotKeysRef.current.add(dedupKey);
+          lastShotRecvTsRef.current = {
+            ts: nowRecv,
+            shotTs: decoded.timestamp,
+            sig: sigKey,
+            platform: inferredPlatform
+          };
+
+          const bleNow = bleHrRef.current;
+          const resolvedBpm =
+            bleNow.state === "connected" && bleNow.currentBpm >= 30
+              ? bleNow.currentBpm
+              : decoded.heartRateBpm && decoded.heartRateBpm >= 30
+              ? decoded.heartRateBpm
+              : typeof msg.heartRateBpm === "number" && msg.heartRateBpm >= 30
+              ? Math.round(msg.heartRateBpm)
+              : undefined;
+
+          const rawTs = Number(decoded.timestamp) || 0;
+          const clockCorrected = rawTs < 1_577_836_800_000 || rawTs > nowRecv + 300_000;
+          const resolvedTimestamp = clockCorrected ? nowRecv : rawTs;
+          const transport: "CLOUD" | "NATIVE" =
+            (msg as any)._transport === "CLOUD" ? "CLOUD" : "NATIVE";
+
+          const baseEnrichedShot: AnalysisShotRecord = {
+            ...decoded,
+            id: `SHOT-${nowRecv}-${nextNum}`,
+            sourceId: stableSourceId,
+            timestamp: resolvedTimestamp,
+            shotNumber: nextNum,
+            distanceM: calibration.distanceM,
+            bowType: calibration.bowType,
+            ...(resolvedBpm ? { heartRateBpm: resolvedBpm } : {}),
+            source: {
+              platform: inferredPlatform,
+              ...(decoded.source?.sensor ? { sensor: decoded.source.sensor } : {}),
+              ...(decoded.source?.sampleHz ? { sampleHz: decoded.source.sampleHz } : {}),
+              ...(decoded.source?.sampleCount ? { sampleCount: decoded.source.sampleCount } : {}),
+              trajectory: decoded.source?.trajectory || "FULL",
+              schemaVersion: decoded.source?.schemaVersion || 1,
+              transport,
+              ...(clockCorrected ? { clockCorrected: true } : {})
+            }
+          };
+          const enrichedShot = refineShotWithPersonalCycle(baseEnrichedShot, calibration);
+
+          const updatedShots = [...shotsRef.current, enrichedShot];
+          shotsRef.current = updatedShots;
+          setShots(updatedShots);
+          setSelectedShotIdx(updatedShots.length - 1);
+          setHidePrevShotForNext(false);
+          setIsMarkMode(false);
+          triggerHaptic("confirm");
+          persistSessionSnapshot(updatedShots, true).catch(() => {});
+        }
+      },
+      { handlesAnalysis: true }
+    );
   }, [calibration, persistSessionSnapshot, user?.uid]);
 
   const getBowLabel = (b?: string) => {
@@ -919,6 +987,7 @@ export default function AnalysisView({
     setIsManualRecording(false);
     setManualStartAt(0);
     setManualStopAt(0);
+    setManualStartSource(null);
   };
 
   const handleManualStart = () => {
@@ -932,6 +1001,7 @@ export default function AnalysisView({
     setHidePrevShotForNext(true);
     setIsAnalyzingReplay(false);
     setManualStopAt(0);
+    setManualStartSource("phone");
     setManualStartAt(now);
     setIsManualRecording(true);
     sendWatchCommand({ type: "ANALYSIS_MANUAL_START", ts: now, source: "phone_manual" });
@@ -991,6 +1061,10 @@ export default function AnalysisView({
       setShots([]);
       setSelectedShotIdx(0);
       setIsMarkMode(false);
+      setIsManualRecording(false);
+      setManualStartAt(0);
+      setManualStopAt(0);
+      setManualStartSource(null);
       await reloadSavedAnalysisSessions();
       onNavigateHistoryAnalysis();
     } catch (err) {
@@ -1035,10 +1109,31 @@ export default function AnalysisView({
       )
     : 30;
 
+  const handleSaveCalibrationProfile = useCallback(
+    (next: AnalysisCalibrationProfile) => {
+      setCalibration((prev) => {
+        const prevHasRealZero = Boolean(normalizeZeroGravityVecToMs2(prev.zeroGravityVec, true));
+        const nextHasRealZero = Boolean(normalizeZeroGravityVecToMs2(next.zeroGravityVec, true));
+        const merged: AnalysisCalibrationProfile = {
+          ...prev,
+          ...next,
+          zeroGravityVec: nextHasRealZero
+            ? next.zeroGravityVec
+            : prevHasRealZero
+            ? prev.zeroGravityVec
+            : next.zeroGravityVec
+        };
+        saveAnalysisCalibration(merged, user?.uid);
+        return merged;
+      });
+    },
+    [user?.uid]
+  );
+
   // ============================================================================
   // STATE A: UNCONNECTED WATCH (AND ZERO ACTIVE SHOTS) — ZERO FAKE NUMBERS
   // ============================================================================
-  if (!isWatchConnected && shots.length === 0 && !previewLivePanel) {
+  if (!isWatchConnected && !isManualRecording && shots.length === 0 && !previewLivePanel) {
     return (
       <div className="flex flex-col gap-3.5 py-2 w-full max-w-full overflow-x-hidden font-sans">
         {/* Top Context Header */}
@@ -1419,7 +1514,7 @@ export default function AnalysisView({
             sendWatchCommand({ type: "ANALYSIS_CALIBRATE_ZERO" });
           }}
           onClose={() => setIsCalibrationOpen(false)}
-          onSaveCalibration={(next) => setCalibration(next)}
+          onSaveCalibration={handleSaveCalibrationProfile}
         />
 
         <SmartwatchMiniApp
@@ -1467,7 +1562,10 @@ export default function AnalysisView({
           <div className="h-[34px] bg-[#0D1017] border border-white/[0.10] rounded-[11px] p-[3px] flex items-center gap-0.5">
             <button
               type="button"
-              onClick={() => setCaptureMode("MANUAL")}
+              onClick={() => {
+                setCaptureMode("MANUAL");
+                sendWatchCommand({ type: "TOGGLE_AUTO_DETECT", enabled: false, source: "phone_manual" });
+              }}
               className={`h-[26px] px-2.5 rounded-[8px] text-[10.5px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
                 captureMode === "MANUAL" ? "bg-[#00BFFF] text-black font-black" : "text-white"
               }`}
@@ -1478,7 +1576,11 @@ export default function AnalysisView({
               type="button"
               onClick={() => {
                 setIsManualRecording(false);
+                setManualStartAt(0);
+                setManualStopAt(0);
+                setManualStartSource(null);
                 setCaptureMode("AUTO");
+                sendWatchCommand({ type: "TOGGLE_AUTO_DETECT", enabled: true, source: "phone_manual" });
               }}
               className={`h-[26px] px-2.5 rounded-[8px] text-[10.5px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
                 captureMode === "AUTO" ? "bg-[#00BFFF] text-black font-black" : "text-white"
@@ -2062,27 +2164,7 @@ export default function AnalysisView({
           sendWatchCommand({ type: "ANALYSIS_CALIBRATE_ZERO" });
         }}
         onClose={() => setIsCalibrationOpen(false)}
-        onSaveCalibration={(next) => {
-          setCalibration((prev) => {
-            const prevHasRealZero = Boolean(
-              normalizeZeroGravityVecToMs2(prev.zeroGravityVec, true)
-            );
-            const nextHasRealZero = Boolean(
-              normalizeZeroGravityVecToMs2(next.zeroGravityVec, true)
-            );
-            const merged: AnalysisCalibrationProfile = {
-              ...prev,
-              ...next,
-              zeroGravityVec: nextHasRealZero
-                ? next.zeroGravityVec
-                : prevHasRealZero
-                ? prev.zeroGravityVec
-                : next.zeroGravityVec
-            };
-            saveAnalysisCalibration(merged, user?.uid);
-            return merged;
-          });
-        }}
+        onSaveCalibration={handleSaveCalibrationProfile}
       />
 
       <SmartwatchMiniApp

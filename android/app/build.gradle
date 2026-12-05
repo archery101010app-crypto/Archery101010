@@ -13,8 +13,8 @@ android {
         applicationId "com.archery101010.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 59700
-        versionName "2.197"
+        versionCode 59800
+        versionName "2.198"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

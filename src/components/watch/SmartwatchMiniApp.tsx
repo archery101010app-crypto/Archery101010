@@ -920,6 +920,13 @@ export default function SmartwatchMiniApp({
   const lastHandledManualCaptureAtRef = useRef<number>(0);
   const lastHandledManualStartAtRef = useRef<number>(0);
   const lastHandledManualStopAtRef = useRef<number>(0);
+  const lastConsumedPhoneStartRef = useRef<number>(0);
+  const manualStartPhoneTsRef = useRef<number>(0);
+  const manualStartFromWatchRef = useRef<boolean>(false);
+  const hasSeededManualBaselineRef = useRef<boolean>(false);
+  const lastEmittedReleaseMsRef = useRef<number>(0);
+  const prevArrowsCountRef = useRef<number>(activeState.arrowsCount || 0);
+  const prevSessionIdRef = useRef<string>(activeState.sessionId || "");
 
   const triggerHaptic = useCallback((pattern: number | number[] = 45) => {
     try {
@@ -962,15 +969,15 @@ export default function SmartwatchMiniApp({
   }>({ active: false, startMs: 0, followN: 0, sumLin: 0, sumAx: 0, sumGyro: 0, gyroN: 0 });
 
   const emitAnalysisShotRef = useRef<
-    (releaseTs: number, source: "watch_auto" | "watch_manual", manualStartTs?: number) => void
-  >(() => {});
+    (releaseTs: number, source: "watch_auto" | "watch_manual", manualStartTs?: number) => boolean
+  >(() => false);
 
   useEffect(() => {
     emitAnalysisShotRef.current = (
       releaseTs: number,
       _source: "watch_auto" | "watch_manual",
       manualStartTs?: number
-    ) => {
+    ): boolean => {
       const calibration: AnalysisCalibrationProfile = {
         bowType:
           activeState.bowType === "Compound" ||
@@ -1018,10 +1025,14 @@ export default function SmartwatchMiniApp({
           : undefined;
 
       const nextShotNum = Math.max(1, (activeState.arrowsCount || 0) + 1);
+      const prevRelMs = lastEmittedReleaseMsRef.current;
       const analyzed = analyzeImuShotWindow({
         samples: motionBufRef.current,
         releaseTimestampMs: releaseTs,
         ...(manualStartTs && manualStartTs > 0 ? { manualStartTimestampMs: manualStartTs } : {}),
+        ...(prevRelMs > 0 && releaseTs - prevRelMs > 900 && releaseTs - prevRelMs < 30_000
+          ? { minWindowStartTimestampMs: prevRelMs + 450 }
+          : {}),
         shotNumber: nextShotNum,
         distanceM: calibration.distanceM || activeState.distanceM || 18,
         bowType: calibration.bowType || "Barebow",
@@ -1034,8 +1045,9 @@ export default function SmartwatchMiniApp({
         platform: "WEB"
       });
 
-      if (!analyzed) return;
+      if (!analyzed) return false;
 
+      lastEmittedReleaseMsRef.current = analyzed.timestamp || releaseTs;
       triggerHaptic([45, 35, 65]);
       setLastAnalysisShot(analyzed);
       setJustDetectedShot(true);
@@ -1055,6 +1067,7 @@ export default function SmartwatchMiniApp({
           updatedAt: Date.now()
         }));
       }
+      return true;
     };
   }, [
     activeState.arrowsCount,
@@ -1068,6 +1081,118 @@ export default function SmartwatchMiniApp({
     triggerHaptic
   ]);
 
+  const applyRemoteManualStart = useCallback((phoneStartTs: number) => {
+    const localNow = Date.now();
+    if (phoneStartTs > 0) {
+      if (
+        phoneStartTs === lastHandledManualStartAtRef.current ||
+        phoneStartTs === lastConsumedPhoneStartRef.current
+      ) {
+        return;
+      }
+      lastHandledManualStartAtRef.current = phoneStartTs;
+    }
+    pendingShotRef.current.active = false;
+    if (manualAnalysisStartRef.current !== null) {
+      // If watch itself initiated this manual window, keep exact local button start time and remember echoed phone stamp
+      if (!manualStartFromWatchRef.current && phoneStartTs > 0) {
+        manualStartPhoneTsRef.current = phoneStartTs;
+      }
+      return;
+    }
+    const lagMs =
+      phoneStartTs > 0 && Math.abs(localNow - phoneStartTs) <= 9_000
+        ? Math.max(0, localNow - phoneStartTs)
+        : 0;
+    const startMs = localNow - lagMs;
+    manualStartFromWatchRef.current = false;
+    manualStartPhoneTsRef.current = phoneStartTs > 0 ? phoneStartTs : 0;
+    manualAnalysisStartRef.current = startMs;
+    setManualAnalysisStartMs(startMs);
+  }, []);
+
+  const applyRemoteManualStop = useCallback(
+    (phoneStartTs: number, phoneStopTs: number, isWatchOriginatedStart: boolean = false) => {
+      const localNow = Date.now();
+      if (phoneStopTs > 0) {
+        if (phoneStopTs === lastHandledManualStopAtRef.current) return;
+        lastHandledManualStopAtRef.current = phoneStopTs;
+      }
+      const effectivePhoneStart =
+        phoneStartTs > 0 ? phoneStartTs : manualStartPhoneTsRef.current;
+      if (phoneStartTs > 0) {
+        lastHandledManualStartAtRef.current = phoneStartTs;
+      }
+
+      const stopLagMs =
+        phoneStopTs > 0 && Math.abs(localNow - phoneStopTs) <= 9_000
+          ? Math.max(0, localNow - phoneStopTs)
+          : 0;
+      const endMs = localNow - stopLagMs;
+
+      if (manualAnalysisStartRef.current !== null) {
+        let startMs = manualAnalysisStartRef.current;
+        if (
+          !manualStartFromWatchRef.current &&
+          !isWatchOriginatedStart &&
+          effectivePhoneStart > 0 &&
+          phoneStopTs > effectivePhoneStart
+        ) {
+          const phoneDurMs = phoneStopTs - effectivePhoneStart;
+          if (phoneDurMs >= 550 && phoneDurMs <= 30_000) {
+            startMs = endMs - phoneDurMs;
+          } else if (phoneDurMs > 0 && phoneDurMs < 550) {
+            // Sub-550ms accidental double-tap cancellation
+            if (effectivePhoneStart > 0) {
+              lastConsumedPhoneStartRef.current = effectivePhoneStart;
+            }
+            manualAnalysisStartRef.current = null;
+            manualStartPhoneTsRef.current = 0;
+            manualStartFromWatchRef.current = false;
+            setManualAnalysisStartMs(null);
+            return;
+          }
+        }
+        if (effectivePhoneStart > 0) {
+          lastConsumedPhoneStartRef.current = effectivePhoneStart;
+        }
+        manualAnalysisStartRef.current = null;
+        manualStartPhoneTsRef.current = 0;
+        manualStartFromWatchRef.current = false;
+        setManualAnalysisStartMs(null);
+        if (isStandalone) {
+          emitAnalysisShotRef.current(
+            endMs > startMs + 350 ? endMs : localNow,
+            "watch_manual",
+            startMs
+          );
+        }
+        return;
+      }
+
+      // Late manual window recovery ONLY when Phone originated INICIO and this phoneStartTs has not already been consumed
+      if (isWatchOriginatedStart) {
+        if (effectivePhoneStart > 0) {
+          lastConsumedPhoneStartRef.current = effectivePhoneStart;
+        }
+        return;
+      }
+      if (
+        isStandalone &&
+        effectivePhoneStart > 0 &&
+        effectivePhoneStart !== lastConsumedPhoneStartRef.current &&
+        phoneStopTs > effectivePhoneStart
+      ) {
+        const phoneDurMs = phoneStopTs - effectivePhoneStart;
+        lastConsumedPhoneStartRef.current = effectivePhoneStart;
+        if (phoneDurMs >= 550 && phoneDurMs <= 30_000) {
+          emitAnalysisShotRef.current(endMs, "watch_manual", endMs - phoneDurMs);
+        }
+      }
+    },
+    [isStandalone]
+  );
+
   useEffect(() => {
     manualAnalysisStartRef.current = manualAnalysisStartMs;
     if (!manualAnalysisStartMs) {
@@ -1075,12 +1200,33 @@ export default function SmartwatchMiniApp({
       return;
     }
     const updateElapsed = () => {
-      setManualElapsedSec(Math.max(0, (Date.now() - manualAnalysisStartMs) / 1000));
+      const elapsed = Math.max(0, (Date.now() - manualAnalysisStartMs) / 1000);
+      setManualElapsedSec(elapsed);
+      if (elapsed >= 30.0 && manualAnalysisStartRef.current) {
+        const startedAt = manualAnalysisStartRef.current;
+        const consumedPhoneStart = manualStartPhoneTsRef.current || lastHandledManualStartAtRef.current;
+        if (consumedPhoneStart > 0) {
+          lastConsumedPhoneStartRef.current = consumedPhoneStart;
+        }
+        manualAnalysisStartRef.current = null;
+        manualStartPhoneTsRef.current = 0;
+        manualStartFromWatchRef.current = false;
+        setManualAnalysisStartMs(null);
+        const stopNow = Date.now();
+        if (isStandalone) {
+          const emitted = emitAnalysisShotRef.current(stopNow, "watch_manual", startedAt);
+          if (!emitted) {
+            sendWatchCommand({ type: "ANALYSIS_MANUAL_STOP", ts: stopNow, source: "watch_manual" });
+          }
+        } else {
+          sendWatchCommand({ type: "ANALYSIS_MANUAL_STOP", ts: stopNow, source: "watch_manual" });
+        }
+      }
     };
     updateElapsed();
     const timer = window.setInterval(updateElapsed, 100);
     return () => window.clearInterval(timer);
-  }, [manualAnalysisStartMs]);
+  }, [manualAnalysisStartMs, isStandalone]);
 
   useEffect(() => {
     if (!activeState.analysisCalibrationJson) return;
@@ -1089,70 +1235,110 @@ export default function SmartwatchMiniApp({
       const reqStart = Number(parsed?.manualStartAt) || 0;
       const reqStop = Number(parsed?.manualStopAt) || 0;
       const reqTs = Number(parsed?.manualCaptureAt) || 0;
+      const isWatchOriginatedStart = parsed?.manualStartSource === "watch";
+      const snapUpdatedAt = Number(activeState.updatedAt) || 0;
+      const localNow = Date.now();
 
-      if (
-        reqStart > 0 &&
-        reqStart !== lastHandledManualStartAtRef.current &&
-        Math.abs(Date.now() - reqStart) <= 30_000
-      ) {
-        lastHandledManualStartAtRef.current = reqStart;
-        if (reqStop < reqStart) {
-          const localNow = Date.now();
-          manualAnalysisStartRef.current = localNow;
-          setManualAnalysisStartMs(localNow);
+      if (!hasSeededManualBaselineRef.current) {
+        hasSeededManualBaselineRef.current = true;
+        if (manualAnalysisStartRef.current === null) {
+          const isStaleOnPhoneClock =
+            snapUpdatedAt > 0 && reqStart > 0 && snapUpdatedAt - reqStart > 25_000;
+          const isStaleWithoutSnapClock =
+            snapUpdatedAt === 0 && reqStart > 0 && Math.abs(localNow - reqStart) > 12_000;
+          if (
+            isWatchOriginatedStart ||
+            reqStop >= reqStart ||
+            isStaleOnPhoneClock ||
+            isStaleWithoutSnapClock
+          ) {
+            if (reqStart > 0) {
+              lastHandledManualStartAtRef.current = reqStart;
+              lastConsumedPhoneStartRef.current = reqStart;
+            }
+            if (reqStop > 0) {
+              lastHandledManualStopAtRef.current = reqStop;
+            }
+            if (reqTs > 0) {
+              lastHandledManualCaptureAtRef.current = reqTs;
+            }
+            return;
+          }
         }
       }
 
+      const startFreshOnPhoneClock =
+        snapUpdatedAt > 0 ? snapUpdatedAt - reqStart <= 35_000 : Math.abs(localNow - reqStart) <= 35_000;
+      if (
+        reqStart > 0 &&
+        reqStart !== lastHandledManualStartAtRef.current &&
+        reqStart !== lastConsumedPhoneStartRef.current &&
+        reqStop < reqStart &&
+        startFreshOnPhoneClock
+      ) {
+        if (isWatchOriginatedStart) {
+          // Never auto-start a phantom new recording from a watch-originated start echo
+          lastHandledManualStartAtRef.current = reqStart;
+          lastConsumedPhoneStartRef.current = reqStart;
+        } else {
+          applyRemoteManualStart(reqStart);
+        }
+      }
+
+      const stopFreshOnPhoneClock =
+        manualAnalysisStartRef.current !== null ||
+        (snapUpdatedAt > 0 ? snapUpdatedAt - reqStop <= 30_000 : Math.abs(localNow - reqStop) <= 30_000);
       if (
         reqStop > 0 &&
         reqStop !== lastHandledManualStopAtRef.current &&
-        Math.abs(Date.now() - reqStop) <= 20_000
+        stopFreshOnPhoneClock
       ) {
-        if (lastHandledManualStopAtRef.current === 0 && Date.now() - reqStop > 4_000) {
-          lastHandledManualStopAtRef.current = reqStop;
-        } else {
-          lastHandledManualStopAtRef.current = reqStop;
-          const localNow = Date.now();
-          const phoneSpanMs =
-            reqStart > 0 && reqStop > reqStart && reqStop - reqStart >= 600 && reqStop - reqStart <= 60_000
-              ? Math.min(30_000, reqStop - reqStart)
-              : 0;
-          const startedAt =
-            phoneSpanMs > 0
-              ? localNow - phoneSpanMs
-              : manualAnalysisStartRef.current;
-          manualAnalysisStartRef.current = null;
-          setManualAnalysisStartMs(null);
-          if (isStandalone) {
-            emitAnalysisShotRef.current(localNow, "watch_manual", startedAt || undefined);
-          }
-        }
+        applyRemoteManualStop(reqStart, reqStop, isWatchOriginatedStart);
       }
 
       if (
         isStandalone &&
         reqTs > 0 &&
         reqTs !== lastHandledManualCaptureAtRef.current &&
-        Date.now() - reqTs <= 15_000
+        Math.abs(localNow - reqTs) <= 15_000
       ) {
-        if (lastHandledManualCaptureAtRef.current === 0 && Date.now() - reqTs > 4_000) {
-          lastHandledManualCaptureAtRef.current = reqTs;
-          return;
-        }
         lastHandledManualCaptureAtRef.current = reqTs;
         const startedAt = manualAnalysisStartRef.current;
         manualAnalysisStartRef.current = null;
+        manualStartPhoneTsRef.current = 0;
+        manualStartFromWatchRef.current = false;
         setManualAnalysisStartMs(null);
-        emitAnalysisShotRef.current(Date.now(), "watch_manual", startedAt || undefined);
+        emitAnalysisShotRef.current(localNow, "watch_manual", startedAt || undefined);
       }
     } catch {}
-  }, [isStandalone, activeState.analysisCalibrationJson]);
+  }, [
+    isStandalone,
+    activeState.analysisCalibrationJson,
+    activeState.updatedAt,
+    applyRemoteManualStart,
+    applyRemoteManualStop
+  ]);
 
   useEffect(() => {
-    if ((activeState.arrowsCount || 0) === 0) {
+    const curArrows = activeState.arrowsCount || 0;
+    const curSid = activeState.sessionId || "";
+    const resetFromPositive = prevArrowsCountRef.current > 0 && curArrows === 0;
+    const switchedActiveSession =
+      prevSessionIdRef.current !== "" &&
+      curSid !== "" &&
+      prevSessionIdRef.current !== curSid;
+    prevArrowsCountRef.current = curArrows;
+    prevSessionIdRef.current = curSid;
+
+    if (resetFromPositive || switchedActiveSession) {
       setLastAnalysisShot(null);
       manualAnalysisStartRef.current = null;
+      manualStartPhoneTsRef.current = 0;
+      manualStartFromWatchRef.current = false;
+      lastEmittedReleaseMsRef.current = 0;
       setManualAnalysisStartMs(null);
+    } else if (curArrows === 0) {
+      setLastAnalysisShot(null);
     }
   }, [activeState.arrowsCount, activeState.sessionId]);
 
@@ -1340,19 +1526,18 @@ export default function SmartwatchMiniApp({
           setInternalSnapshot(msg.payload);
         }
       } else if (msg.type === "ANALYSIS_MANUAL_START") {
-        const startTs = typeof msg.ts === "number" && msg.ts > 0 ? msg.ts : Date.now();
-        manualAnalysisStartRef.current = startTs;
-        setManualAnalysisStartMs(startTs);
+        if ((msg as any).source === "watch_manual") return;
+        const startTs = typeof msg.ts === "number" && msg.ts > 0 ? msg.ts : 0;
+        applyRemoteManualStart(startTs);
       } else if (msg.type === "ANALYSIS_MANUAL_STOP") {
-        const startedAt = manualAnalysisStartRef.current;
-        manualAnalysisStartRef.current = null;
-        setManualAnalysisStartMs(null);
-        if (isStandalone) {
-          emitAnalysisShotRef.current(Date.now(), "watch_manual", startedAt || undefined);
-        }
+        if ((msg as any).source === "watch_manual") return;
+        const stopTs = typeof msg.ts === "number" && msg.ts > 0 ? msg.ts : Date.now();
+        applyRemoteManualStop(lastHandledManualStartAtRef.current, stopTs, manualStartFromWatchRef.current);
       } else if (msg.type === "ANALYSIS_MANUAL_CAPTURE" && isStandalone) {
         const startedAt = manualAnalysisStartRef.current;
         manualAnalysisStartRef.current = null;
+        manualStartPhoneTsRef.current = 0;
+        manualStartFromWatchRef.current = false;
         setManualAnalysisStartMs(null);
         emitAnalysisShotRef.current(Date.now(), "watch_manual", startedAt || undefined);
       } else if (msg.type === "ANALYSIS_CALIBRATE_ZERO" && isStandalone) {
@@ -1376,7 +1561,12 @@ export default function SmartwatchMiniApp({
           }
         }, 2200);
       } else if (msg.type === "ANALYSIS_SHOT" && msg.analysisShotJson) {
+        if (lastHandledManualStartAtRef.current > 0) {
+          lastConsumedPhoneStartRef.current = lastHandledManualStartAtRef.current;
+        }
         manualAnalysisStartRef.current = null;
+        manualStartPhoneTsRef.current = 0;
+        manualStartFromWatchRef.current = false;
         setManualAnalysisStartMs(null);
         const decoded = decodeCompactShotAnalysis(msg.analysisShotJson);
         if (decoded) setLastAnalysisShot(decoded);
@@ -1384,7 +1574,14 @@ export default function SmartwatchMiniApp({
     });
     sendWatchCommand({ type: "REQUEST_STATE" });
     return unsub;
-  }, [liveSnapshot, isOpen, isPageVisible, isStandalone]);
+  }, [
+    liveSnapshot,
+    isOpen,
+    isPageVisible,
+    isStandalone,
+    applyRemoteManualStart,
+    applyRemoteManualStop
+  ]);
 
   const handleArrowDelta = useCallback(
     (delta: number, source: "watch_manual" | "watch_auto") => {
@@ -1905,6 +2102,9 @@ export default function SmartwatchMiniApp({
     if (manualAnalysisStartRef.current) return;
     const now = Date.now();
     triggerHaptic(50);
+    pendingShotRef.current.active = false;
+    manualStartFromWatchRef.current = true;
+    manualStartPhoneTsRef.current = 0;
     manualAnalysisStartRef.current = now;
     setManualAnalysisStartMs(now);
     sendWatchCommand({ type: "ANALYSIS_MANUAL_START", ts: now, source: "watch_manual" });
@@ -1914,10 +2114,21 @@ export default function SmartwatchMiniApp({
     const startedAt = manualAnalysisStartRef.current;
     if (!startedAt) return;
     const now = Date.now();
+    const consumedPhoneStart =
+      manualStartPhoneTsRef.current || lastHandledManualStartAtRef.current;
+    if (consumedPhoneStart > 0) {
+      lastConsumedPhoneStartRef.current = consumedPhoneStart;
+    }
     manualAnalysisStartRef.current = null;
+    manualStartPhoneTsRef.current = 0;
+    manualStartFromWatchRef.current = false;
     setManualAnalysisStartMs(null);
     if (isStandalone) {
-      emitAnalysisShotRef.current(now, "watch_manual", startedAt);
+      const emitted = emitAnalysisShotRef.current(now, "watch_manual", startedAt);
+      if (!emitted) {
+        triggerHaptic([45, 35, 65]);
+        sendWatchCommand({ type: "ANALYSIS_MANUAL_STOP", ts: now, source: "watch_manual" });
+      }
     } else {
       triggerHaptic([45, 35, 65]);
       sendWatchCommand({ type: "ANALYSIS_MANUAL_STOP", ts: now, source: "watch_manual" });

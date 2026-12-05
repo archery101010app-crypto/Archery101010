@@ -1912,6 +1912,24 @@ public class MainActivity extends BridgeActivity {
             }
 
             long now = System.currentTimeMillis();
+            long prevUpdatedAt = state.optLong("updatedAt", 0L);
+            String existingCalRaw = state.optString("analysisCalibrationJson", "");
+            if (existingCalRaw != null && !existingCalRaw.isEmpty()) {
+                try {
+                    JSONObject existingCal = new JSONObject(existingCalRaw);
+                    long prevStart = existingCal.optLong("manualStartAt", 0L);
+                    long prevStop = existingCal.optLong("manualStopAt", 0L);
+                    long refClock = prevUpdatedAt > 0L ? prevUpdatedAt : now;
+                    boolean staleWindow = (prevStop > 0L && (now - Math.max(prevStop, refClock)) > 15_000L)
+                            || (prevStart > 0L && (now - Math.max(prevStart, refClock)) > 35_000L);
+                    if (staleWindow) {
+                        existingCal.remove("manualStartAt");
+                        existingCal.remove("manualStopAt");
+                        existingCal.remove("manualStartSource");
+                        state.put("analysisCalibrationJson", existingCal.toString());
+                    }
+                } catch (Exception ignored) {}
+            }
             state.put("_ackCmdSeq", lastWatchCmdSeq);
             state.put("updatedAt", now);
 
@@ -2011,9 +2029,31 @@ public class MainActivity extends BridgeActivity {
                 state.put("distanceWalkedM", Math.max(state.optInt("distanceWalkedM", 0), walkedM));
             } else if ("TOGGLE_AUTO_DETECT".equals(cmdType) && cmdObj != null) {
                 state.put("autoDetectEnabled", cmdObj.optBoolean("enabled", false));
-            } else if ("ANALYSIS_SHOT".equals(cmdType)) {
-                state.put("arrowsCount", Math.max(0, state.optInt("arrowsCount", 0) + 1));
-                state.put("sessionActive", true);
+            } else if ("ANALYSIS_MANUAL_START".equals(cmdType)) {
+                state.put("autoDetectEnabled", false);
+                String calRaw = state.optString("analysisCalibrationJson", "{}");
+                try {
+                    JSONObject calObj = (calRaw != null && !calRaw.isEmpty()) ? new JSONObject(calRaw) : new JSONObject();
+                    calObj.put("manualStartAt", now);
+                    calObj.put("manualStartSource", "watch");
+                    calObj.remove("manualStopAt");
+                    state.put("analysisCalibrationJson", calObj.toString());
+                } catch (Exception ignored) {}
+            } else if ("ANALYSIS_SHOT".equals(cmdType) || "ANALYSIS_MANUAL_STOP".equals(cmdType)) {
+                if ("ANALYSIS_SHOT".equals(cmdType)) {
+                    state.put("arrowsCount", Math.max(0, state.optInt("arrowsCount", 0) + 1));
+                    state.put("sessionActive", true);
+                }
+                String calRaw = state.optString("analysisCalibrationJson", "");
+                if (calRaw != null && !calRaw.isEmpty()) {
+                    try {
+                        JSONObject calObj = new JSONObject(calRaw);
+                        calObj.remove("manualStartAt");
+                        calObj.remove("manualStopAt");
+                        calObj.remove("manualStartSource");
+                        state.put("analysisCalibrationJson", calObj.toString());
+                    } catch (Exception ignored) {}
+                }
             }
 
             String updatedJson = state.toString();

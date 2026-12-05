@@ -204,15 +204,16 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
         }
 
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let cleanJson = sanitizeExpiredManualWindowInSnapshot(jsonString, nowMs: nowMs)
         var payload: [String: Any] = [
             "type": "STATE_UPDATE",
-            "snapshot_json": jsonString,
+            "snapshot_json": cleanJson,
             "_ackCmdSeq": lastAckCmdSeq,
             "updated_at": nowMs,
             "_ts": nowMs
         ]
 
-        if let data = jsonString.data(using: .utf8),
+        if let data = cleanJson.data(using: .utf8),
            let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let inner = (parsed["payload"] as? [String: Any]) ?? parsed
             if let token = (parsed["sessionToken"] as? String) ?? (inner["sessionToken"] as? String), !token.isEmpty {
@@ -293,13 +294,15 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
             }
         }
 
+        let resolvedCmdType = (payload["cmdType"] as? String) ?? ""
+        let isEphemeralManualCmd = (resolvedCmdType == "ANALYSIS_MANUAL_START" || resolvedCmdType == "ANALYSIS_MANUAL_STOP")
         if session.isReachable {
             session.sendMessage(payload, replyHandler: nil, errorHandler: { _ in
-                if session.activationState == .activated && session.isPaired && session.isWatchAppInstalled {
+                if !isEphemeralManualCmd && session.activationState == .activated && session.isPaired && session.isWatchAppInstalled {
                     session.transferUserInfo(payload)
                 }
             })
-        } else if session.isPaired && session.isWatchAppInstalled {
+        } else if !isEphemeralManualCmd && session.isPaired && session.isWatchAppInstalled {
             session.transferUserInfo(payload)
         }
     }
@@ -469,12 +472,14 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
 
     public func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
         handleIncomingWatchDictionary(message, isRealtime: true)
-        let saved = UserDefaults.standard.string(forKey: prefsKey) ?? "{}"
+        let nowReplyMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let savedRaw = UserDefaults.standard.string(forKey: prefsKey) ?? "{}"
+        let saved = sanitizeExpiredManualWindowInSnapshot(savedRaw, nowMs: nowReplyMs)
         var reply: [String: Any] = [
             "type": "PONG",
             "snapshot_json": saved,
             "_ackCmdSeq": lastAckCmdSeq,
-            "_ts": Int64(Date().timeIntervalSince1970 * 1000)
+            "_ts": nowReplyMs
         ]
         if let data = saved.data(using: .utf8),
            let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -515,7 +520,7 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
 
     private func isCommandPayloadFresh(_ dict: [String: Any], nowMs: Int64, isRealtime: Bool) -> Bool {
         let cmdType = (dict["type"] as? String) ?? ""
-        let isAnalysisShot = (cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA")
+        let isAnalysisShot = (cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA" || cmdType == "ANALYSIS_ZERO_VECTOR")
         let allowedAgeMs = isAnalysisShot ? maxAnalysisShotAgeMs : maxWatchCommandAgeMs
         let rawTs = extractInt64(dict["_ts"] ?? dict["ts"] ?? dict["updated_at"])
         if rawTs > 0 {
@@ -532,7 +537,101 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
         return true
     }
 
-    private func incrementCachedArrowsForAnalysisShot() {
+    private func stripManualWindowFromCalibration(_ target: inout [String: Any]) {
+        guard let calStr = target["analysisCalibrationJson"] as? String,
+              !calStr.isEmpty,
+              let calData = calStr.data(using: .utf8),
+              var calObj = (try? JSONSerialization.jsonObject(with: calData)) as? [String: Any] else {
+            return
+        }
+        let hadManual = (calObj["manualStartAt"] != nil || calObj["manualStopAt"] != nil || calObj["manualStartSource"] != nil)
+        guard hadManual else { return }
+        calObj.removeValue(forKey: "manualStartAt")
+        calObj.removeValue(forKey: "manualStopAt")
+        calObj.removeValue(forKey: "manualStartSource")
+        if JSONSerialization.isValidJSONObject(calObj),
+           let cleanData = try? JSONSerialization.data(withJSONObject: calObj, options: []),
+           let cleanStr = String(data: cleanData, encoding: .utf8) {
+            target["analysisCalibrationJson"] = cleanStr
+        }
+    }
+
+    private func sanitizeExpiredManualWindowInSnapshot(_ rawJson: String, nowMs: Int64) -> String {
+        guard !rawJson.isEmpty,
+              let data = rawJson.data(using: .utf8),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return rawJson
+        }
+        let hasNestedPayload = (root["payload"] as? [String: Any]) != nil
+        var target = (root["payload"] as? [String: Any]) ?? root
+        let prevUpd = extractInt64(target["updatedAt"] ?? root["updatedAt"])
+        guard let calStr = target["analysisCalibrationJson"] as? String,
+              !calStr.isEmpty,
+              let calData = calStr.data(using: .utf8),
+              let calObj = (try? JSONSerialization.jsonObject(with: calData)) as? [String: Any] else {
+            return rawJson
+        }
+        let reqStart = extractInt64(calObj["manualStartAt"])
+        let reqStop = extractInt64(calObj["manualStopAt"])
+        let refClock = prevUpd > 0 ? prevUpd : nowMs
+        let isStale = (reqStop > 0 && (nowMs - max(reqStop, refClock)) > 15_000)
+            || (reqStart > 0 && (nowMs - max(reqStart, refClock)) > 35_000)
+        guard isStale else { return rawJson }
+
+        stripManualWindowFromCalibration(&target)
+        if hasNestedPayload {
+            root["payload"] = target
+        } else {
+            root = target
+        }
+        if JSONSerialization.isValidJSONObject(root),
+           let nextData = try? JSONSerialization.data(withJSONObject: root, options: []),
+           let nextStr = String(data: nextData, encoding: .utf8) {
+            UserDefaults.standard.set(nextStr, forKey: prefsKey)
+            return nextStr
+        }
+        return rawJson
+    }
+
+    private func markWatchManualStartInCachedSnapshot(nowMs: Int64) {
+        guard let saved = UserDefaults.standard.string(forKey: prefsKey),
+              !saved.isEmpty,
+              let data = saved.data(using: .utf8),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return
+        }
+        let hasNestedPayload = (root["payload"] as? [String: Any]) != nil
+        var target = (root["payload"] as? [String: Any]) ?? root
+        target["autoDetectEnabled"] = false
+        target["updatedAt"] = nowMs
+        var calObj: [String: Any] = [:]
+        if let calStr = target["analysisCalibrationJson"] as? String,
+           let calData = calStr.data(using: .utf8),
+           let parsedCal = (try? JSONSerialization.jsonObject(with: calData)) as? [String: Any] {
+            calObj = parsedCal
+        }
+        calObj["manualStartAt"] = nowMs
+        calObj["manualStartSource"] = "watch"
+        calObj.removeValue(forKey: "manualStopAt")
+        if JSONSerialization.isValidJSONObject(calObj),
+           let calData = try? JSONSerialization.data(withJSONObject: calObj, options: []),
+           let calStr = String(data: calData, encoding: .utf8) {
+            target["analysisCalibrationJson"] = calStr
+        }
+        if hasNestedPayload {
+            root["payload"] = target
+        } else {
+            root = target
+        }
+        if JSONSerialization.isValidJSONObject(root),
+           let nextData = try? JSONSerialization.data(withJSONObject: root, options: []),
+           let nextStr = String(data: nextData, encoding: .utf8) {
+            UserDefaults.standard.set(nextStr, forKey: prefsKey)
+            syncSnapshotToWatch(jsonString: nextStr)
+        }
+    }
+
+    private func incrementCachedArrowsForAnalysisShot(incrementArrows: Bool = true) {
         guard let saved = UserDefaults.standard.string(forKey: prefsKey),
               !saved.isEmpty,
               let data = saved.data(using: .utf8),
@@ -540,12 +639,18 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
             return
         }
         if var payload = root["payload"] as? [String: Any] {
-            let prev = extractInt(payload["arrowsCount"])
-            payload["arrowsCount"] = max(0, prev) + 1
+            if incrementArrows {
+                let prev = extractInt(payload["arrowsCount"])
+                payload["arrowsCount"] = max(0, prev) + 1
+            }
+            stripManualWindowFromCalibration(&payload)
             root["payload"] = payload
         } else {
-            let prev = extractInt(root["arrowsCount"])
-            root["arrowsCount"] = max(0, prev) + 1
+            if incrementArrows {
+                let prev = extractInt(root["arrowsCount"])
+                root["arrowsCount"] = max(0, prev) + 1
+            }
+            stripManualWindowFromCalibration(&root)
         }
         if JSONSerialization.isValidJSONObject(root),
            let nextData = try? JSONSerialization.data(withJSONObject: root, options: []),
@@ -648,7 +753,11 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
             }
         }
         if cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA" {
-            incrementCachedArrowsForAnalysisShot()
+            incrementCachedArrowsForAnalysisShot(incrementArrows: true)
+        } else if cmdType == "ANALYSIS_MANUAL_STOP" {
+            incrementCachedArrowsForAnalysisShot(incrementArrows: false)
+        } else if cmdType == "ANALYSIS_MANUAL_START" {
+            markWatchManualStartInCachedSnapshot(nowMs: nowMs)
         }
 
         guard JSONSerialization.isValidJSONObject(normalized),
@@ -690,7 +799,7 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let ts = extractInt64(obj["_ts"] ?? obj["ts"])
                 let cmdType = (obj["type"] as? String) ?? ""
-                let allowedAgeMs = (cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA")
+                let allowedAgeMs = (cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA" || cmdType == "ANALYSIS_ZERO_VECTOR")
                     ? maxAnalysisShotAgeMs
                     : maxWatchCommandAgeMs
                 if ts <= 0 || (nowMs - ts) <= allowedAgeMs {

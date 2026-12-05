@@ -758,6 +758,7 @@ export function analyzeImuShotWindow(params: {
   samples: RawImuSample[];
   releaseTimestampMs?: number;
   manualStartTimestampMs?: number;
+  minWindowStartTimestampMs?: number;
   shotNumber: number;
   distanceM: number;
   bowType: AnalysisBowType;
@@ -772,6 +773,7 @@ export function analyzeImuShotWindow(params: {
   const {
     samples,
     manualStartTimestampMs,
+    minWindowStartTimestampMs,
     shotNumber,
     distanceM = 18,
     bowType = "Barebow",
@@ -810,15 +812,30 @@ export function analyzeImuShotWindow(params: {
   if (sorted.length < 10) return null;
 
   const rawEnd = params.releaseTimestampMs ?? sorted[sorted.length - 1].t;
+  if (
+    typeof manualStartTimestampMs === "number" &&
+    manualStartTimestampMs > 0 &&
+    rawEnd - manualStartTimestampMs < 550
+  ) {
+    // Reject accidental sub-550ms INICIO -> FINAL double-taps instead of falling back to 10s pre-INICIO history
+    return null;
+  }
   const hasExplicitManualWindow =
     typeof manualStartTimestampMs === "number" &&
     manualStartTimestampMs > 0 &&
-    rawEnd - manualStartTimestampMs >= 600;
+    rawEnd - manualStartTimestampMs >= 550;
 
-  // In explicit INICIO -> FINAL mode, honor the archer's start timestamp (up to 30s) and trim post-shot arm drop / button tap
-  const windowStart = hasExplicitManualWindow
+  // In explicit INICIO -> FINAL mode, honor the archer's start timestamp (up to 30s) and trim post-shot arm drop / button tap,
+  // while never reaching back into a previous consecutive shot's recoil window.
+  const baseWindowStart = hasExplicitManualWindow
     ? Math.max(rawEnd - 30_000, manualStartTimestampMs as number)
     : rawEnd - 10_000;
+  const windowStart =
+    typeof minWindowStartTimestampMs === "number" &&
+    minWindowStartTimestampMs > baseWindowStart &&
+    rawEnd - minWindowStartTimestampMs >= 650
+      ? minWindowStartTimestampMs
+      : baseWindowStart;
 
   let tEnd = rawEnd;
   if (hasExplicitManualWindow) {
@@ -1196,6 +1213,9 @@ export function analyzeImuShotWindow(params: {
     }
     aimStartIdx = i;
   }
+  if (targetTraj.length >= 4) {
+    aimStartIdx = clamp(aimStartIdx, 1, targetTraj.length - 2);
+  }
 
   // Detect Preparatory Raise Start & Trim Idle Pre-Raise Dead Time:
   // Walking backwards from aimStartIdx across the active bow-raise / draw sweep,
@@ -1360,7 +1380,7 @@ export function analyzeImuShotWindow(params: {
   const preBreakCm = Number(clamp(maxPreBreak, 0.2, faceRadiusCm * 0.6).toFixed(1));
 
   const postFollowSamples = sorted.filter((s) => s.t >= tEnd + 80 && s.t <= tEnd + 340);
-  let followThroughPct: number | undefined;
+  let followThroughPct: number = 92;
   if (postFollowSamples.length >= 2) {
     let fAx = 0;
     let fAy = 0;
