@@ -52,13 +52,21 @@ export default function AnalysisCalibrationModal({
     bowType: initialProfile.bowType,
     bowWrist,
     distanceM,
-    zeroGravityVec: initialProfile.zeroGravityVec
+    zeroGravityVec: initialProfile.zeroGravityVec,
+    personalPrepSec: initialProfile.personalPrepSec,
+    personalAimSec: initialProfile.personalAimSec,
+    settleScale: initialProfile.settleScale,
+    cycleCalibratedAt: initialProfile.cycleCalibratedAt
   });
   latestValuesRef.current = {
     bowType: initialProfile.bowType,
     bowWrist,
     distanceM,
-    zeroGravityVec: initialProfile.zeroGravityVec
+    zeroGravityVec: initialProfile.zeroGravityVec,
+    personalPrepSec: initialProfile.personalPrepSec,
+    personalAimSec: initialProfile.personalAimSec,
+    settleScale: initialProfile.settleScale,
+    cycleCalibratedAt: initialProfile.cycleCalibratedAt
   };
 
   useEffect(() => {
@@ -173,7 +181,19 @@ export default function AnalysisCalibrationModal({
             Array.isArray(cur.zeroGravityVec) && cur.zeroGravityVec.length === 3
               ? cur.zeroGravityVec
               : [0, 0, 9.81],
-          calibratedAt: Date.now()
+          calibratedAt: Date.now(),
+          ...(typeof cur.personalPrepSec === "number" && cur.personalPrepSec > 0
+            ? { personalPrepSec: cur.personalPrepSec }
+            : {}),
+          ...(typeof cur.personalAimSec === "number" && cur.personalAimSec > 0
+            ? { personalAimSec: cur.personalAimSec }
+            : {}),
+          ...(typeof cur.settleScale === "number" && Number.isFinite(cur.settleScale)
+            ? { settleScale: cur.settleScale }
+            : {}),
+          ...(typeof cur.cycleCalibratedAt === "number" && cur.cycleCalibratedAt > 0
+            ? { cycleCalibratedAt: cur.cycleCalibratedAt }
+            : {})
         };
         saveAnalysisCalibration(updated, userUid);
         onSaveCalibration(updated);

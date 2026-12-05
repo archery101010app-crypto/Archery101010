@@ -47,12 +47,15 @@ import {
   AnalysisBowType,
   AnalysisCalibrationProfile,
   AnalysisMarkedImpact,
+  AnalysisShotPlatform,
   AnalysisShotRecord,
   computeAnalysisSessionSummary,
   decodeCompactShotAnalysis,
   extractAnalysisShots,
   isAnalysisSession,
   loadSavedAnalysisCalibration,
+  normalizeZeroGravityVecToMs2,
+  refineShotWithPersonalCycle,
   saveAnalysisCalibration
 } from "@/lib/scoring/shotAnalysisEngine";
 import AnalysisDianaSvg from "./AnalysisDianaSvg";
@@ -249,7 +252,11 @@ export default function AnalysisView({
   const promptedCalibrationOnceRef = useRef<boolean>(false);
   const prevWatchConnectedRef = useRef<boolean>(false);
   const seenShotKeysRef = useRef<Set<string>>(new Set());
-  const lastShotRecvTsRef = useRef<{ ts: number; sig: string }>({ ts: 0, sig: "" });
+  const lastShotRecvTsRef = useRef<{ ts: number; shotTs: number; sig: string }>({
+    ts: 0,
+    shotTs: 0,
+    sig: ""
+  });
 
   const [watchConnStatus, setWatchConnStatus] = useState<WatchConnectionStatus>({
     isNativeAndroid: false,
@@ -334,6 +341,14 @@ export default function AnalysisView({
         if (draft) {
           const restoredShots = extractAnalysisShots(draft);
           if (restoredShots.length > 0) {
+            for (const rs of restoredShots) {
+              if (rs.sourceId) {
+                seenShotKeysRef.current.add(rs.sourceId);
+                seenShotKeysRef.current.add(`${rs.sourceId}|${rs.timestamp}`);
+              }
+              seenShotKeysRef.current.add(rs.id);
+              seenShotKeysRef.current.add(`${rs.id}|${rs.timestamp}`);
+            }
             sessionIdRef.current = draft.id;
             sessionStartTsRef.current = draft.timestamp || Date.now();
             shotsRef.current = restoredShots;
@@ -589,6 +604,9 @@ export default function AnalysisView({
         bowWrist: calibration.bowWrist,
         distanceM: calibration.distanceM,
         zeroGravityVec: calibration.zeroGravityVec,
+        ...(typeof calibration.settleScale === "number"
+          ? { settleScale: calibration.settleScale }
+          : {}),
         ...(manualStartAt > 0 ? { manualStartAt } : {}),
         ...(manualStopAt > 0 ? { manualStopAt } : {}),
         ...(calibrateZeroAt > 0 ? { calibrateZeroAt } : {})
@@ -599,6 +617,7 @@ export default function AnalysisView({
         manualStopAt,
         calibrateZeroAt,
         calibration.calibratedAt || 0,
+        calibration.cycleCalibratedAt || 0,
         shots[shots.length - 1]?.timestamp || 0
       )
     };
@@ -724,22 +743,14 @@ export default function AnalysisView({
         return;
       }
       if (msg.type === "ANALYSIS_ZERO_VECTOR") {
-        let vec: [number, number, number] | null = null;
+        let vec: [number, number, number] | undefined;
         if (Array.isArray(msg.zeroGravityVec) && msg.zeroGravityVec.length === 3) {
-          vec = [
-            Number(msg.zeroGravityVec[0]) || 0,
-            Number(msg.zeroGravityVec[1]) || 0,
-            Number(msg.zeroGravityVec[2]) || 9.81
-          ];
+          vec = normalizeZeroGravityVecToMs2(msg.zeroGravityVec);
         } else if (typeof msg.analysisShotJson === "string") {
           try {
             const parsed = JSON.parse(msg.analysisShotJson);
             if (Array.isArray(parsed) && parsed.length === 3) {
-              vec = [
-                Number(parsed[0]) || 0,
-                Number(parsed[1]) || 0,
-                Number(parsed[2]) || 9.81
-              ];
+              vec = normalizeZeroGravityVecToMs2(parsed);
             }
           } catch {}
         }
@@ -762,19 +773,29 @@ export default function AnalysisView({
         const decoded = decodeCompactShotAnalysis(msg.analysisShotJson, nextNum);
         if (!decoded) return;
 
-        // Deduplicate simultaneous Bluetooth + 6-Digit Cloud delivery of the same shot
-        const dedupKey = `${decoded.id}|${decoded.timestamp}`;
-        const sigKey = `${decoded.prepSeconds.toFixed(1)}|${decoded.aimSeconds.toFixed(1)}|${decoded.stabilityPct}`;
+        // Deduplicate simultaneous Bluetooth + Cloud delivery of the SAME shot by capture sourceId
+        // (falling back to physical timestamp + metric signature ONLY for legacy payloads without an explicit id)
+        // — NEVER dropping distinct queued offline shots flushing < 1.2s apart!
+        const hasExplicitSourceId = /"(?:id|sourceId)"\s*:/.test(msg.analysisShotJson);
+        const stableSourceId = String(decoded.sourceId || decoded.id || `SHOT-${decoded.timestamp}`);
+        const dedupKey = `${stableSourceId}|${decoded.timestamp}`;
+        const sigKey = `${decoded.prepSeconds.toFixed(1)}|${decoded.aimSeconds.toFixed(1)}|${decoded.stabilityPct}|${decoded.holdMoa ?? 0}`;
         const nowRecv = Date.now();
+        const isSamePhysicalDualDelivery =
+          !hasExplicitSourceId &&
+          nowRecv - lastShotRecvTsRef.current.ts < 3000 &&
+          Math.abs(decoded.timestamp - lastShotRecvTsRef.current.shotTs) <= 2200 &&
+          lastShotRecvTsRef.current.sig === sigKey;
         if (
+          seenShotKeysRef.current.has(stableSourceId) ||
           seenShotKeysRef.current.has(dedupKey) ||
-          nowRecv - lastShotRecvTsRef.current.ts < 1200 ||
-          (nowRecv - lastShotRecvTsRef.current.ts < 2500 && lastShotRecvTsRef.current.sig === sigKey)
+          isSamePhysicalDualDelivery
         ) {
           return;
         }
+        seenShotKeysRef.current.add(stableSourceId);
         seenShotKeysRef.current.add(dedupKey);
-        lastShotRecvTsRef.current = { ts: nowRecv, sig: sigKey };
+        lastShotRecvTsRef.current = { ts: nowRecv, shotTs: decoded.timestamp, sig: sigKey };
 
         const bleNow = bleHrRef.current;
         const resolvedBpm =
@@ -786,14 +807,46 @@ export default function AnalysisView({
             ? Math.round(msg.heartRateBpm)
             : undefined;
 
-        const enrichedShot: AnalysisShotRecord = {
+        const rawTs = Number(decoded.timestamp) || 0;
+        const clockCorrected = rawTs < 1_577_836_800_000 || rawTs > nowRecv + 300_000;
+        const resolvedTimestamp = clockCorrected ? nowRecv : rawTs;
+        const msgSourceUpper = String((msg as any).source || "").toUpperCase();
+        const inferredPlatform: AnalysisShotPlatform =
+          decoded.source?.platform && decoded.source.platform !== "UNKNOWN"
+            ? decoded.source.platform
+            : msgSourceUpper.endsWith("_CIQ") || msgSourceUpper === "CIQ"
+            ? "CIQ"
+            : msgSourceUpper === "WATCHOS"
+            ? "WATCHOS"
+            : msgSourceUpper === "WEAR_OS"
+            ? "WEAR_OS"
+            : msgSourceUpper === "WEB_WATCH" || msgSourceUpper === "WEB"
+            ? "WEB"
+            : "UNKNOWN";
+        const transport: "CLOUD" | "NATIVE" =
+          (msg as any)._transport === "CLOUD" ? "CLOUD" : "NATIVE";
+
+        const baseEnrichedShot: AnalysisShotRecord = {
           ...decoded,
-          id: `SHOT-${Date.now()}-${nextNum}`,
+          id: `SHOT-${nowRecv}-${nextNum}`,
+          sourceId: stableSourceId,
+          timestamp: resolvedTimestamp,
           shotNumber: nextNum,
           distanceM: calibration.distanceM,
           bowType: calibration.bowType,
-          ...(resolvedBpm ? { heartRateBpm: resolvedBpm } : {})
+          ...(resolvedBpm ? { heartRateBpm: resolvedBpm } : {}),
+          source: {
+            platform: inferredPlatform,
+            ...(decoded.source?.sensor ? { sensor: decoded.source.sensor } : {}),
+            ...(decoded.source?.sampleHz ? { sampleHz: decoded.source.sampleHz } : {}),
+            ...(decoded.source?.sampleCount ? { sampleCount: decoded.source.sampleCount } : {}),
+            trajectory: decoded.source?.trajectory || "FULL",
+            schemaVersion: decoded.source?.schemaVersion || 1,
+            transport,
+            ...(clockCorrected ? { clockCorrected: true } : {})
+          }
         };
+        const enrichedShot = refineShotWithPersonalCycle(baseEnrichedShot, calibration);
 
         const updatedShots = [...shotsRef.current, enrichedShot];
         shotsRef.current = updatedShots;
@@ -805,7 +858,7 @@ export default function AnalysisView({
         persistSessionSnapshot(updatedShots, true).catch(() => {});
       }
     });
-  }, [calibration.distanceM, calibration.bowType, persistSessionSnapshot]);
+  }, [calibration, persistSessionSnapshot, user?.uid]);
 
   const getBowLabel = (b?: string) => {
     const raw =
@@ -2009,7 +2062,27 @@ export default function AnalysisView({
           sendWatchCommand({ type: "ANALYSIS_CALIBRATE_ZERO" });
         }}
         onClose={() => setIsCalibrationOpen(false)}
-        onSaveCalibration={(next) => setCalibration(next)}
+        onSaveCalibration={(next) => {
+          setCalibration((prev) => {
+            const prevHasRealZero = Boolean(
+              normalizeZeroGravityVecToMs2(prev.zeroGravityVec, true)
+            );
+            const nextHasRealZero = Boolean(
+              normalizeZeroGravityVecToMs2(next.zeroGravityVec, true)
+            );
+            const merged: AnalysisCalibrationProfile = {
+              ...prev,
+              ...next,
+              zeroGravityVec: nextHasRealZero
+                ? next.zeroGravityVec
+                : prevHasRealZero
+                ? prev.zeroGravityVec
+                : next.zeroGravityVec
+            };
+            saveAnalysisCalibration(merged, user?.uid);
+            return merged;
+          });
+        }}
       />
 
       <SmartwatchMiniApp

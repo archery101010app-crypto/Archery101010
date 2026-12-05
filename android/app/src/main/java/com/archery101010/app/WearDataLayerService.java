@@ -302,6 +302,9 @@ public class WearDataLayerService extends WearableListenerService {
                 state.put("distanceWalkedM", Math.max(state.optInt("distanceWalkedM", 0), walkedM));
             } else if ("TOGGLE_AUTO_DETECT".equals(cmdType)) {
                 state.put("autoDetectEnabled", cmdObj.optBoolean("enabled", true));
+            } else if ("ANALYSIS_SHOT".equals(cmdType)) {
+                state.put("arrowsCount", Math.max(0, state.optInt("arrowsCount", 0) + 1));
+                state.put("sessionActive", true);
             } else if ("FINISH_SESSION_FROM_WATCH".equals(cmdType)) {
                 state.put("sessionActive", false);
                 state.put("arrowsCount", 0);

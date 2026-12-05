@@ -21,8 +21,9 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
     private let seenCmdIdsKey = "archery_101010_seen_watch_cmd_ids"
     private let ackSeqKey = "archery_101010_last_ack_watch_seq"
     private let maxWatchCommandAgeMs: Int64 = 15 * 60 * 1000 // 15 minutes TTL
-    private let maxSeenCmdIdsCount = 200
-    private let maxPendingQueueCount = 100
+    private let maxAnalysisShotAgeMs: Int64 = 2 * 60 * 60 * 1000 // 2 hours TTL for queued round shots
+    private let maxSeenCmdIdsCount = 240
+    private let maxPendingQueueCount = 150
 
     private var lastAckCmdSeq: Int64 = 0
     private var lastPongTimestampMs: Int64 = 0
@@ -514,10 +515,12 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
 
     private func isCommandPayloadFresh(_ dict: [String: Any], nowMs: Int64, isRealtime: Bool) -> Bool {
         let cmdType = (dict["type"] as? String) ?? ""
+        let isAnalysisShot = (cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA")
+        let allowedAgeMs = isAnalysisShot ? maxAnalysisShotAgeMs : maxWatchCommandAgeMs
         let rawTs = extractInt64(dict["_ts"] ?? dict["ts"] ?? dict["updated_at"])
         if rawTs > 0 {
             let ageMs = nowMs - rawTs
-            if ageMs > maxWatchCommandAgeMs {
+            if ageMs > allowedAgeMs {
                 return false
             }
             return true
@@ -527,6 +530,29 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
             return false
         }
         return true
+    }
+
+    private func incrementCachedArrowsForAnalysisShot() {
+        guard let saved = UserDefaults.standard.string(forKey: prefsKey),
+              !saved.isEmpty,
+              let data = saved.data(using: .utf8),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return
+        }
+        if var payload = root["payload"] as? [String: Any] {
+            let prev = extractInt(payload["arrowsCount"])
+            payload["arrowsCount"] = max(0, prev) + 1
+            root["payload"] = payload
+        } else {
+            let prev = extractInt(root["arrowsCount"])
+            root["arrowsCount"] = max(0, prev) + 1
+        }
+        if JSONSerialization.isValidJSONObject(root),
+           let nextData = try? JSONSerialization.data(withJSONObject: root, options: []),
+           let nextStr = String(data: nextData, encoding: .utf8) {
+            UserDefaults.standard.set(nextStr, forKey: prefsKey)
+            syncSnapshotToWatch(jsonString: nextStr)
+        }
     }
 
     private func forwardWatchHeartRateIfPresent(_ dict: [String: Any], cmdType: String) {
@@ -615,9 +641,14 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
         if normalized["_ts"] == nil {
             normalized["_ts"] = nowMs
         }
-        if cmdType == "ANALYSIS_SHOT_DATA" && normalized["analysisShotJson"] == nil,
-           let rawShot = normalized["value"] as? String {
-            normalized["analysisShotJson"] = String(rawShot.prefix(3500))
+        if cmdType == "ANALYSIS_SHOT_DATA" {
+            normalized["type"] = "ANALYSIS_SHOT"
+            if normalized["analysisShotJson"] == nil, let rawShot = normalized["value"] as? String {
+                normalized["analysisShotJson"] = String(rawShot.prefix(3500))
+            }
+        }
+        if cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA" {
+            incrementCachedArrowsForAnalysisShot()
         }
 
         guard JSONSerialization.isValidJSONObject(normalized),
@@ -658,7 +689,11 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
             if let data = item.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let ts = extractInt64(obj["_ts"] ?? obj["ts"])
-                if ts <= 0 || (nowMs - ts) <= maxWatchCommandAgeMs {
+                let cmdType = (obj["type"] as? String) ?? ""
+                let allowedAgeMs = (cmdType == "ANALYSIS_SHOT" || cmdType == "ANALYSIS_SHOT_DATA")
+                    ? maxAnalysisShotAgeMs
+                    : maxWatchCommandAgeMs
+                if ts <= 0 || (nowMs - ts) <= allowedAgeMs {
                     validQueue.append(item)
                 }
             }

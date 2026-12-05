@@ -1003,6 +1003,9 @@ export default function SmartwatchMiniApp({
             if (Array.isArray(parsed.zeroGravityVec) && parsed.zeroGravityVec.length === 3) {
               calibration.zeroGravityVec = parsed.zeroGravityVec as [number, number, number];
             }
+            if (typeof parsed.settleScale === "number" && Number.isFinite(parsed.settleScale)) {
+              calibration.settleScale = parsed.settleScale;
+            }
           }
         } catch {}
       }
@@ -1024,7 +1027,11 @@ export default function SmartwatchMiniApp({
         bowType: calibration.bowType || "Barebow",
         bowWrist: calibration.bowWrist || "LEFT",
         zeroGravityVec: calibration.zeroGravityVec,
-        heartRateBpm: liveHr
+        ...(typeof calibration.settleScale === "number"
+          ? { settleScale: calibration.settleScale }
+          : {}),
+        heartRateBpm: liveHr,
+        platform: "WEB"
       });
 
       if (!analyzed) return;
@@ -1086,29 +1093,38 @@ export default function SmartwatchMiniApp({
       if (
         reqStart > 0 &&
         reqStart !== lastHandledManualStartAtRef.current &&
-        Date.now() - reqStart <= 25_000
+        Math.abs(Date.now() - reqStart) <= 30_000
       ) {
         lastHandledManualStartAtRef.current = reqStart;
         if (reqStop < reqStart) {
-          manualAnalysisStartRef.current = reqStart;
-          setManualAnalysisStartMs(reqStart);
+          const localNow = Date.now();
+          manualAnalysisStartRef.current = localNow;
+          setManualAnalysisStartMs(localNow);
         }
       }
 
       if (
         reqStop > 0 &&
         reqStop !== lastHandledManualStopAtRef.current &&
-        Date.now() - reqStop <= 15_000
+        Math.abs(Date.now() - reqStop) <= 20_000
       ) {
         if (lastHandledManualStopAtRef.current === 0 && Date.now() - reqStop > 4_000) {
           lastHandledManualStopAtRef.current = reqStop;
         } else {
           lastHandledManualStopAtRef.current = reqStop;
-          const startedAt = manualAnalysisStartRef.current;
+          const localNow = Date.now();
+          const phoneSpanMs =
+            reqStart > 0 && reqStop > reqStart && reqStop - reqStart >= 600 && reqStop - reqStart <= 60_000
+              ? Math.min(30_000, reqStop - reqStart)
+              : 0;
+          const startedAt =
+            phoneSpanMs > 0
+              ? localNow - phoneSpanMs
+              : manualAnalysisStartRef.current;
           manualAnalysisStartRef.current = null;
           setManualAnalysisStartMs(null);
           if (isStandalone) {
-            emitAnalysisShotRef.current(Date.now(), "watch_manual", startedAt || undefined);
+            emitAnalysisShotRef.current(localNow, "watch_manual", startedAt || undefined);
           }
         }
       }
@@ -1570,13 +1586,19 @@ export default function SmartwatchMiniApp({
     }[sensitivity];
 
     let lastImpulseUiUpdateMs = 0;
+    // iOS Safari/WebKit reports DeviceMotionEvent.accelerationIncludingGravity with -9.81 m/s² flat face-up (opposite to W3C Android +9.81 m/s²)
+    const iosAccelSign =
+      typeof DeviceMotionEvent !== "undefined" &&
+      typeof (DeviceMotionEvent as unknown as { requestPermission?: unknown }).requestPermission === "function"
+        ? -1
+        : 1;
 
     const handleMotion = (event: DeviceMotionEvent) => {
       const acc = event.accelerationIncludingGravity;
       if (!acc) return;
-      const ax = acc.x || 0;
-      const ay = acc.y || 0;
-      const az = acc.z || 0;
+      const ax = (acc.x || 0) * iosAccelSign;
+      const ay = (acc.y || 0) * iosAccelSign;
+      const az = (acc.z || 0) * iosAccelSign;
       const mag = Math.sqrt(ax * ax + ay * ay + az * az);
       const dyn = mag - smoothedMagRef.current;
       smoothedMagRef.current = 0.96 * smoothedMagRef.current + 0.04 * mag;

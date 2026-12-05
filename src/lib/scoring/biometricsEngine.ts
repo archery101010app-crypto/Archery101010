@@ -13,6 +13,7 @@ import {
   type Unsubscribe
 } from "firebase/firestore";
 import { getSessionArrows, getSessionHeartRateStats } from "./sessionMetrics.ts";
+import { normalizeZeroGravityVecToMs2 } from "./shotAnalysisEngine.ts";
 export { getSessionHeartRateStats };
 
 export interface BiometricSessionSnapshot {
@@ -928,7 +929,7 @@ function clampNum(val: unknown, fallback: number, min: number, max: number): num
   return Math.max(min, Math.min(max, n));
 }
 
-function buildPhoneCloudSessionFields(
+export function buildPhoneCloudSessionFields(
   snapshot: BiometricSessionSnapshot | null,
   uid: string,
   sessionToken: string,
@@ -945,6 +946,20 @@ function buildPhoneCloudSessionFields(
     s?.sensitivityLevel === 0 || s?.sensitivityLevel === 1 || s?.sensitivityLevel === 2
       ? s.sensitivityLevel
       : getSavedSensitivityLevel();
+  const isAnalysisMode = Boolean(s?.analysisMode || s?.practiceType === "Análisis");
+  let calZeroAtTopLevel: number | undefined;
+  let zeroVecTopLevel: [number, number, number] | undefined;
+  if (typeof s?.analysisCalibrationJson === "string" && s.analysisCalibrationJson) {
+    try {
+      const parsedCal = JSON.parse(s.analysisCalibrationJson);
+      if (typeof parsedCal?.calibrateZeroAt === "number" && parsedCal.calibrateZeroAt > 0) {
+        calZeroAtTopLevel = Math.round(parsedCal.calibrateZeroAt);
+      }
+      if (Array.isArray(parsedCal?.zeroGravityVec) && parsedCal.zeroGravityVec.length === 3) {
+        zeroVecTopLevel = normalizeZeroGravityVecToMs2(parsedCal.zeroGravityVec);
+      }
+    } catch {}
+  }
   const now = Date.now();
   const expiresAtMs = now + WATCH_SESSION_TTL_MS;
 
@@ -965,15 +980,17 @@ function buildPhoneCloudSessionFields(
     stepsCount: Math.round(clampNum(s?.stepsCount, 0, 0, 1000000)),
     distanceWalkedM: Math.round(clampNum(s?.distanceWalkedM, 0, 0, 1000000)),
     caloriesBurnedKcal: Math.round(clampNum(s?.activeKcal, 0, 0, 100000)),
-    autoDetectEnabled: false,
+    autoDetectEnabled: isAnalysisMode ? Boolean(s?.autoDetectEnabled) : false,
     sensitivityLevel,
     bowPoundageLbs: Math.round(clampNum(s?.bowPoundageLbs, 36, 10, 200)),
     bowType: String(s?.bowType || "Recurve").slice(0, 40),
     practiceType: String(s?.practiceType || "Práctica").slice(0, 60),
-    analysisMode: Boolean(s?.analysisMode || s?.practiceType === "Análisis"),
+    analysisMode: isAnalysisMode,
     ...(typeof s?.analysisCalibrationJson === "string"
       ? { analysisCalibrationJson: s.analysisCalibrationJson.slice(0, 950) }
       : {}),
+    ...(calZeroAtTopLevel ? { calibrateZeroAt: calZeroAtTopLevel } : {}),
+    ...(zeroVecTopLevel ? { zeroGravityVec: zeroVecTopLevel } : {}),
     updatedAt: now,
     expiresAt: expiresAtMs,
     expireAt: Timestamp.fromMillis(expiresAtMs)
@@ -1043,8 +1060,25 @@ function startPhonePairingSnapshotListener(
 
       if (wasInitialSnapshot) {
         isInitialSnapshot = false;
-        // Prevent replaying stale commands from older sessions on initial attach
-        if (incomingCmdId && (docUpdatedAt === 0 || now - docUpdatedAt > 25000)) {
+        // Prevent replaying stale commands from older sessions on initial attach while preserving active-session
+        // ANALYSIS_SHOT / ANALYSIS_ZERO_VECTOR payloads up to 2h across cellular reconnects (deduped by AnalysisView)
+        const rawInitCmd: any =
+          typeof data.lastWatchCmd === "string"
+            ? (() => {
+                try {
+                  return JSON.parse(data.lastWatchCmd);
+                } catch {
+                  return null;
+                }
+              })()
+            : data.lastWatchCmd;
+        const isActiveAnalysisCmd =
+          data.sessionActive !== false &&
+          rawInitCmd &&
+          typeof rawInitCmd === "object" &&
+          (rawInitCmd.type === "ANALYSIS_SHOT" || rawInitCmd.type === "ANALYSIS_ZERO_VECTOR");
+        const initialCmdMaxAgeMs = isActiveAnalysisCmd ? 2 * 60 * 60 * 1000 : 25000;
+        if (incomingCmdId && (docUpdatedAt === 0 || now - docUpdatedAt > initialCmdMaxAgeMs)) {
           seenCloudCmdIds.add(incomingCmdId);
         }
         if (typeof data.watchStepsCount === "number") {
@@ -1083,6 +1117,8 @@ function startPhonePairingSnapshotListener(
         if (parsedCmd && typeof parsedCmd === "object" && parsedCmd.type) {
           dispatchWatchCommandInternal({
             ...parsedCmd,
+            source: parsedCmd.source || watchSource || "CLOUD_WATCH",
+            _transport: "CLOUD",
             cmdId: incomingCmdId,
             _cmdId: incomingCmdId
           });

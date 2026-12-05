@@ -48,6 +48,30 @@ export interface AnalysisMarkedImpact {
 
 export type AnalysisReleaseDiagnosis = "CLEAN" | "ANTICIPATION" | "DROP";
 
+/** Compact-wire schema version emitted by every capture source (watch apps + phone engine). */
+export const ANALYSIS_SHOT_SCHEMA_VERSION = 1;
+/** Uniform analysis grid (Hz) every raw IMU stream is resampled to before segmentation. */
+export const ANALYSIS_GRID_HZ = 25;
+
+export type AnalysisShotPlatform = "WEAR_OS" | "WATCHOS" | "CIQ" | "WEB" | "UNKNOWN";
+
+/** Per-shot capture quality / provenance (rendered with generic wording only). */
+export interface AnalysisShotSourceMeta {
+  platform: AnalysisShotPlatform;
+  /** "6AXIS" = accelerometer + gyroscope fusion, "ACCEL" = accelerometer-only fallback. */
+  sensor?: "6AXIS" | "ACCEL";
+  /** Effective input sample rate of the raw IMU stream (Hz). */
+  sampleHz?: number;
+  /** Number of raw samples inside the analysed window. */
+  sampleCount?: number;
+  /** Trajectory completeness of the received payload. */
+  trajectory: "FULL" | "PARTIAL" | "NONE";
+  schemaVersion?: number;
+  transport?: "NATIVE" | "CLOUD" | "LOCAL";
+  /** True when the watch timestamp was implausible and replaced with receive time. */
+  clockCorrected?: boolean;
+}
+
 export interface AnalysisShotRecord {
   id: string;
   shotNumber: number;
@@ -69,6 +93,9 @@ export interface AnalysisShotRecord {
   aimPoints: NormalizedTargetPoint[];
   releasePoint: NormalizedTargetPoint;
   markedImpact?: AnalysisMarkedImpact | null;
+  /** Stable capture-side id (e.g. "SHOT-<watchEpochMs>-<n>") used for cross-transport dedup. */
+  sourceId?: string;
+  source?: AnalysisShotSourceMeta;
 }
 
 const CALIBRATION_STORAGE_KEY = "archery101010_analysis_calibration_v1";
@@ -232,6 +259,250 @@ export function computeAnalysisSessionSummary(shots: AnalysisShotRecord[]): {
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
+}
+
+const MAX_ABS_ACCEL_MS2 = 160; // 16 g — anything beyond is a corrupt sample, not physics
+const MAX_ABS_GYRO_RADS = 35; // ~2000 deg/s full-scale MEMS limit
+const GRAVITY_MS2 = 9.80665;
+
+/**
+ * Normalizes a 3-axis resting/aiming gravity reference vector into SI m/s² (~9.81),
+ * transparently converting legacy g-unit (~1.0) or milli-g (~1000) payloads.
+ */
+export function normalizeZeroGravityVecToMs2(
+  vec: ReadonlyArray<any> | null | undefined,
+  ignoreTableDefault: boolean = false
+): [number, number, number] | undefined {
+  if (!Array.isArray(vec) || vec.length !== 3) return undefined;
+  const x = Number(vec[0]);
+  const y = Number(vec[1]);
+  const z = Number(vec[2]);
+  if (![x, y, z].every(Number.isFinite)) return undefined;
+  const norm = Math.hypot(x, y, z);
+  let out: [number, number, number] | undefined;
+  if (norm >= 6.0 && norm <= 13.5) {
+    out = [Number(x.toFixed(4)), Number(y.toFixed(4)), Number(z.toFixed(4))];
+  } else if (norm >= 0.6 && norm <= 1.45) {
+    out = [
+      Number((x * GRAVITY_MS2).toFixed(4)),
+      Number((y * GRAVITY_MS2).toFixed(4)),
+      Number((z * GRAVITY_MS2).toFixed(4))
+    ];
+  } else if (norm >= 600 && norm <= 1450) {
+    const scale = GRAVITY_MS2 / 1000;
+    out = [
+      Number((x * scale).toFixed(4)),
+      Number((y * scale).toFixed(4)),
+      Number((z * scale).toFixed(4))
+    ];
+  }
+  if (!out) return undefined;
+  if (ignoreTableDefault && Math.hypot(out[0], out[1]) < 0.15 && Math.abs(out[2] - 9.81) < 0.25) {
+    return undefined;
+  }
+  return out;
+}
+
+export interface ImuResampleStats {
+  inputCount: number;
+  validCount: number;
+  outputCount: number;
+  /** Median raw input sample rate (Hz), 0 when undeterminable. */
+  medianInputHz: number;
+  /** Median absolute deviation of raw inter-sample intervals (ms). */
+  jitterMs: number;
+  maxGapMs: number;
+  hasGyro: boolean;
+}
+
+/**
+ * Drops NaN/Infinity/out-of-range samples, keeps gyro only when all 3 axes are finite,
+ * sorts by the sample's own timestamp and merges exact-duplicate timestamps (averaged).
+ */
+export function sanitizeImuSamples(samples: ReadonlyArray<any> | null | undefined): RawImuSample[] {
+  if (!Array.isArray(samples) || samples.length === 0) return [];
+  const clean: RawImuSample[] = [];
+  for (const s of samples) {
+    if (!s || typeof s !== "object") continue;
+    const t = Number(s.t);
+    const ax = Number(s.ax);
+    const ay = Number(s.ay);
+    const az = Number(s.az);
+    if (![t, ax, ay, az].every(Number.isFinite)) continue;
+    if (Math.abs(ax) > MAX_ABS_ACCEL_MS2 || Math.abs(ay) > MAX_ABS_ACCEL_MS2 || Math.abs(az) > MAX_ABS_ACCEL_MS2) {
+      continue;
+    }
+    const out: RawImuSample = { t, ax, ay, az };
+    if (s.gx !== undefined || s.gy !== undefined || s.gz !== undefined) {
+      const gx = Number(s.gx);
+      const gy = Number(s.gy);
+      const gz = Number(s.gz);
+      if (
+        [gx, gy, gz].every(Number.isFinite) &&
+        Math.abs(gx) <= MAX_ABS_GYRO_RADS &&
+        Math.abs(gy) <= MAX_ABS_GYRO_RADS &&
+        Math.abs(gz) <= MAX_ABS_GYRO_RADS
+      ) {
+        out.gx = gx;
+        out.gy = gy;
+        out.gz = gz;
+      }
+    }
+    clean.push(out);
+  }
+  clean.sort((a, b) => a.t - b.t);
+  const merged: RawImuSample[] = [];
+  for (const s of clean) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.t === s.t) {
+      prev.ax = (prev.ax + s.ax) / 2;
+      prev.ay = (prev.ay + s.ay) / 2;
+      prev.az = (prev.az + s.az) / 2;
+      if (typeof s.gx === "number" && typeof prev.gx === "number") {
+        prev.gx = (prev.gx + s.gx) / 2;
+        prev.gy = ((prev.gy as number) + (s.gy as number)) / 2;
+        prev.gz = ((prev.gz as number) + (s.gz as number)) / 2;
+      } else if (typeof s.gx === "number") {
+        prev.gx = s.gx;
+        prev.gy = s.gy;
+        prev.gz = s.gz;
+      }
+      continue;
+    }
+    merged.push({ ...s });
+  }
+  return merged;
+}
+
+function medianOf(values: number[]): number {
+  if (values.length === 0) return 0;
+  const arr = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(arr.length / 2);
+  return arr.length % 2 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+}
+
+/**
+ * Resamples an arbitrary-rate, jittery IMU stream onto a uniform `hz` grid using each sample's
+ * own timestamp (never phone wall-clock receive time). Each grid bin [t-step/2, t+step/2) takes:
+ *  - accel: the bin mean, or the peak-deviation sample when it is a linear shock (> 0.55 m/s²)
+ *    so short release/clicker impulses survive decimation (same policy as the watch ring buffers);
+ *  - gyro: the bin mean (best estimator of angular rate over the bin for integration).
+ * Empty bins (gaps / sub-25 Hz input) are linearly interpolated between neighbouring samples.
+ * Missing gyro stays missing (accelerometer-only payloads are tolerated).
+ */
+export function resampleImuSamples(
+  samples: ReadonlyArray<any> | null | undefined,
+  hz: number = ANALYSIS_GRID_HZ
+): { samples: RawImuSample[]; stats: ImuResampleStats } {
+  const inputCount = Array.isArray(samples) ? samples.length : 0;
+  const clean = sanitizeImuSamples(samples);
+  const intervals: number[] = [];
+  let maxGapMs = 0;
+  for (let i = 1; i < clean.length; i++) {
+    const dt = clean[i].t - clean[i - 1].t;
+    intervals.push(dt);
+    if (dt > maxGapMs) maxGapMs = dt;
+  }
+  const medDt = medianOf(intervals);
+  const jitterMs = intervals.length > 0 ? medianOf(intervals.map((d) => Math.abs(d - medDt))) : 0;
+  const hasGyro = clean.some((s) => typeof s.gx === "number");
+  const baseStats = {
+    inputCount,
+    validCount: clean.length,
+    medianInputHz: medDt > 0 ? Number((1000 / medDt).toFixed(1)) : 0,
+    jitterMs: Number(jitterMs.toFixed(1)),
+    maxGapMs,
+    hasGyro
+  };
+  const safeHz = Number.isFinite(hz) && hz > 0 ? clamp(hz, 5, 200) : ANALYSIS_GRID_HZ;
+  if (clean.length < 2) {
+    return { samples: clean, stats: { ...baseStats, outputCount: clean.length } };
+  }
+  const step = 1000 / safeHz;
+  const half = step / 2;
+  // Bound work to the last 120 s (analysis never looks further back than 30 s + follow-through)
+  const tLast = clean[clean.length - 1].t;
+  const tFirst = Math.max(clean[0].t, tLast - 120_000);
+  const n = Math.floor((tLast - tFirst) / step) + 1;
+  const out: RawImuSample[] = [];
+  let ptr = 0;
+  while (ptr < clean.length && clean[ptr].t < tFirst - half) ptr++;
+
+  for (let k = 0; k < n; k++) {
+    const tk = tFirst + k * step;
+    const binLo = tk - half;
+    const binHi = tk + half;
+    while (ptr < clean.length && clean[ptr].t < binLo) ptr++;
+    let j = ptr;
+    let cnt = 0;
+    let sAx = 0;
+    let sAy = 0;
+    let sAz = 0;
+    let gCnt = 0;
+    let sGx = 0;
+    let sGy = 0;
+    let sGz = 0;
+    let peak: RawImuSample | null = null;
+    let peakDev = -1;
+    while (j < clean.length && clean[j].t < binHi) {
+      const s = clean[j];
+      sAx += s.ax;
+      sAy += s.ay;
+      sAz += s.az;
+      const dev = Math.abs(Math.hypot(s.ax, s.ay, s.az) - 9.81);
+      if (dev > peakDev) {
+        peakDev = dev;
+        peak = s;
+      }
+      if (typeof s.gx === "number") {
+        sGx += s.gx;
+        sGy += s.gy as number;
+        sGz += s.gz as number;
+        gCnt++;
+      }
+      cnt++;
+      j++;
+    }
+    const tOut = Math.round(tk);
+    if (cnt > 0 && peak) {
+      const useShockPeak = peakDev > 0.55;
+      const sample: RawImuSample = useShockPeak
+        ? { t: tOut, ax: peak.ax, ay: peak.ay, az: peak.az }
+        : { t: tOut, ax: sAx / cnt, ay: sAy / cnt, az: sAz / cnt };
+      if (gCnt > 0) {
+        sample.gx = sGx / gCnt;
+        sample.gy = sGy / gCnt;
+        sample.gz = sGz / gCnt;
+      }
+      out.push(sample);
+      continue;
+    }
+    // Empty bin -> linear interpolation between the bracketing raw samples
+    const nextIdx = Math.min(clean.length - 1, ptr);
+    const prevIdx = Math.max(0, nextIdx - (clean[nextIdx].t >= tk ? 1 : 0));
+    const a = clean[prevIdx];
+    const b = clean[nextIdx];
+    const span = b.t - a.t;
+    const w = span > 0 ? clamp((tk - a.t) / span, 0, 1) : 0;
+    const sample: RawImuSample = {
+      t: tOut,
+      ax: a.ax + (b.ax - a.ax) * w,
+      ay: a.ay + (b.ay - a.ay) * w,
+      az: a.az + (b.az - a.az) * w
+    };
+    if (typeof a.gx === "number" && typeof b.gx === "number") {
+      sample.gx = a.gx + (b.gx - a.gx) * w;
+      sample.gy = (a.gy as number) + ((b.gy as number) - (a.gy as number)) * w;
+      sample.gz = (a.gz as number) + ((b.gz as number) - (a.gz as number)) * w;
+    } else if (typeof a.gx === "number" || typeof b.gx === "number") {
+      const g = typeof a.gx === "number" ? a : b;
+      sample.gx = g.gx;
+      sample.gy = g.gy;
+      sample.gz = g.gz;
+    }
+    out.push(sample);
+  }
+  return { samples: out, stats: { ...baseStats, outputCount: out.length } };
 }
 
 function downsamplePoints(
@@ -494,6 +765,9 @@ export function analyzeImuShotWindow(params: {
   zeroGravityVec?: [number, number, number];
   settleScale?: number;
   heartRateBpm?: number;
+  platform?: AnalysisShotPlatform;
+  sourceId?: string;
+  source?: Partial<AnalysisShotSourceMeta>;
 }): AnalysisShotRecord | null {
   const {
     samples,
@@ -502,10 +776,14 @@ export function analyzeImuShotWindow(params: {
     distanceM = 18,
     bowType = "Barebow",
     bowWrist = "LEFT",
-    zeroGravityVec,
+    zeroGravityVec: rawZeroGravityVec,
     settleScale: rawSettleScale,
-    heartRateBpm
+    heartRateBpm,
+    platform = "WEB",
+    sourceId: explicitSourceId,
+    source: explicitSource
   } = params;
+  const zeroGravityVec = normalizeZeroGravityVecToMs2(rawZeroGravityVec, true);
   const settleScale =
     typeof rawSettleScale === "number" && Number.isFinite(rawSettleScale)
       ? clamp(rawSettleScale, 0.55, 1.45)
@@ -513,7 +791,24 @@ export function analyzeImuShotWindow(params: {
 
   if (!samples || samples.length < 10) return null;
 
-  const sorted = [...samples].sort((a, b) => a.t - b.t);
+  const cleaned = sanitizeImuSamples(samples);
+  if (cleaned.length < 10) return null;
+
+  const rawIntervals: number[] = [];
+  for (let i = 1; i < cleaned.length; i++) {
+    rawIntervals.push(cleaned[i].t - cleaned[i - 1].t);
+  }
+  const medDt = medianOf(rawIntervals);
+  const jitterMs =
+    rawIntervals.length > 0 ? medianOf(rawIntervals.map((d) => Math.abs(d - medDt))) : 0;
+  const estimatedInputHz = medDt > 0 ? Math.round(clamp(1000 / medDt, 10, 200)) : ANALYSIS_GRID_HZ;
+  // Repair severe browser/OS event-batching jitter (> 6.5ms MAD) onto a uniform grid while preserving shock peaks
+  const sorted =
+    jitterMs > 6.5
+      ? resampleImuSamples(cleaned, clamp(estimatedInputHz, ANALYSIS_GRID_HZ, 100)).samples
+      : cleaned;
+  if (sorted.length < 10) return null;
+
   const rawEnd = params.releaseTimestampMs ?? sorted[sorted.length - 1].t;
   const hasExplicitManualWindow =
     typeof manualStartTimestampMs === "number" &&
@@ -657,13 +952,20 @@ export function analyzeImuShotWindow(params: {
   let fusedYaw = 0;
   let fusedPitch = -(initElevRad - refElevRad) * TRACK_GAIN;
 
+  const defaultDtSec =
+    preSamples.length > 1
+      ? clamp((preSamples[1].t - preSamples[0].t) / 1000, 0.002, 0.12)
+      : 0.02;
+
   for (let i = 0; i < preSamples.length; i++) {
     const cur = preSamples[i];
     const dtSec =
-      i > 0 ? clamp((cur.t - preSamples[i - 1].t) / 1000, 0.002, 0.12) : 0.02;
+      i > 0 ? clamp((cur.t - preSamples[i - 1].t) / 1000, 0.002, 0.12) : defaultDtSec;
+    const dtRatio = dtSec / 0.02; // Reference continuous-time constants anchored at 50 Hz (20 ms)
 
     const curMag = Math.hypot(cur.ax, cur.ay, cur.az);
-    const alphaG = Math.abs(curMag - 9.81) > 0.55 ? 0.05 : 0.24;
+    const baseAlphaG = Math.abs(curMag - 9.81) > 0.55 ? 0.05 : 0.24;
+    const alphaG = dtRatio === 1 ? baseAlphaG : 1 - Math.pow(1 - baseAlphaG, dtRatio);
     smoothAx = (1 - alphaG) * smoothAx + alphaG * cur.ax;
     smoothAy = (1 - alphaG) * smoothAy + alphaG * cur.ay;
     smoothAz = (1 - alphaG) * smoothAz + alphaG * cur.az;
@@ -684,9 +986,11 @@ export function analyzeImuShotWindow(params: {
       const omegaRight = -(gx * ux + gy * uy + gz * uz) * gyroShockScale;
       const omegaDown = -(gy * ly + gz * lz) * gyroShockScale;
       if (i > 0) {
+        const alphaPitchAcc = dtRatio === 1 ? 0.16 : 1 - Math.pow(1 - 0.16, dtRatio);
         fusedYaw = fusedYaw + omegaRight * dtSec * TRACK_GAIN;
         fusedPitch =
-          0.84 * (fusedPitch + omegaDown * dtSec * TRACK_GAIN) + 0.16 * accPitchDownRad;
+          (1 - alphaPitchAcc) * (fusedPitch + omegaDown * dtSec * TRACK_GAIN) +
+          alphaPitchAcc * accPitchDownRad;
       } else {
         fusedPitch = accPitchDownRad;
       }
@@ -860,12 +1164,19 @@ export function analyzeImuShotWindow(params: {
         continue;
       }
 
-      // Pinpoint exact entry sample inside [max(0, i - 8)..end] where wrist settled into true Aiming hold
+      // Pinpoint exact entry sample inside [t_i - 180ms .. end] where wrist settled into true Aiming hold (rate-invariant)
       let exactSettle = Math.min(targetTraj.length - 3, i + 1);
-      const searchFrom = Math.max(0, i - 8);
+      let searchFrom = i;
+      while (searchFrom > 0 && targetTraj[i].t - targetTraj[searchFrom - 1].t <= 180) {
+        searchFrom--;
+      }
       for (let k = searchFrom; k < targetTraj.length - 2; k++) {
         const pK = targetTraj[k];
-        const pAhead = targetTraj[Math.min(targetTraj.length - 2, k + 2)];
+        let aheadIdx = Math.min(targetTraj.length - 2, k + 1);
+        while (aheadIdx < targetTraj.length - 2 && targetTraj[aheadIdx].t - pK.t < 40) {
+          aheadIdx++;
+        }
+        const pAhead = targetTraj[aheadIdx];
         const rK = Math.hypot(pK.dxCm, pK.dyCm);
         const rAhead = Math.hypot(pAhead.dxCm, pAhead.dyCm);
         if (
@@ -967,21 +1278,26 @@ export function analyzeImuShotWindow(params: {
   const aimSlice = targetTraj.slice(aimStartIdx);
   let meanAimDx = 0;
   let meanAimDy = 0;
+  let aimWeightSum = 0;
   if (aimSlice.length > 0) {
     for (const p of aimSlice) {
-      meanAimDx += p.dxCm;
-      meanAimDy += p.dyCm;
+      const w = Math.max(0.002, p.dtSec);
+      meanAimDx += p.dxCm * w;
+      meanAimDy += p.dyCm * w;
+      aimWeightSum += w;
     }
-    meanAimDx /= aimSlice.length;
-    meanAimDy /= aimSlice.length;
+    meanAimDx /= Math.max(1e-6, aimWeightSum);
+    meanAimDy /= Math.max(1e-6, aimWeightSum);
   }
   let sumSqCm = 0;
   for (const p of aimSlice) {
+    const w = Math.max(0.002, p.dtSec);
     const rx = p.dxCm - meanAimDx;
     const ry = p.dyCm - meanAimDy;
-    sumSqCm += rx * rx + ry * ry;
+    sumSqCm += (rx * rx + ry * ry) * w;
   }
-  const rmsSwayCm = aimSlice.length > 0 ? Math.sqrt(sumSqCm / aimSlice.length) : 1.5;
+  const rmsSwayCm =
+    aimSlice.length > 0 && aimWeightSum > 0 ? Math.sqrt(sumSqCm / aimWeightSum) : 1.5;
   const swayRadiusCm = Number(clamp(rmsSwayCm, 0.3, faceRadiusCm).toFixed(1));
 
   // Normalize sway relative to target size so 96% at 18m (~1.4cm) scales fairly across 18m..70m
@@ -993,21 +1309,26 @@ export function analyzeImuShotWindow(params: {
   const moaRefSlice = criticalSlice.length >= 3 ? criticalSlice : aimSlice;
   let critMeanDx = 0;
   let critMeanDy = 0;
+  let critWeightSum = 0;
   if (moaRefSlice.length > 0) {
     for (const p of moaRefSlice) {
-      critMeanDx += p.dxCm;
-      critMeanDy += p.dyCm;
+      const w = Math.max(0.002, p.dtSec);
+      critMeanDx += p.dxCm * w;
+      critMeanDy += p.dyCm * w;
+      critWeightSum += w;
     }
-    critMeanDx /= moaRefSlice.length;
-    critMeanDy /= moaRefSlice.length;
+    critMeanDx /= Math.max(1e-6, critWeightSum);
+    critMeanDy /= Math.max(1e-6, critWeightSum);
   }
   let critSqCm = 0;
   for (const p of moaRefSlice) {
+    const w = Math.max(0.002, p.dtSec);
     const rx = p.dxCm - critMeanDx;
     const ry = p.dyCm - critMeanDy;
-    critSqCm += rx * rx + ry * ry;
+    critSqCm += (rx * rx + ry * ry) * w;
   }
-  const critRmsCm = moaRefSlice.length > 0 ? Math.sqrt(critSqCm / moaRefSlice.length) : rmsSwayCm;
+  const critRmsCm =
+    moaRefSlice.length > 0 && critWeightSum > 0 ? Math.sqrt(critSqCm / critWeightSum) : rmsSwayCm;
   const holdMoa = Number(clamp(Math.atan2(critRmsCm, distCm) * 3437.7468, 0.4, 60).toFixed(1));
 
   // Release Jump (cm) & Pre-Break vs Post-Release Follow-Through separation
@@ -1094,8 +1415,12 @@ export function analyzeImuShotWindow(params: {
       ? Math.round(heartRateBpm)
       : undefined;
 
+  const shotId = explicitSourceId || `SHOT-${tEnd}-${shotNumber}`;
+  const resolvedPlatform: AnalysisShotPlatform = explicitSource?.platform ?? platform;
+
   return {
-    id: `SHOT-${tEnd}-${shotNumber}`,
+    id: shotId,
+    sourceId: shotId,
     shotNumber,
     timestamp: tEnd,
     distanceM,
@@ -1117,7 +1442,16 @@ export function analyzeImuShotWindow(params: {
       x: Number(lastPt.x.toFixed(3)),
       y: Number(lastPt.y.toFixed(3))
     },
-    markedImpact: null
+    markedImpact: null,
+    source: {
+      platform: resolvedPlatform,
+      sensor: explicitSource?.sensor ?? (hasRealGyro ? "6AXIS" : "ACCEL"),
+      sampleHz: explicitSource?.sampleHz ?? estimatedInputHz,
+      sampleCount: explicitSource?.sampleCount ?? preSamples.length,
+      trajectory: rawPrepPts.length >= 2 && rawAimPts.length >= 2 ? "FULL" : "PARTIAL",
+      schemaVersion: ANALYSIS_SHOT_SCHEMA_VERSION,
+      transport: explicitSource?.transport ?? "LOCAL"
+    }
   };
 }
 
@@ -1213,8 +1547,37 @@ export function normalizeShotRecord(raw: any, fallbackShotNumber = 1): AnalysisS
     ? { x: clampPt(relRaw.x), y: clampPt(relRaw.y) }
     : aimPoints[aimPoints.length - 1] || { x: 0, y: 0 };
 
+  const rawSourceObj = raw?.source && typeof raw.source === "object" ? raw.source : null;
+  const rawPlat = String(rawSourceObj?.platform ?? raw?.src ?? "").toUpperCase();
+  const platform: AnalysisShotPlatform =
+    rawPlat === "WEAR_OS" || rawPlat === "WATCHOS" || rawPlat === "CIQ" || rawPlat === "WEB"
+      ? (rawPlat as AnalysisShotPlatform)
+      : rawPlat === "WATCH_OS"
+      ? "WATCHOS"
+      : rawPlat.endsWith("_CIQ")
+      ? "CIQ"
+      : rawPlat === "WEB_WATCH"
+      ? "WEB"
+      : "UNKNOWN";
+  const rawSen = String(rawSourceObj?.sensor ?? raw?.sen ?? "").toUpperCase();
+  const sensor: "6AXIS" | "ACCEL" | undefined =
+    rawSen === "6AXIS" || rawSen === "ACCEL" ? (rawSen as "6AXIS" | "ACCEL") : undefined;
+  const sampleHzNum = Number(rawSourceObj?.sampleHz ?? raw?.hz);
+  const sampleCountNum = Number(rawSourceObj?.sampleCount ?? raw?.sc);
+  const schemaVerNum = Number(rawSourceObj?.schemaVersion ?? raw?.v);
+  const trajectoryCompleteness: "FULL" | "PARTIAL" | "NONE" =
+    prepPoints.length >= 2 && aimPoints.length >= 2
+      ? "FULL"
+      : prepPoints.length >= 1 || aimPoints.length >= 1
+      ? "PARTIAL"
+      : "NONE";
+
+  const resolvedId = String(raw?.id || `SHOT-${raw?.timestamp ?? raw?.ts ?? Date.now()}-${fallbackShotNumber}`);
+  const resolvedSourceId = String(raw?.sourceId || raw?.id || resolvedId);
+
   return {
-    id: String(raw?.id || `SHOT-${raw?.timestamp || Date.now()}-${fallbackShotNumber}`),
+    id: resolvedId,
+    sourceId: resolvedSourceId,
     shotNumber: Number(raw?.shotNumber ?? raw?.n) || fallbackShotNumber,
     timestamp: Number(raw?.timestamp ?? raw?.ts) || Date.now(),
     distanceM,
@@ -1233,7 +1596,22 @@ export function normalizeShotRecord(raw: any, fallbackShotNumber = 1): AnalysisS
     prepPoints: prepPoints.length >= 2 ? prepPoints : [{ x: -0.35, y: 0.38 }, releasePoint],
     aimPoints: aimPoints.length >= 2 ? aimPoints : [releasePoint, releasePoint],
     releasePoint,
-    markedImpact: raw?.markedImpact || null
+    markedImpact: raw?.markedImpact || null,
+    source: {
+      platform,
+      ...(sensor ? { sensor } : {}),
+      ...(Number.isFinite(sampleHzNum) && sampleHzNum > 0 ? { sampleHz: Math.round(sampleHzNum) } : {}),
+      ...(Number.isFinite(sampleCountNum) && sampleCountNum > 0
+        ? { sampleCount: Math.round(sampleCountNum) }
+        : {}),
+      trajectory: rawSourceObj?.trajectory || trajectoryCompleteness,
+      schemaVersion:
+        Number.isFinite(schemaVerNum) && schemaVerNum > 0
+          ? Math.round(schemaVerNum)
+          : ANALYSIS_SHOT_SCHEMA_VERSION,
+      ...(rawSourceObj?.transport ? { transport: rawSourceObj.transport } : {}),
+      ...(rawSourceObj?.clockCorrected ? { clockCorrected: true } : {})
+    }
   };
 }
 
@@ -1246,7 +1624,8 @@ export function encodeCompactShotAnalysis(shot: AnalysisShotRecord): string {
       ? "D"
       : "C";
   const compact = {
-    id: shot.id,
+    v: ANALYSIS_SHOT_SCHEMA_VERSION,
+    id: shot.sourceId || shot.id,
     n: shot.shotNumber,
     ts: shot.timestamp,
     d: shot.distanceM,
@@ -1261,6 +1640,12 @@ export function encodeCompactShotAnalysis(shot: AnalysisShotRecord): string {
     ...(typeof shot.followThroughPct === "number" ? { ft: shot.followThroughPct } : {}),
     rd: rdCode,
     ...(shot.heartRateBpm ? { bpm: shot.heartRateBpm } : {}),
+    ...(shot.source?.platform && shot.source.platform !== "UNKNOWN"
+      ? { src: shot.source.platform }
+      : {}),
+    ...(shot.source?.sensor ? { sen: shot.source.sensor } : {}),
+    ...(shot.source?.sampleHz ? { hz: shot.source.sampleHz } : {}),
+    ...(shot.source?.sampleCount ? { sc: shot.source.sampleCount } : {}),
     p: downsamplePoints(shot.prepPoints, 10).map((pt) => [
       Number(pt.x.toFixed(3)),
       Number(pt.y.toFixed(3))
@@ -1315,13 +1700,7 @@ export function loadSavedAnalysisCalibration(
           ? "RIGHT"
           : "LEFT",
       distanceM: Number(parsed.distanceM) || defaultDistanceM || 18,
-      zeroGravityVec: Array.isArray(parsed.zeroGravityVec) && parsed.zeroGravityVec.length === 3
-        ? [
-            Number(parsed.zeroGravityVec[0]) || 0,
-            Number(parsed.zeroGravityVec[1]) || 0,
-            Number(parsed.zeroGravityVec[2]) || 9.81
-          ]
-        : [0, 0, 9.81],
+      zeroGravityVec: normalizeZeroGravityVecToMs2(parsed.zeroGravityVec) ?? [0, 0, 9.81],
       calibratedAt: Number(parsed.calibratedAt) || Date.now(),
       ...(typeof parsed.personalPrepSec === "number" && parsed.personalPrepSec > 0
         ? { personalPrepSec: Number(clamp(parsed.personalPrepSec, 0.4, 15).toFixed(1)) }

@@ -2011,6 +2011,9 @@ public class MainActivity extends BridgeActivity {
                 state.put("distanceWalkedM", Math.max(state.optInt("distanceWalkedM", 0), walkedM));
             } else if ("TOGGLE_AUTO_DETECT".equals(cmdType) && cmdObj != null) {
                 state.put("autoDetectEnabled", cmdObj.optBoolean("enabled", false));
+            } else if ("ANALYSIS_SHOT".equals(cmdType)) {
+                state.put("arrowsCount", Math.max(0, state.optInt("arrowsCount", 0) + 1));
+                state.put("sessionActive", true);
             }
 
             String updatedJson = state.toString();

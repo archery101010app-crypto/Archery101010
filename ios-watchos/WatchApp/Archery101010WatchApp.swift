@@ -124,9 +124,11 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     var bowTypeStr: String = "Barebow"
     var bowWristStr: String = "LEFT"
+    private var syncedSettleScale: Double = 1.0
     private var calibratedZeroVec: [Double]? = nil
 
     private var manualAnalysisStartMs: Int64 = 0
+    private var manualStartPhoneTs: Int64 = 0
     private var manualTimer: Timer?
     private var lastHandledStartAt: Int64 = 0
     private var lastHandledStopAt: Int64 = 0
@@ -212,21 +214,31 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     private var recentStepBoutCount: Int = 0
     private var walkingLockUntilMs: Int64 = 0
     private var smoothedMagG: Double = 1.0
-    private var latestAccVec: [Double] = [0.0, 0.0, -1.0]
+    private var latestAccVec: [Double] = [0.0, 0.0, 1.0]
+    private var crownAxisSign: Double = 1.0
 
-    // 7-Gate 3D + Gyro Biomechanical Ring Buffer (100Hz processed on dedicated serial imuQueue)
+    // 7-Gate 3D + 6-Axis Gyro Biomechanical Ring Buffer (100Hz processed on dedicated serial imuQueue)
     private struct MotionSample {
         let t: Int64
         let ax: Double
         let ay: Double
         let az: Double
+        let gx: Double
+        let gy: Double
+        let gz: Double
         let magG: Double
         let linG: Double
         let gyroRad: Double
     }
     private var motionBuf: [MotionSample] = []
     private var latestGyroRad: Double = -1.0
+    private var latestGyroX: Double = 0.0
+    private var latestGyroY: Double = 0.0
+    private var latestGyroZ: Double = 0.0
     private var lastGyroMs: Int64 = 0
+    private var sensorEpochOffsetMs: Int64 = 0
+    private var hasSensorEpochOffset: Bool = false
+    private var lastAccelSampleMs: Int64 = 0
     private var prevSigG: Double = 0.0
     private var prevPrevSigG: Double = 0.0
     private var peakTimesMs: [Int64] = []
@@ -531,6 +543,9 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         if isWalkingPaused {
             isWalkingPaused = false
         }
+        if motionManager.isDeviceMotionActive {
+            motionManager.stopDeviceMotionUpdates()
+        }
         if motionManager.isGyroActive {
             motionManager.stopGyroUpdates()
         }
@@ -542,222 +557,366 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         imuLock.unlock()
     }
 
-    private func startInertial100HzSensors() {
-        guard autoDetectEnabled || analysisMode else { return }
-
-        if motionManager.isGyroAvailable && !motionManager.isGyroActive {
-            motionManager.gyroUpdateInterval = 0.01 // 100 Hz
-            motionManager.startGyroUpdates(to: imuQueue) { [weak self] data, _ in
-                guard let self = self, let rot = data?.rotationRate else { return }
-                let rad = sqrt(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z)
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                self.imuLock.lock()
-                self.latestGyroRad = rad
-                self.lastGyroMs = nowMs
-                self.imuLock.unlock()
+    private func resolveSensorEpochMs(sensorBootSec: TimeInterval, wallNowMs: Int64) -> Int64 {
+        guard sensorBootSec > 0 else { return wallNowMs }
+        let sensorMs = Int64(sensorBootSec * 1000.0)
+        if !hasSensorEpochOffset {
+            sensorEpochOffsetMs = wallNowMs - sensorMs
+            hasSensorEpochOffset = true
+        } else {
+            let est = sensorMs + sensorEpochOffsetMs
+            let drift = wallNowMs - est
+            if abs(drift) > 2500 {
+                sensorEpochOffsetMs = wallNowMs - sensorMs
+            } else if drift > 40 {
+                sensorEpochOffsetMs += 1
+            } else if drift < -40 {
+                sensorEpochOffsetMs -= 1
             }
         }
+        return sensorMs + sensorEpochOffsetMs
+    }
 
+    private static func normalizeZeroVecToMs2(_ raw: [Double]?) -> [Double]? {
+        guard let raw = raw, raw.count == 3 else { return nil }
+        let x = raw[0], y = raw[1], z = raw[2]
+        guard x.isFinite && y.isFinite && z.isFinite else { return nil }
+        let norm = sqrt(x * x + y * y + z * z)
+        if norm >= 6.0 && norm <= 13.5 {
+            if abs(x) < 0.05 && abs(y) < 0.05 && abs(z - 9.81) < 0.25 { return nil }
+            return [x, y, z]
+        }
+        if norm >= 0.6 && norm <= 1.45 {
+            let g = 9.80665
+            let sx = x * g, sy = y * g, sz = z * g
+            if abs(sx) < 0.05 && abs(sy) < 0.05 && abs(sz - 9.81) < 0.25 { return nil }
+            return [sx, sy, sz]
+        }
+        if norm >= 600.0 && norm <= 1450.0 {
+            let sc = 9.80665 / 1000.0
+            return [x * sc, y * sc, z * sc]
+        }
+        return nil
+    }
+
+    private func refreshCrownAxisSignOnMain() {
+        let applyCrownSign = { [weak self] in
+            guard let self = self else { return }
+            let sign: Double = (WKInterfaceDevice.current().crownOrientation == .left) ? -1.0 : 1.0
+            self.imuLock.lock()
+            self.crownAxisSign = sign
+            self.imuLock.unlock()
+        }
+        if Thread.isMainThread {
+            applyCrownSign()
+        } else {
+            DispatchQueue.main.sync(execute: applyCrownSign)
+        }
+    }
+
+    private func startInertial100HzSensors() {
+        guard autoDetectEnabled || analysisMode else { return }
+        refreshCrownAxisSignOnMain()
+
+        // Primary watchOS 6-axis path: CMDeviceMotion (watchOS does not deliver raw startGyroUpdates; CMDeviceMotion supplies fused gravity + userAcceleration + rotationRate)
+        if motionManager.isDeviceMotionAvailable {
+            if motionManager.isAccelerometerActive {
+                motionManager.stopAccelerometerUpdates()
+            }
+            if !motionManager.isDeviceMotionActive {
+                motionManager.deviceMotionUpdateInterval = 0.01 // 100 Hz
+                motionManager.startDeviceMotionUpdates(to: imuQueue) { [weak self] data, _ in
+                    guard let self = self, let data = data else { return }
+                    self.imuLock.lock()
+                    let cSign = self.crownAxisSign
+                    self.imuLock.unlock()
+                    // Negate CoreMotion (-1g face-up) to canonical upward proper-acceleration (+1g face-up, matching Wear OS / SI +9.81 m/s²)
+                    // and apply R_z(pi) when Digital Crown is on the LEFT so physical watch screen axes never invert 180 deg.
+                    let axG = -cSign * (data.gravity.x + data.userAcceleration.x)
+                    let ayG = -cSign * (data.gravity.y + data.userAcceleration.y)
+                    let azG = -(data.gravity.z + data.userAcceleration.z)
+                    let rot = data.rotationRate
+                    let gx = cSign * rot.x
+                    let gy = cSign * rot.y
+                    let gz = rot.z
+                    self.processCanonicalImuSampleOnQueue(
+                        sensorBootSec: data.timestamp,
+                        axG: axG,
+                        ayG: ayG,
+                        azG: azG,
+                        gx: gx,
+                        gy: gy,
+                        gz: gz,
+                        hasGyro: true
+                    )
+                }
+            }
+            return
+        }
+
+        // Hardware fallback ONLY when CMDeviceMotion is unavailable
         if motionManager.isAccelerometerAvailable && !motionManager.isAccelerometerActive {
             motionManager.accelerometerUpdateInterval = 0.01 // 100 Hz
             motionManager.startAccelerometerUpdates(to: imuQueue) { [weak self] data, _ in
-                guard let self = self, let acc = data?.acceleration else { return }
-                let magG = sqrt(acc.x * acc.x + acc.y * acc.y + acc.z * acc.z)
-                let dynamicG = magG - self.smoothedMagG
-                self.smoothedMagG = (0.95 * self.smoothedMagG) + (0.05 * magG)
-                let linearG = abs(magG - 1.0)
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-
+                guard let self = self, let data = data else { return }
                 self.imuLock.lock()
-                self.latestAccVec = [acc.x, acc.y, acc.z]
-                let activeGyro = ((nowMs - self.lastGyroMs) <= 140) ? self.latestGyroRad : -1.0
+                let cSign = self.crownAxisSign
                 self.imuLock.unlock()
-
-                let autoOn = self.autoDetectEnabled
-                let sens = self.sensitivityLevel
-
-                // Gait / bow-carry cadence lock
-                let sigG = max(linearG, abs(dynamicG))
-                var nextWalkingPausedChange: Bool? = nil
-                if self.prevSigG >= 0.11 && self.prevSigG > self.prevPrevSigG && self.prevSigG >= sigG
-                    && (self.peakTimesMs.last == nil || (nowMs - self.peakTimesMs.last!) >= 290) {
-                    self.peakTimesMs.append(nowMs)
-                    while let first = self.peakTimesMs.first, (nowMs - first) > 4500 {
-                        self.peakTimesMs.removeFirst()
-                    }
-                    if self.peakTimesMs.count >= 3 {
-                        let c = self.peakTimesMs.count
-                        let g1 = Double(self.peakTimesMs[c - 1] - self.peakTimesMs[c - 2])
-                        let g2 = Double(self.peakTimesMs[c - 2] - self.peakTimesMs[c - 3])
-                        if g1 >= 290 && g1 <= 1450 && g2 >= 290 && g2 <= 1450 {
-                            let avg2 = (g1 + g2) / 2.0
-                            if abs(g1 - avg2) <= avg2 * 0.34 && abs(g2 - avg2) <= avg2 * 0.34 {
-                                self.walkingLockUntilMs = max(self.walkingLockUntilMs, nowMs + 6500)
-                                self.pendingShotActive = false
-                                nextWalkingPausedChange = true
-                            }
-                        }
-                    }
-                }
-                self.prevPrevSigG = self.prevSigG
-                self.prevSigG = sigG
-
-                if nowMs >= self.walkingLockUntilMs && nextWalkingPausedChange == nil && self.isWalkingPaused {
-                    nextWalkingPausedChange = false
-                }
-                if let wp = nextWalkingPausedChange {
-                    DispatchQueue.main.async { [weak self] in
-                        if self?.isWalkingPaused != wp {
-                            self?.isWalkingPaused = wp
-                        }
-                    }
-                }
-
-                // Fallback rhythmic step counter ONLY when hardware pedometer is unavailable
-                if !self.hasHardwarePedometer
-                    && dynamicG >= 0.14
-                    && dynamicG <= 1.15
-                    && (nowMs - self.lastStepTimeMs) > 380
-                    && (nowMs - self.lastShotTimeMs) > 1500 {
-                    let addedSteps = self.evaluateFallbackRhythmicStepOnImuQueue(nowMs: nowMs)
-                    if addedSteps > 0 {
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self = self else { return }
-                            self.recordDetectedStep(nowMs: nowMs, stepDelta: addedSteps)
-                            self.stepsCount += addedSteps
-                            self.distanceWalkedM = max(self.distanceWalkedM, Double(self.stepsCount) * 0.76)
-                            self.maybeSyncTelemetryToPhone()
-                        }
-                    }
-                }
-
-                let thresholdG = (sens == 0) ? 2.35 : ((sens == 2) ? 1.55 : 1.92)
-                let minJerkG = (sens == 0) ? 1.38 : ((sens == 2) ? 0.94 : 1.14)
-                let quietMeanG = (sens == 0) ? 0.053 : ((sens == 2) ? 0.082 : 0.066)
-                let quietPeakG = (sens == 0) ? 0.112 : ((sens == 2) ? 0.158 : 0.132)
-                let preRampG = (sens == 0) ? 0.051 : ((sens == 2) ? 0.078 : 0.063)
-                let axisSpanG = (sens == 0) ? 0.158 : ((sens == 2) ? 0.224 : 0.188)
-                let gyroMeanMax = (sens == 0) ? 0.25 : ((sens == 2) ? 0.40 : 0.32)
-                let gyroPeakMax = (sens == 0) ? 0.65 : ((sens == 2) ? 0.95 : 0.78)
-                let stillWindowMs: Int64 = (sens == 0) ? 1550 : ((sens == 2) ? 1050 : 1300)
-                let cooldownMs: Int64 = (sens == 0) ? 7000 : ((sens == 2) ? 5000 : 6000)
-                let isWalkingBlocked = (nowMs < self.walkingLockUntilMs) || ((nowMs - self.lastStepTimeMs) < 4800)
-
-                if self.pendingShotActive {
-                    if !autoOn || isWalkingBlocked {
-                        self.pendingShotActive = false
-                    } else {
-                        let elapsed = nowMs - self.pendingShotStartMs
-                        if elapsed >= 95 && elapsed <= 235 {
-                            self.pendingFollowN += 1
-                            self.pendingFollowSumLinG += linearG
-                            self.pendingFollowSumAxG += acc.x
-                            if activeGyro >= 0 {
-                                self.pendingFollowSumGyro += activeGyro
-                                self.pendingFollowGyroN += 1
-                            }
-                        }
-                        if elapsed >= 220 {
-                            self.pendingShotActive = false
-                            var validFollow = self.pendingFollowN >= 2
-                            if validFollow {
-                                let meanFollowLin = self.pendingFollowSumLinG / Double(self.pendingFollowN)
-                                let meanFollowAx = abs(self.pendingFollowSumAxG / Double(self.pendingFollowN))
-                                let meanFollowGyro = self.pendingFollowGyroN >= 2
-                                    ? (self.pendingFollowSumGyro / Double(self.pendingFollowGyroN))
-                                    : 0.0
-                                if meanFollowLin > 0.80 || meanFollowAx > 0.82 || meanFollowGyro > 4.2 {
-                                    validFollow = false
-                                }
-                            }
-                            // 100% IMU Biomechanical Shot Gate (Zero Microphone Recording)
-                            if validFollow && (nowMs - self.lastShotTimeMs) > cooldownMs {
-                                let trigMs = self.pendingShotStartMs
-                                self.lastShotTimeMs = nowMs
-                                DispatchQueue.main.async { [weak self] in
-                                    guard let self = self else { return }
-                                    if self.analysisMode && !self.manualAnalysisRecording {
-                                        WKInterfaceDevice.current().play(.stop)
-                                        self.finalizeAnalysisWindow(
-                                            startMs: trigMs - 9_500,
-                                            endMs: nowMs,
-                                            notifyPhoneStopFallback: false,
-                                            isAutoShot: true
-                                        )
-                                    } else if !self.analysisMode {
-                                        self.incrementArrow(delta: 1, source: "watch_auto")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if autoOn
-                    && !isWalkingBlocked
-                    && linearG >= thresholdG
-                    && (nowMs - self.lastShotTimeMs) > cooldownMs {
-                    var maxJump = 0.0
-                    self.imuLock.lock()
-                    let cnt = self.motionBuf.count
-                    if cnt > 0 {
-                        for k in 1...3 where cnt - k >= 0 {
-                            maxJump = max(maxJump, abs(magG - self.motionBuf[cnt - k].magG))
-                        }
-                    }
-                    self.imuLock.unlock()
-
-                    if maxJump >= minJerkG && self.isTrueArcheryAnchorOnImuQueue(
-                        nowMs: nowMs,
-                        windowMs: stillWindowMs,
-                        quietMeanG: quietMeanG,
-                        quietPeakG: quietPeakG,
-                        preRampG: preRampG,
-                        axisSpanG: axisSpanG,
-                        gyroMeanMax: gyroMeanMax,
-                        gyroPeakMax: gyroPeakMax
-                    ) {
-                        self.pendingShotActive = true
-                        self.pendingShotStartMs = nowMs
-                        self.pendingFollowN = 0
-                        self.pendingFollowSumLinG = 0.0
-                        self.pendingFollowSumAxG = 0.0
-                        self.pendingFollowSumGyro = 0.0
-                        self.pendingFollowGyroN = 0
-                    }
-                }
-
-                let sample = MotionSample(
-                    t: nowMs,
-                    ax: acc.x,
-                    ay: acc.y,
-                    az: acc.z,
-                    magG: magG,
-                    linG: linearG,
-                    gyroRad: activeGyro
+                let acc = data.acceleration
+                self.processCanonicalImuSampleOnQueue(
+                    sensorBootSec: data.timestamp,
+                    axG: -cSign * acc.x,
+                    ayG: -cSign * acc.y,
+                    azG: -acc.z,
+                    gx: 0.0,
+                    gy: 0.0,
+                    gz: 0.0,
+                    hasGyro: false
                 )
-                self.imuLock.lock()
-                self.motionBuf.append(sample)
-                if self.motionBuf.count > 3000 {
-                    self.motionBuf.removeFirst(self.motionBuf.count - 3000)
-                }
-                self.imuLock.unlock()
             }
         }
     }
 
+    private func processCanonicalImuSampleOnQueue(
+        sensorBootSec: TimeInterval,
+        axG: Double,
+        ayG: Double,
+        azG: Double,
+        gx: Double,
+        gy: Double,
+        gz: Double,
+        hasGyro: Bool
+    ) {
+        let magG = sqrt(axG * axG + ayG * ayG + azG * azG)
+        let dynamicG = magG - smoothedMagG
+        smoothedMagG = (0.95 * smoothedMagG) + (0.05 * magG)
+        let linearG = abs(magG - 1.0)
+        let activeGyro = hasGyro ? sqrt(gx * gx + gy * gy + gz * gz) : -1.0
+        let wallMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        imuLock.lock()
+        var nowMs = resolveSensorEpochMs(sensorBootSec: sensorBootSec, wallNowMs: wallMs)
+        if nowMs <= lastAccelSampleMs {
+            nowMs = lastAccelSampleMs + 1
+        }
+        lastAccelSampleMs = nowMs
+        latestAccVec = [axG, ayG, azG]
+        if hasGyro {
+            latestGyroX = gx
+            latestGyroY = gy
+            latestGyroZ = gz
+            latestGyroRad = activeGyro
+            lastGyroMs = nowMs
+        }
+        imuLock.unlock()
+
+        let autoOn = autoDetectEnabled
+        let sens = sensitivityLevel
+
+        // Gait / bow-carry cadence lock
+        let sigG = max(linearG, abs(dynamicG))
+        var nextWalkingPausedChange: Bool? = nil
+        if prevSigG >= 0.11 && prevSigG > prevPrevSigG && prevSigG >= sigG
+            && (peakTimesMs.last == nil || (nowMs - peakTimesMs.last!) >= 290) {
+            peakTimesMs.append(nowMs)
+            while let first = peakTimesMs.first, (nowMs - first) > 4500 {
+                peakTimesMs.removeFirst()
+            }
+            if peakTimesMs.count >= 3 {
+                let c = peakTimesMs.count
+                let g1 = Double(peakTimesMs[c - 1] - peakTimesMs[c - 2])
+                let g2 = Double(peakTimesMs[c - 2] - peakTimesMs[c - 3])
+                if g1 >= 290 && g1 <= 1450 && g2 >= 290 && g2 <= 1450 {
+                    let avg2 = (g1 + g2) / 2.0
+                    if abs(g1 - avg2) <= avg2 * 0.34 && abs(g2 - avg2) <= avg2 * 0.34 {
+                        walkingLockUntilMs = max(walkingLockUntilMs, nowMs + 6500)
+                        pendingShotActive = false
+                        nextWalkingPausedChange = true
+                    }
+                }
+            }
+        }
+        prevPrevSigG = prevSigG
+        prevSigG = sigG
+
+        if nowMs >= walkingLockUntilMs && nextWalkingPausedChange == nil && isWalkingPaused {
+            nextWalkingPausedChange = false
+        }
+        if let wp = nextWalkingPausedChange {
+            DispatchQueue.main.async { [weak self] in
+                if self?.isWalkingPaused != wp {
+                    self?.isWalkingPaused = wp
+                }
+            }
+        }
+
+        // Fallback rhythmic step counter ONLY when hardware pedometer is unavailable
+        if !hasHardwarePedometer
+            && dynamicG >= 0.14
+            && dynamicG <= 1.15
+            && (nowMs - lastStepTimeMs) > 380
+            && (nowMs - lastShotTimeMs) > 1500 {
+            let addedSteps = evaluateFallbackRhythmicStepOnImuQueue(nowMs: nowMs)
+            if addedSteps > 0 {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.recordDetectedStep(nowMs: nowMs, stepDelta: addedSteps)
+                    self.stepsCount += addedSteps
+                    self.distanceWalkedM = max(self.distanceWalkedM, Double(self.stepsCount) * 0.76)
+                    self.maybeSyncTelemetryToPhone()
+                }
+            }
+        }
+
+        let thresholdG = (sens == 0) ? 2.35 : ((sens == 2) ? 1.55 : 1.92)
+        let minJerkG = (sens == 0) ? 1.38 : ((sens == 2) ? 0.94 : 1.14)
+        let quietMeanG = (sens == 0) ? 0.053 : ((sens == 2) ? 0.082 : 0.066)
+        let quietPeakG = (sens == 0) ? 0.112 : ((sens == 2) ? 0.158 : 0.132)
+        let preRampG = (sens == 0) ? 0.051 : ((sens == 2) ? 0.078 : 0.063)
+        let axisSpanG = (sens == 0) ? 0.158 : ((sens == 2) ? 0.224 : 0.188)
+        let gyroMeanMax = (sens == 0) ? 0.25 : ((sens == 2) ? 0.40 : 0.32)
+        let gyroPeakMax = (sens == 0) ? 0.65 : ((sens == 2) ? 0.95 : 0.78)
+        let stillWindowMs: Int64 = (sens == 0) ? 1550 : ((sens == 2) ? 1050 : 1300)
+        let cooldownMs: Int64 = (sens == 0) ? 7000 : ((sens == 2) ? 5000 : 6000)
+        let isWalkingBlocked = (nowMs < walkingLockUntilMs) || ((nowMs - lastStepTimeMs) < 4800)
+
+        if pendingShotActive {
+            if !autoOn || isWalkingBlocked {
+                pendingShotActive = false
+            } else {
+                let elapsed = nowMs - pendingShotStartMs
+                if elapsed >= 95 && elapsed <= 235 {
+                    pendingFollowN += 1
+                    pendingFollowSumLinG += linearG
+                    pendingFollowSumAxG += axG
+                    if activeGyro >= 0 {
+                        pendingFollowSumGyro += activeGyro
+                        pendingFollowGyroN += 1
+                    }
+                }
+                if elapsed >= 220 {
+                    pendingShotActive = false
+                    var validFollow = pendingFollowN >= 2
+                    if validFollow {
+                        let meanFollowLin = pendingFollowSumLinG / Double(pendingFollowN)
+                        let meanFollowAx = abs(pendingFollowSumAxG / Double(pendingFollowN))
+                        let meanFollowGyro = pendingFollowGyroN >= 2
+                            ? (pendingFollowSumGyro / Double(pendingFollowGyroN))
+                            : 0.0
+                        if meanFollowLin > 0.80 || meanFollowAx > 0.82 || meanFollowGyro > 4.2 {
+                            validFollow = false
+                        }
+                    }
+                    // 100% IMU Biomechanical Shot Gate (Zero Microphone Recording)
+                    if validFollow && (nowMs - lastShotTimeMs) > cooldownMs {
+                        let trigMs = pendingShotStartMs
+                        lastShotTimeMs = nowMs
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self else { return }
+                            if self.analysisMode && !self.manualAnalysisRecording {
+                                WKInterfaceDevice.current().play(.stop)
+                                self.finalizeAnalysisWindow(
+                                    startMs: trigMs - 9_500,
+                                    endMs: trigMs,
+                                    notifyPhoneStopFallback: false,
+                                    isAutoShot: true
+                                )
+                            } else if !self.analysisMode {
+                                self.incrementArrow(delta: 1, source: "watch_auto")
+                            }
+                        }
+                    }
+                }
+            }
+        } else if autoOn
+            && !isWalkingBlocked
+            && linearG >= thresholdG
+            && (nowMs - lastShotTimeMs) > cooldownMs {
+            var maxJump = 0.0
+            imuLock.lock()
+            let cnt = motionBuf.count
+            if cnt > 0 {
+                for k in 1...3 where cnt - k >= 0 {
+                    maxJump = max(maxJump, abs(magG - motionBuf[cnt - k].magG))
+                }
+            }
+            imuLock.unlock()
+
+            if maxJump >= minJerkG && isTrueArcheryAnchorOnImuQueue(
+                nowMs: nowMs,
+                windowMs: stillWindowMs,
+                quietMeanG: quietMeanG,
+                quietPeakG: quietPeakG,
+                preRampG: preRampG,
+                axisSpanG: axisSpanG,
+                gyroMeanMax: gyroMeanMax,
+                gyroPeakMax: gyroPeakMax
+            ) {
+                pendingShotActive = true
+                pendingShotStartMs = nowMs
+                pendingFollowN = 0
+                pendingFollowSumLinG = 0.0
+                pendingFollowSumAxG = 0.0
+                pendingFollowSumGyro = 0.0
+                pendingFollowGyroN = 0
+            }
+        }
+
+        let sample = MotionSample(
+            t: nowMs,
+            ax: axG,
+            ay: ayG,
+            az: azG,
+            gx: gx,
+            gy: gy,
+            gz: gz,
+            magG: magG,
+            linG: linearG,
+            gyroRad: activeGyro
+        )
+        imuLock.lock()
+        if let lastS = motionBuf.last, (nowMs - lastS.t) < 8 && linearG < 0.056 {
+            // Decimate >125 Hz sub-intervals while preserving linear shock peaks (> 0.55 m/s²)
+            imuLock.unlock()
+            return
+        }
+        motionBuf.append(sample)
+        if motionBuf.count > 3600 {
+            motionBuf.removeFirst(motionBuf.count - 3600)
+        }
+        imuLock.unlock()
+    }
+
     private func calibrateZeroReference(notifyPhone: Bool) {
-        if !motionManager.isAccelerometerActive {
+        refreshCrownAxisSignOnMain()
+        if !motionManager.isDeviceMotionActive && !motionManager.isAccelerometerActive {
             startInertial100HzSensors()
         }
         imuLock.lock()
-        let vec = latestAccVec
+        let recent = Array(motionBuf.suffix(40))
+        let fallbackVec = latestAccVec
         imuLock.unlock()
-        let roundedVec = vec.map { ($0 * 1000.0).rounded() / 1000.0 }
-        calibratedZeroVec = roundedVec
+
+        let gToMs2 = 9.80665
+        var meanX = fallbackVec[0] * gToMs2
+        var meanY = fallbackVec[1] * gToMs2
+        var meanZ = fallbackVec[2] * gToMs2
+        if recent.count >= 4 {
+            meanX = (recent.reduce(0.0) { $0 + $1.ax } / Double(recent.count)) * gToMs2
+            meanY = (recent.reduce(0.0) { $0 + $1.ay } / Double(recent.count)) * gToMs2
+            meanZ = (recent.reduce(0.0) { $0 + $1.az } / Double(recent.count)) * gToMs2
+        }
+        let roundedVecMs2 = [
+            (meanX * 1000.0).rounded() / 1000.0,
+            (meanY * 1000.0).rounded() / 1000.0,
+            (meanZ * 1000.0).rounded() / 1000.0
+        ]
+        calibratedZeroVec = roundedVecMs2
         WKInterfaceDevice.current().play(.click)
         if notifyPhone {
             sendCommandToPhone([
                 "type": "ANALYSIS_ZERO_VECTOR",
-                "zeroGravityVec": roundedVec
+                "zeroGravityVec": roundedVecMs2
             ])
         }
     }
@@ -1478,7 +1637,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                     self.cloudStatusMessage = ""
 
                     if !self.pendingCloudCmdQueue.isEmpty {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                        // Space consecutive Cloud command writes >= 650ms apart so Firestore onSnapshot never coalesces queued shots
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
                             self?.processPendingCloudCmdQueue()
                         }
                     }
@@ -1502,7 +1662,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     private func currentAdaptivePollIntervalMs(nowMs: Int64) -> Int64 {
         if analysisMode {
-            return 3_000
+            return manualAnalysisRecording ? 1_200 : 1_800
         }
         let idleMs = max(0, nowMs - lastActivityMs)
         if idleMs < 90_000 {
@@ -1520,7 +1680,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             let intervalMs = self.currentAdaptivePollIntervalMs(nowMs: nowMs)
             let elapsedMs = self.lastCloudPollMs > 0 ? max(0, nowMs - self.lastCloudPollMs) : 0
-            let waitMs = max(1_000, intervalMs - elapsedMs)
+            let waitMs = max(600, intervalMs - elapsedMs)
             let timer = Timer.scheduledTimer(withTimeInterval: Double(waitMs) / 1000.0, repeats: false) { [weak self] _ in
                 guard let self = self else { return }
                 if !self.isEditingCode && !self.pairingTerminalError {
@@ -1702,42 +1862,18 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                     self.autoDetectEnabled = fsAuto
                     if self.analysisMode != fsAnalysis {
                         self.analysisMode = fsAnalysis
-                        if !fsAnalysis {
+                        if fsAnalysis && self.screenIndex == 0 {
+                            self.screenIndex = 1
+                        } else if !fsAnalysis {
                             self.manualAnalysisRecording = false
+                            self.manualStartPhoneTs = 0
                             self.manualTimer?.invalidate()
                         }
                         self.syncShotDetectionMotionSensors()
                     }
 
-                    if !calJson.isEmpty,
-                       let calData = calJson.data(using: .utf8),
-                       let calObj = try? JSONSerialization.jsonObject(with: calData) as? [String: Any] {
-                        if let bt = calObj["bowType"] as? String, !bt.isEmpty { self.bowTypeStr = bt }
-                        if let bw = calObj["bowWrist"] as? String, (bw == "LEFT" || bw == "RIGHT") { self.bowWristStr = bw }
-                        if let wKg = (calObj["athleteWeightKg"] as? Double) ?? (calObj["weightKg"] as? Double),
-                           wKg >= 25.0 && wKg <= 250.0 {
-                            self.athleteWeightKg = wKg
-                            UserDefaults.standard.set(wKg, forKey: self.weightKgPrefsKey)
-                        }
-                        let reqStart = (calObj["manualStartAt"] as? Int64) ?? Int64((calObj["manualStartAt"] as? Double) ?? 0)
-                        let reqStop = (calObj["manualStopAt"] as? Int64) ?? Int64((calObj["manualStopAt"] as? Double) ?? 0)
-                        let reqCal = (calObj["calibrateZeroAt"] as? Int64) ?? Int64((calObj["calibrateZeroAt"] as? Double) ?? 0)
-                        if reqCal > 0 && reqCal != self.lastHandledCalibrateAt && (nowMs - reqCal) <= 25_000 {
-                            self.lastHandledCalibrateAt = reqCal
-                            self.calibrateZeroReference(notifyPhone: true)
-                        }
-                        if reqStart > 0 && reqStart != self.lastHandledStartAt && (nowMs - reqStart) <= 25_000 && reqStop < reqStart {
-                            self.lastHandledStartAt = reqStart
-                            let startLag = max(0, min(12_000, nowMs - reqStart))
-                            self.startManualAnalysis(notifyPhone: false, lagMs: startLag)
-                        }
-                        if reqStop > 0 && reqStop != self.lastHandledStopAt && (nowMs - reqStop) <= 15_000 {
-                            self.lastHandledStopAt = reqStop
-                            if self.manualAnalysisRecording {
-                                let stopLag = max(0, min(9_000, nowMs - reqStop))
-                                self.stopManualAnalysis(notifyPhone: false, lagMs: stopLag)
-                            }
-                        }
+                    if !calJson.isEmpty {
+                        self.applyCalibrationJson(calJson, nowMs: nowMs)
                     }
 
                     let cloudWalk = Double(fsInt("distanceWalkedM", 0))
@@ -1764,7 +1900,67 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     // MARK: - Analysis Mode & Shot Recording
 
-    func startManualAnalysis(notifyPhone: Bool = true, lagMs: Int64 = 0) {
+    private func applyCalibrationJson(_ calJson: String, nowMs: Int64) {
+        guard !calJson.isEmpty,
+              let calData = calJson.data(using: .utf8),
+              let calObj = try? JSONSerialization.jsonObject(with: calData) as? [String: Any] else {
+            return
+        }
+        if let bt = calObj["bowType"] as? String, !bt.isEmpty { bowTypeStr = bt }
+        if let bw = calObj["bowWrist"] as? String, (bw == "LEFT" || bw == "RIGHT") { bowWristStr = bw }
+        if let ss = (calObj["settleScale"] as? Double) ?? (calObj["settleScale"] as? NSNumber)?.doubleValue,
+           ss.isFinite {
+            syncedSettleScale = max(0.55, min(1.45, ss))
+        }
+        if let wKg = (calObj["athleteWeightKg"] as? Double) ?? (calObj["weightKg"] as? Double),
+           wKg >= 25.0 && wKg <= 250.0 {
+            athleteWeightKg = wKg
+            UserDefaults.standard.set(wKg, forKey: weightKgPrefsKey)
+        }
+        if let rawVec = calObj["zeroGravityVec"] as? [Double],
+           let normVec = Self.normalizeZeroVecToMs2(rawVec) {
+            calibratedZeroVec = normVec
+        } else if let rawNums = calObj["zeroGravityVec"] as? [NSNumber],
+                  let normVec = Self.normalizeZeroVecToMs2(rawNums.map { $0.doubleValue }) {
+            calibratedZeroVec = normVec
+        }
+
+        let reqStart = (calObj["manualStartAt"] as? Int64) ?? Int64((calObj["manualStartAt"] as? Double) ?? 0)
+        let reqStop = (calObj["manualStopAt"] as? Int64) ?? Int64((calObj["manualStopAt"] as? Double) ?? 0)
+        let reqCal = (calObj["calibrateZeroAt"] as? Int64) ?? Int64((calObj["calibrateZeroAt"] as? Double) ?? 0)
+
+        if reqCal > 0 && reqCal != lastHandledCalibrateAt && abs(nowMs - reqCal) <= 20_000 {
+            if lastHandledCalibrateAt == 0 && (nowMs - reqCal) > 12_000 {
+                lastHandledCalibrateAt = reqCal
+            } else {
+                lastHandledCalibrateAt = reqCal
+                calibrateZeroReference(notifyPhone: true)
+            }
+        }
+        if reqStart > 0 && reqStart != lastHandledStartAt && abs(nowMs - reqStart) <= 30_000 && reqStop < reqStart {
+            lastHandledStartAt = reqStart
+            let startLag: Int64 = abs(nowMs - reqStart) <= 12_000 ? max(0, nowMs - reqStart) : 0
+            startManualAnalysis(notifyPhone: false, lagMs: startLag, phoneStartTs: reqStart)
+        }
+        if reqStop > 0 && reqStop != lastHandledStopAt && abs(nowMs - reqStop) <= 20_000 {
+            if lastHandledStopAt == 0 && (nowMs - reqStop) > 10_000 {
+                lastHandledStopAt = reqStop
+            } else {
+                lastHandledStopAt = reqStop
+                if reqStart > 0 {
+                    lastHandledStartAt = reqStart
+                }
+                let stopLag: Int64 = abs(nowMs - reqStop) <= 9_000 ? max(0, nowMs - reqStop) : 0
+                if manualAnalysisRecording {
+                    stopManualAnalysis(notifyPhone: false, lagMs: stopLag, phoneStopTs: reqStop)
+                } else {
+                    emitLateManualWindowFromPhone(phoneStartTs: reqStart, phoneStopTs: reqStop, stopLagMs: stopLag)
+                }
+            }
+        }
+    }
+
+    func startManualAnalysis(notifyPhone: Bool = true, lagMs: Int64 = 0, phoneStartTs: Int64 = 0) {
         guard analysisMode, !manualAnalysisRecording else { return }
         startHeartRateStreamingIfSupported()
         syncShotDetectionMotionSensors()
@@ -1772,8 +1968,12 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         let safeLag = (lagMs > 0 && lagMs <= 12_000) ? lagMs : 0
         manualAnalysisRecording = true
         manualAnalysisStartMs = nowMs - safeLag
+        manualStartPhoneTs = max(0, phoneStartTs)
+        if notifyPhone {
+            lastHandledStartAt = nowMs
+        }
         manualAnalysisElapsedSec = Double(safeLag) / 1000.0
-        screenIndex = 0
+        screenIndex = 1 // CounterWatchScreen renders Analysis INICIO/FINAL (tag 0 is CloudCodeWatchScreen!)
         markUserActivity(isWriteAction: true)
         WKInterfaceDevice.current().play(.start)
         manualTimer?.invalidate()
@@ -1795,17 +1995,27 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         }
     }
 
-    func stopManualAnalysis(notifyPhone: Bool = true, lagMs: Int64 = 0) {
+    func stopManualAnalysis(notifyPhone: Bool = true, lagMs: Int64 = 0, phoneStopTs: Int64 = 0) {
         guard manualAnalysisRecording else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let safeLag = (lagMs > 0 && lagMs <= 9_000) ? lagMs : 0
         var endMs = nowMs - safeLag
-        let startMs = manualAnalysisStartMs
+        var startMs = manualAnalysisStartMs
+        if manualStartPhoneTs > 0 && phoneStopTs > manualStartPhoneTs {
+            let phoneDurMs = phoneStopTs - manualStartPhoneTs
+            if phoneDurMs >= 550 && phoneDurMs <= 30_000 {
+                startMs = endMs - phoneDurMs
+            }
+        }
         if endMs <= startMs + 350 {
             endMs = nowMs
         }
+        if notifyPhone && phoneStopTs <= 0 {
+            lastHandledStopAt = endMs
+        }
         manualAnalysisRecording = false
         manualAnalysisStartMs = 0
+        manualStartPhoneTs = 0
         manualTimer?.invalidate()
         manualTimer = nil
         markUserActivity(isWriteAction: true)
@@ -1818,246 +2028,592 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         )
     }
 
+    private func emitLateManualWindowFromPhone(phoneStartTs: Int64, phoneStopTs: Int64, stopLagMs: Int64) {
+        guard analysisMode, !manualAnalysisRecording, phoneStartTs > 0, phoneStopTs > phoneStartTs else { return }
+        let durationMs = phoneStopTs - phoneStartTs
+        guard durationMs >= 550 && durationMs <= 30_000 else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let safeLag = (stopLagMs > 0 && stopLagMs <= 9_000) ? stopLagMs : 0
+        let endMs = nowMs - safeLag
+        let startMs = endMs - durationMs
+        imuLock.lock()
+        let firstT = motionBuf.first?.t ?? Int64.max
+        imuLock.unlock()
+        guard firstT <= startMs + 1_000 else { return }
+        markUserActivity(isWriteAction: true)
+        WKInterfaceDevice.current().play(.stop)
+        finalizeAnalysisWindow(
+            startMs: startMs,
+            endMs: endMs,
+            notifyPhoneStopFallback: false,
+            isAutoShot: false
+        )
+    }
+
+    private func detectWatchManualReleaseMs(
+        samplesMs2: [(t: Int64, ax: Double, ay: Double, az: Double, gx: Double, gy: Double, gz: Double)],
+        windowStart: Int64,
+        rawEnd: Int64,
+        calZeroVec: [Double]?
+    ) -> Int64 {
+        if samplesMs2.count < 10 {
+            return max(windowStart + 500, rawEnd - 120)
+        }
+        let zNorm = (calZeroVec?.count == 3) ? hypot(hypot(calZeroVec![0], calZeroVec![1]), calZeroVec![2]) : 0.0
+        let hasCalZero = zNorm >= 6.0 && zNorm <= 13.5
+        let calIsAiming = hasCalZero && (abs(calZeroVec![0]) / zNorm <= 0.55) && (hypot(calZeroVec![1], calZeroVec![2]) >= 6.8)
+        let calIsResting = hasCalZero && !calIsAiming
+
+        let minJerk: Double = (bowTypeStr == "Compound") ? 4.2 : ((bowTypeStr == "Recurve") ? 3.1 : 3.6)
+        let minLinDev: Double = (bowTypeStr == "Compound") ? 3.6 : ((bowTypeStr == "Recurve") ? 2.7 : 3.1)
+
+        var bestPlatIdx = -1
+        var curRunStartIdx = -1
+        var bestPlateauScore = -1.0
+        var anchorMeanAx = 0.0
+        var anchorMeanAy = 0.0
+        var anchorMeanAz = 9.80665
+
+        for i in 0..<samplesMs2.count {
+            let tEndWin = samplesMs2[i].t
+            let tStartWin = tEndWin - 350
+            var sumLin = 0.0, sumGyro = 0.0, sumAx = 0.0, sumAy = 0.0, sumAz = 0.0
+            var minAy = Double.infinity, maxAy = -Double.infinity
+            var minAz = Double.infinity, maxAz = -Double.infinity
+            var n = 0
+            var j = i
+            while j >= 0 && samplesMs2[j].t >= tStartWin {
+                let s = samplesMs2[j]
+                let mag = sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az)
+                sumLin += abs(mag - 9.80665)
+                sumGyro += sqrt(s.gx * s.gx + s.gy * s.gy + s.gz * s.gz)
+                sumAx += s.ax; sumAy += s.ay; sumAz += s.az
+                if s.ay < minAy { minAy = s.ay }
+                if s.ay > maxAy { maxAy = s.ay }
+                if s.az < minAz { minAz = s.az }
+                if s.az > maxAz { maxAz = s.az }
+                n += 1
+                j -= 1
+            }
+            if n < 4 { continue }
+            let meanLin = sumLin / Double(n)
+            let meanGyro = sumGyro / Double(n)
+            let mAx = sumAx / Double(n), mAy = sumAy / Double(n), mAz = sumAz / Double(n)
+            let gNorm = max(4.0, sqrt(mAx * mAx + mAy * mAy + mAz * mAz))
+            let postureValid = (abs(mAx) / gNorm <= 0.80) && (hypot(mAy, mAz) >= 5.6)
+            let calDist = hasCalZero ? sqrt(pow(mAx - calZeroVec![0], 2) + pow(mAy - calZeroVec![1], 2) + pow(mAz - calZeroVec![2], 2)) : 0.0
+            let calMatch = calIsResting ? (calDist >= 1.8) : true
+            let calAimBonus = (calIsAiming && calDist <= 3.6) ? 150.0 : 0.0
+            let spanOk = (maxAy - minAy <= 2.4) && (maxAz - minAz <= 2.4)
+
+            if postureValid && calMatch && spanOk && meanLin <= 1.25 && meanGyro <= 0.48 {
+                if curRunStartIdx < 0 { curRunStartIdx = i }
+                let runDurMs = samplesMs2[i].t - samplesMs2[curRunStartIdx].t
+                if runDurMs >= 450 && (samplesMs2[i].t - windowStart) >= 650 {
+                    let recencyBonus = (Double(samplesMs2[i].t - windowStart) / Double(max(1000, rawEnd - windowStart))) * 350.0
+                    let score = Double(runDurMs) + recencyBonus + calAimBonus
+                    if score >= bestPlateauScore {
+                        bestPlateauScore = score
+                        bestPlatIdx = i
+                        anchorMeanAx = mAx; anchorMeanAy = mAy; anchorMeanAz = mAz
+                    }
+                }
+            } else {
+                curRunStartIdx = -1
+            }
+        }
+
+        let searchStartMs: Int64 = (bestPlatIdx >= 0)
+            ? max(windowStart + 700, samplesMs2[bestPlatIdx].t - 320)
+            : (windowStart + 800)
+
+        for i in 3..<samplesMs2.count {
+            let s = samplesMs2[i]
+            if s.t < searchStartMs || (rawEnd - s.t) > 9000 { continue }
+            var maxJerk = 0.0
+            var k = 1
+            while (i - k) >= 0 && (k <= 3 || (s.t - samplesMs2[i - k].t) <= 85) {
+                let prev = samplesMs2[i - k]
+                let jump = abs(sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az) - sqrt(prev.ax * prev.ax + prev.ay * prev.ay + prev.az * prev.az))
+                if jump > maxJerk { maxJerk = jump }
+                k += 1
+            }
+            let magNow = sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az)
+            let linDev = abs(magNow - 9.80665)
+            let gyroNow = sqrt(s.gx * s.gx + s.gy * s.gy + s.gz * s.gz)
+            if maxJerk < minJerk || (linDev + gyroNow * 1.1) < minLinDev { continue }
+
+            var preLinSum = 0.0, preGyroSum = 0.0, preAx = 0.0, preAy = 0.0, preAz = 0.0
+            var preN = 0
+            var pj = i - 1
+            while pj >= 0 && samplesMs2[pj].t >= (s.t - 520) {
+                if samplesMs2[pj].t <= (s.t - 45) {
+                    let ps = samplesMs2[pj]
+                    preLinSum += abs(sqrt(ps.ax * ps.ax + ps.ay * ps.ay + ps.az * ps.az) - 9.80665)
+                    preGyroSum += sqrt(ps.gx * ps.gx + ps.gy * ps.gy + ps.gz * ps.gz)
+                    preAx += ps.ax; preAy += ps.ay; preAz += ps.az
+                    preN += 1
+                }
+                pj -= 1
+            }
+            if preN < 4 || (preLinSum / Double(preN)) > 1.35 || (preGyroSum / Double(preN)) > 0.55 { continue }
+            if bestPlatIdx >= 0 {
+                let drift = sqrt(pow(preAx / Double(preN) - anchorMeanAx, 2) + pow(preAy / Double(preN) - anchorMeanAy, 2) + pow(preAz / Double(preN) - anchorMeanAz, 2))
+                if drift > 3.1 { continue }
+            }
+
+            var onsetIdx = i
+            while onsetIdx > 1 && (s.t - samplesMs2[onsetIdx - 1].t) <= 90 {
+                let ps = samplesMs2[onsetIdx - 1]
+                let prevLin = abs(sqrt(ps.ax * ps.ax + ps.ay * ps.ay + ps.az * ps.az) - 9.80665)
+                let prevGy = sqrt(ps.gx * ps.gx + ps.gy * ps.gy + ps.gz * ps.gz)
+                if prevLin <= 1.2 && prevGy <= 0.45 { break }
+                onsetIdx -= 1
+            }
+            return samplesMs2[onsetIdx].t
+        }
+
+        if bestPlatIdx >= 0 {
+            return min(rawEnd - 40, samplesMs2[bestPlatIdx].t)
+        }
+        return max(windowStart + 500, rawEnd - 120)
+    }
+
     private func finalizeAnalysisWindow(
         startMs: Int64,
         endMs: Int64,
         notifyPhoneStopFallback: Bool,
         isAutoShot: Bool
     ) {
+        let gToMs2 = 9.80665
+        let calZeroMs2 = Self.normalizeZeroVecToMs2(calibratedZeroVec)
         imuLock.lock()
-        let windowSamples = motionBuf.filter { $0.t >= startMs && $0.t <= endMs - 20 }
+        let allSnapshot = motionBuf
         imuLock.unlock()
 
-        guard windowSamples.count >= 6 else {
+        let rawEnd: Int64 = endMs
+        let windowStart: Int64 = isAutoShot
+            ? (rawEnd - 10_000)
+            : max(rawEnd - 30_000, startMs)
+
+        let windowCandidates: [(t: Int64, ax: Double, ay: Double, az: Double, gx: Double, gy: Double, gz: Double)] = allSnapshot
+            .filter { $0.t >= windowStart && $0.t <= rawEnd }
+            .map { (t: $0.t, ax: $0.ax * gToMs2, ay: $0.ay * gToMs2, az: $0.az * gToMs2, gx: $0.gx, gy: $0.gy, gz: $0.gz) }
+
+        guard windowCandidates.count >= 8 else {
             if notifyPhoneStopFallback {
                 sendCommandToPhone(["type": "ANALYSIS_MANUAL_STOP", "ts": endMs, "source": "watch_manual"])
             }
             return
         }
 
-        // Step 1: Locate sustained aiming plateau & trim post-release arm drop / FINAL tap delay (units in g: 1.0 = 9.81 m/s^2)
-        let rawCount = windowSamples.count
-        var bestPlatIdx = max(1, rawCount - 2)
-        var bestPlatScore = -1.0
-        var curRun = 0
-        var platAx = windowSamples[bestPlatIdx].ax
-        var platAy = windowSamples[bestPlatIdx].ay
-        var platAz = windowSamples[bestPlatIdx].az
+        let releaseMs: Int64 = isAutoShot
+            ? rawEnd
+            : detectWatchManualReleaseMs(
+                samplesMs2: windowCandidates,
+                windowStart: windowStart,
+                rawEnd: rawEnd,
+                calZeroVec: calZeroMs2
+            )
 
-        for i in 3..<rawCount {
-            let wFrom = max(0, i - 10)
-            var sumLin = 0.0, mAx = 0.0, mAy = 0.0, mAz = 0.0
-            var minY = 999.0, maxY = -999.0, minZ = 999.0, maxZ = -999.0
-            var wN = 0.0
-            for j in wFrom...i {
-                let s = windowSamples[j]
-                let mag = sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az)
-                sumLin += abs(mag - 1.0)
-                mAx += s.ax; mAy += s.ay; mAz += s.az
-                if s.ay < minY { minY = s.ay }
-                if s.ay > maxY { maxY = s.ay }
-                if s.az < minZ { minZ = s.az }
-                if s.az > maxZ { maxZ = s.az }
-                wN += 1.0
+        let preSamples = windowCandidates.filter { $0.t >= windowStart && $0.t <= releaseMs - 15 }
+        guard preSamples.count >= 8 else {
+            if notifyPhoneStopFallback {
+                sendCommandToPhone(["type": "ANALYSIS_MANUAL_STOP", "ts": endMs, "source": "watch_manual"])
             }
-            mAx /= wN; mAy /= wN; mAz /= wN
-            let gNorm = max(0.4, sqrt(mAx * mAx + mAy * mAy + mAz * mAz))
-            let perpG = sqrt(mAy * mAy + mAz * mAz)
-            let postureOk = (abs(mAx) / gNorm <= 0.80) && (perpG >= 0.56)
-            let spanOk = (maxY - minY <= 0.25) && (maxZ - minZ <= 0.25)
-            if postureOk && spanOk && (sumLin / wN <= 0.14) {
-                curRun += 1
-                if curRun >= 12 && (windowSamples[i].t - windowSamples[0].t) >= 600 {
-                    let pScore = Double(curRun) + (Double(i) / Double(rawCount)) * 12.0
-                    if pScore >= bestPlatScore {
-                        bestPlatScore = pScore
-                        bestPlatIdx = i
-                        platAx = mAx; platAy = mAy; platAz = mAz
-                    }
+            return
+        }
+
+        let anchorSlice = preSamples.filter { $0.t >= releaseMs - 900 && $0.t <= releaseMs - 100 }
+        let refList = anchorSlice.count >= 4 ? anchorSlice : Array(preSamples.suffix(min(8, preSamples.count)))
+        var refAx = 0.0, refAy = 0.0, refAz = 0.0
+        var refGx = 0.0, refGy = 0.0, refGz = 0.0
+        var quietBiasN = 0
+        for s in refList {
+            refAx += s.ax; refAy += s.ay; refAz += s.az
+            let sMag = sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az)
+            let gMag = sqrt(s.gx * s.gx + s.gy * s.gy + s.gz * s.gz)
+            if abs(sMag - gToMs2) <= 0.45 && gMag <= 0.12 {
+                refGx += s.gx; refGy += s.gy; refGz += s.gz
+                quietBiasN += 1
+            }
+        }
+        refAx /= Double(refList.count)
+        refAy /= Double(refList.count)
+        refAz /= Double(refList.count)
+        let biasGx = quietBiasN >= 3 ? max(-0.045, min(0.045, refGx / Double(quietBiasN))) : 0.0
+        let biasGy = quietBiasN >= 3 ? max(-0.045, min(0.045, refGy / Double(quietBiasN))) : 0.0
+        let biasGz = quietBiasN >= 3 ? max(-0.045, min(0.045, refGz / Double(quietBiasN))) : 0.0
+        let anchorGravAx = refAx, anchorGravAy = refAy, anchorGravAz = refAz
+
+        var hasRestingCalZero = false
+        if let cz = calZeroMs2, cz.count == 3 {
+            let dAnchor = sqrt(pow(anchorGravAx - cz[0], 2) + pow(anchorGravAy - cz[1], 2) + pow(anchorGravAz - cz[2], 2))
+            if dAnchor <= 2.2 {
+                refAx = 0.85 * refAx + 0.15 * cz[0]
+                refAy = 0.85 * refAy + 0.15 * cz[1]
+                refAz = 0.85 * refAz + 0.15 * cz[2]
+            } else if dAnchor >= 3.2 {
+                hasRestingCalZero = true
+            }
+        }
+
+        let refNorm = max(4.0, sqrt(refAx * refAx + refAy * refAy + refAz * refAz))
+        let wristSign = (bowWristStr == "RIGHT") ? -1.0 : 1.0
+        let ux = refAx / refNorm, uy = refAy / refNorm, uz = refAz / refNorm
+        let rawLy = -wristSign * uz, rawLz = wristSign * uy
+        let lNorm = max(0.25, hypot(rawLy, rawLz))
+        let ly = rawLy / lNorm, lz = rawLz / lNorm
+        let refElevRad = asin(max(-0.98, min(0.98, wristSign * ux)))
+        let faceRadiusCm: Double = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr == "Compound") ? 40.0 : 61.0)))
+        let distCm = max(1000.0, Double(distanceM) * 100.0)
+        let hasRealGyro = preSamples.contains { abs($0.gx) > 1e-4 || abs($0.gy) > 1e-4 || abs($0.gz) > 1e-4 }
+        let trackGain = 0.28
+
+        let n = preSamples.count
+        var dtArr = [Double](repeating: 0.01, count: n)
+        var sAxArr = [Double](repeating: 0.0, count: n)
+        var sAyArr = [Double](repeating: 0.0, count: n)
+        var sAzArr = [Double](repeating: 0.0, count: n)
+        var calGxArr = [Double](repeating: 0.0, count: n)
+        var calGyArr = [Double](repeating: 0.0, count: n)
+        var calGzArr = [Double](repeating: 0.0, count: n)
+        var yawArr = [Double](repeating: 0.0, count: n)
+        var pitchArr = [Double](repeating: 0.0, count: n)
+        var energyArr = [Double](repeating: 0.0, count: n)
+        var gyroMagArr = [Double](repeating: 0.0, count: n)
+        var gdArr = [Double](repeating: 0.0, count: n)
+
+        var sAx = preSamples[0].ax, sAy = preSamples[0].ay, sAz = preSamples[0].az
+        let initNorm = max(4.0, sqrt(sAx * sAx + sAy * sAy + sAz * sAz))
+        var gYaw = 0.0
+        var gPitch = -(asin(max(-0.98, min(0.98, (wristSign * sAx) / initNorm))) - refElevRad) * trackGain
+        let defaultDt = n > 1 ? max(0.002, min(0.12, Double(preSamples[1].t - preSamples[0].t) / 1000.0)) : 0.01
+
+        for i in 0..<n {
+            let cur = preSamples[i]
+            let dt = i > 0 ? max(0.002, min(0.12, Double(cur.t - preSamples[i - 1].t) / 1000.0)) : defaultDt
+            dtArr[i] = dt
+            let dtRatio = dt / 0.02
+            let curMag = sqrt(cur.ax * cur.ax + cur.ay * cur.ay + cur.az * cur.az)
+            let baseAlphaG = abs(curMag - gToMs2) > 0.55 ? 0.05 : 0.24
+            let alphaG = 1.0 - pow(1.0 - baseAlphaG, dtRatio)
+            sAx = (1.0 - alphaG) * sAx + alphaG * cur.ax
+            sAy = (1.0 - alphaG) * sAy + alphaG * cur.ay
+            sAz = (1.0 - alphaG) * sAz + alphaG * cur.az
+            sAxArr[i] = sAx; sAyArr[i] = sAy; sAzArr[i] = sAz
+            let sNorm = max(4.0, sqrt(sAx * sAx + sAy * sAy + sAz * sAz))
+            let accPitchDown = -(asin(max(-0.98, min(0.98, (wristSign * sAx) / sNorm))) - refElevRad) * trackGain
+
+            let cGx = cur.gx - biasGx, cGy = cur.gy - biasGy, cGz = cur.gz - biasGz
+            calGxArr[i] = cGx; calGyArr[i] = cGy; calGzArr[i] = cGz
+            if hasRealGyro {
+                let shockScale = abs(curMag - gToMs2) > 0.55 ? 0.08 : 1.0
+                let omegaRight = -(cGx * ux + cGy * uy + cGz * uz) * shockScale
+                let omegaDown = -(cGy * ly + cGz * lz) * shockScale
+                if i > 0 {
+                    let alphaPitchAcc = 1.0 - pow(0.84, dtRatio)
+                    gYaw = gYaw + omegaRight * dt * trackGain
+                    gPitch = (1.0 - alphaPitchAcc) * (gPitch + omegaDown * dt * trackGain) + alphaPitchAcc * accPitchDown
+                } else {
+                    gPitch = accPitchDown
                 }
             } else {
-                curRun = 0
+                gYaw = (((sAy - refAy) * ly + (sAz - refAz) * lz) / refNorm) * 0.35
+                gPitch = accPitchDown
             }
+            yawArr[i] = gYaw
+            pitchArr[i] = gPitch
+            let linDelta = sqrt(pow(cur.ax - sAx, 2) + pow(cur.ay - sAy, 2) + pow(cur.az - sAz, 2))
+            let gMag = sqrt(cGx * cGx + cGy * cGy + cGz * cGz)
+            gyroMagArr[i] = gMag
+            energyArr[i] = linDelta + gMag * 1.6
+            gdArr[i] = sqrt(pow(sAx - anchorGravAx, 2) + pow(sAy - anchorGravAy, 2) + pow(sAz - anchorGravAz, 2))
         }
 
-        var effCount = max(4, rawCount - 1)
-        if bestPlatScore > 0.0 {
-            effCount = min(rawCount, bestPlatIdx + 1)
-            let relStart = max(1, bestPlatIdx - 6)
-            for r in relStart..<rawCount {
-                let cur = windowSamples[r]
-                let prev = windowSamples[r - 1]
-                let magCur = sqrt(cur.ax * cur.ax + cur.ay * cur.ay + cur.az * cur.az)
-                let magPrev = sqrt(prev.ax * prev.ax + prev.ay * prev.ay + prev.az * prev.az)
-                let jerkG = abs(magCur - magPrev)
-                let linDevG = abs(magCur - 1.0)
-                let dropDistG = sqrt(pow(cur.ax - platAx, 2) + pow(cur.ay - platAy, 2) + pow(cur.az - platAz, 2))
-                if jerkG >= 0.21 || linDevG >= 0.19 || (r > bestPlatIdx && dropDistG >= 0.25) {
-                    effCount = max(4, r)
-                    break
+        // Zero-center final 1.2s pre-release aiming centroid
+        var meanYaw = 0.0, meanPitch = 0.0, centerN = 0
+        for i in 0..<n where preSamples[i].t >= releaseMs - 1200 {
+            meanYaw += yawArr[i]; meanPitch += pitchArr[i]; centerN += 1
+        }
+        if centerN < 3 {
+            meanYaw = 0.0; meanPitch = 0.0; centerN = 0
+            for i in max(0, n - 5)..<n {
+                meanYaw += yawArr[i]; meanPitch += pitchArr[i]; centerN += 1
+            }
+        }
+        meanYaw /= Double(max(1, centerN))
+        meanPitch /= Double(max(1, centerN))
+
+        var dxCmArr = [Double](repeating: 0.0, count: n)
+        var dyCmArr = [Double](repeating: 0.0, count: n)
+        var nxArr = [Double](repeating: 0.0, count: n)
+        var nyArr = [Double](repeating: 0.0, count: n)
+        for i in 0..<n {
+            let xCm = tan(yawArr[i] - meanYaw) * distCm
+            let yCm = tan(pitchArr[i] - meanPitch) * distCm
+            dxCmArr[i] = xCm; dyCmArr[i] = yCm
+            nxArr[i] = max(-1.08, min(1.08, xCm / faceRadiusCm))
+            nyArr[i] = max(-1.08, min(1.08, yCm / faceRadiusCm))
+        }
+
+        // Adaptive pre-release anchor baseline [releaseMs - 850ms .. releaseMs - 100ms]
+        var baseGd = 0.0, baseGy = 0.0, baseEn = 0.0, baseRad = 0.0, baseN = 0
+        for i in 0..<n where preSamples[i].t >= releaseMs - 850 && preSamples[i].t <= releaseMs - 100 {
+            baseGd += gdArr[i]; baseGy += gyroMagArr[i]; baseEn += energyArr[i]
+            baseRad += hypot(dxCmArr[i], dyCmArr[i])
+            baseN += 1
+        }
+        if baseN < 4 {
+            baseGd = 0.0; baseGy = 0.0; baseEn = 0.0; baseRad = 0.0; baseN = 0
+            for i in max(0, n - 6)..<n {
+                baseGd += gdArr[i]; baseGy += gyroMagArr[i]; baseEn += energyArr[i]
+                baseRad += hypot(dxCmArr[i], dyCmArr[i])
+                baseN += 1
+            }
+        }
+        let scScale = max(0.55, min(1.45, syncedSettleScale))
+        let anchorMeanGd = baseGd / Double(max(1, baseN))
+        let anchorMeanGy = baseGy / Double(max(1, baseN))
+        let anchorMeanEn = baseEn / Double(max(1, baseN))
+        let anchorMeanRad = baseRad / Double(max(1, baseN))
+
+        let settleRadiusCm = max(faceRadiusCm * 0.16, min(faceRadiusCm * 0.36, max(faceRadiusCm * 0.21, anchorMeanRad * 2.05 + faceRadiusCm * 0.06) * scScale))
+        let gdLimit = max(0.36, min(1.12, max(0.40, anchorMeanGd * 2.25 + 0.21) * scScale))
+        let gyLimit = max(0.078, min(0.20, max(0.084, anchorMeanGy * 2.28 + 0.044) * scScale))
+        let enLimit = max(0.62, min(1.44, max(0.70, anchorMeanEn * 2.28 + 0.31) * scScale))
+        let netDispLimitRad = max(0.015, min(0.032, max(0.0175, anchorMeanGy * 0.62 + 0.0098) * scScale))
+        let gravDriftLimit = max(0.27, min(0.74, max(0.31, anchorMeanGd * 1.78 + 0.19) * scScale))
+        let monotonicDriftLimitCm = max(settleRadiusCm * 0.90, faceRadiusCm * 0.21 * scScale)
+
+        var outOfAimMask = [Bool](repeating: false, count: n)
+        for i in 0..<n {
+            let winStartT = preSamples[i].t - 350
+            var sumRad = 0.0, sumEn = 0.0, sumGy = 0.0, sumGd = 0.0
+            var sumGxDt = 0.0, sumGyDt = 0.0, sumGzDt = 0.0, pathLen350Cm = 0.0
+            var oldestIdx = i
+            var wN = 0
+            var j = i
+            while j >= 0 && preSamples[j].t >= winStartT {
+                sumRad += hypot(dxCmArr[j], dyCmArr[j])
+                sumEn += energyArr[j]
+                sumGy += gyroMagArr[j]
+                sumGd += gdArr[j]
+                sumGxDt += calGxArr[j] * dtArr[j]
+                sumGyDt += calGyArr[j] * dtArr[j]
+                sumGzDt += calGzArr[j] * dtArr[j]
+                if j < i {
+                    pathLen350Cm += hypot(dxCmArr[j + 1] - dxCmArr[j], dyCmArr[j + 1] - dyCmArr[j])
                 }
+                oldestIdx = j
+                wN += 1
+                j -= 1
             }
+            let denom = Double(max(1, wN))
+            let meanRad = sumRad / denom, meanEn = sumEn / denom, meanGy = sumGy / denom, meanGd = sumGd / denom
+            let netDisp = sqrt(sumGxDt * sumGxDt + sumGyDt * sumGyDt + sumGzDt * sumGzDt)
+            let gravDrift350 = sqrt(pow(sAxArr[i] - sAxArr[oldestIdx], 2) + pow(sAyArr[i] - sAyArr[oldestIdx], 2) + pow(sAzArr[i] - sAzArr[oldestIdx], 2))
+            let netDrift350Cm = hypot(dxCmArr[i] - dxCmArr[oldestIdx], dyCmArr[i] - dyCmArr[oldestIdx])
+            let oldestRadCm = hypot(dxCmArr[oldestIdx], dyCmArr[oldestIdx])
+            let directness350 = pathLen350Cm > 0.2 ? (netDrift350Cm / pathLen350Cm) : 0.0
+            let isMonotonicApproach = oldestRadCm > settleRadiusCm * 0.85 && netDrift350Cm > monotonicDriftLimitCm && directness350 >= 0.82
+            outOfAimMask[i] = meanRad > settleRadiusCm || meanGd > gdLimit || meanGy > gyLimit || meanEn > enLimit || netDisp > netDispLimitRad || gravDrift350 > gravDriftLimit || isMonotonicApproach
         }
 
-        let trimmedSamples = Array(windowSamples.prefix(effCount))
-        let refSlice = Array(trimmedSamples.suffix(min(15, trimmedSamples.count)))
-        let refAx = refSlice.reduce(0.0) { $0 + $1.ax } / Double(refSlice.count)
-        let refAy = refSlice.reduce(0.0) { $0 + $1.ay } / Double(refSlice.count)
-        let refAz = refSlice.reduce(0.0) { $0 + $1.az } / Double(refSlice.count)
-        let refNorm = max(0.4, sqrt(refAx * refAx + refAy * refAy + refAz * refAz))
-        let wristSign = (bowWristStr == "RIGHT") ? -1.0 : 1.0
-        let ux = refAx / refNorm
-        let uy = refAy / refNorm
-        let uz = refAz / refNorm
-        let rawLy = -wristSign * uz
-        let rawLz = wristSign * uy
-        let lNorm = max(0.25, hypot(rawLy, rawLz))
-        let ly = rawLy / lNorm
-        let lz = rawLz / lNorm
-        let refElevRad = asin(max(-0.98, min(0.98, wristSign * ux)))
-        let faceRadiusCm = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : 61.0))
-        let distCm = max(1000.0, Double(distanceM) * 100.0)
-
-        var sAx = trimmedSamples[0].ax
-        var sAy = trimmedSamples[0].ay
-        var sAz = trimmedSamples[0].az
-        var yawArr: [Double] = []
-        var pitchArr: [Double] = []
-        var gdArr: [Double] = []
-        for s in trimmedSamples {
-            sAx = 0.68 * sAx + 0.32 * s.ax
-            sAy = 0.68 * sAy + 0.32 * s.ay
-            sAz = 0.68 * sAz + 0.32 * s.az
-            let sNorm = max(0.4, sqrt(sAx * sAx + sAy * sAy + sAz * sAz))
-            let curElevRad = asin(max(-0.98, min(0.98, (wristSign * sAx) / sNorm)))
-            let yaw = (((sAy - refAy) * ly + (sAz - refAz) * lz) / refNorm) * 0.35
-            let pitch = -(curElevRad - refElevRad) * 0.28
-            yawArr.append(yaw)
-            pitchArr.append(pitch)
-            gdArr.append(sqrt(pow(sAx - refAx, 2) + pow(sAy - refAy, 2) + pow(sAz - refAz, 2)))
+        // Disjoint 650ms Two-Window Hysteresis + Rate-Invariant exactSettle (180ms back / >=40ms ahead)
+        var scanStartIdx = n - 1
+        while scanStartIdx > 4 && (releaseMs - preSamples[scanStartIdx].t) < 80 {
+            scanStartIdx -= 1
         }
-        let centerCount = min(15, trimmedSamples.count)
-        let meanYaw = yawArr.suffix(centerCount).reduce(0.0, +) / Double(max(1, centerCount))
-        let meanPitch = pitchArr.suffix(centerCount).reduce(0.0, +) / Double(max(1, centerCount))
-        var nxArr: [Double] = []
-        var nyArr: [Double] = []
-        for i in 0..<trimmedSamples.count {
-            let dxCm = tan(yawArr[i] - meanYaw) * distCm
-            let dyCm = tan(pitchArr[i] - meanPitch) * distCm
-            nxArr.append(max(-1.08, min(1.08, dxCm / faceRadiusCm)))
-            nyArr.append(max(-1.08, min(1.08, dyCm / faceRadiusCm)))
-        }
-
-        let n = trimmedSamples.count
-        let baseGd = gdArr.suffix(min(15, n)).reduce(0.0, +) / Double(min(15, n))
-        let gdLimitG = max(0.036, min(0.105, baseGd * 2.15 + 0.020))
-
-        var settleIdx = 1
-        for sIdx in stride(from: max(1, n - 2), through: 1, by: -1) {
-            let radNorm = hypot(nxArr[sIdx], nyArr[sIdx])
-            let prevIdx = max(0, sIdx - 11)
-            let driftG = abs(gdArr[sIdx] - gdArr[prevIdx])
-            var pathLenNorm = 0.0
-            if sIdx > prevIdx {
-                for pStep in (prevIdx + 1)...sIdx {
-                    pathLenNorm += hypot(nxArr[pStep] - nxArr[pStep - 1], nyArr[pStep] - nyArr[pStep - 1])
+        var settleIdx = max(0, min(scanStartIdx, n - 4))
+        for i in stride(from: scanStartIdx, through: 0, by: -1) {
+            if outOfAimMask[i] {
+                var priorIdx = -1
+                if i > 0 {
+                    for p in stride(from: i - 1, through: 0, by: -1) {
+                        if (preSamples[i].t - preSamples[p].t) >= 650 {
+                            priorIdx = p
+                            break
+                        }
+                    }
                 }
-            }
-            let netDriftNorm = hypot(nxArr[sIdx] - nxArr[prevIdx], nyArr[sIdx] - nyArr[prevIdx])
-            let oldestRadNorm = hypot(nxArr[prevIdx], nyArr[prevIdx])
-            let isMonotonicApproach = oldestRadNorm > 0.18 && netDriftNorm > 0.21 && pathLenNorm > 0.01 && (netDriftNorm / pathLenNorm) >= 0.82
-            if gdArr[sIdx] > gdLimitG || radNorm > 0.24 || driftG > 0.029 || isMonotonicApproach {
-                let priorIdx = max(0, sIdx - 20)
-                if sIdx < 20 || gdArr[priorIdx] > gdLimitG || hypot(nxArr[priorIdx], nyArr[priorIdx]) > 0.24 {
-                    settleIdx = min(n - 2, sIdx + 1)
-                    break
+                let sustainedDeparture = (priorIdx < 0) || outOfAimMask[priorIdx]
+                if !sustainedDeparture {
+                    settleIdx = i
+                    continue
                 }
+                var exactSettle = min(n - 3, i + 1)
+                var searchFrom = i
+                while searchFrom > 0 && (preSamples[i].t - preSamples[searchFrom - 1].t) <= 180 {
+                    searchFrom -= 1
+                }
+                if searchFrom < n - 2 {
+                    for m in searchFrom..<(n - 2) {
+                        var mAhead = min(n - 2, m + 1)
+                        while mAhead < n - 2 && (preSamples[mAhead].t - preSamples[m].t) < 40 {
+                            mAhead += 1
+                        }
+                        let rM = hypot(dxCmArr[m], dyCmArr[m])
+                        let rAhead = hypot(dxCmArr[mAhead], dyCmArr[mAhead])
+                        if rM <= settleRadiusCm && gdArr[m] <= gdLimit && gyroMagArr[m] <= gyLimit
+                            && rAhead <= settleRadiusCm && gdArr[mAhead] <= gdLimit && gyroMagArr[mAhead] <= gyLimit {
+                            exactSettle = m
+                            break
+                        }
+                    }
+                }
+                settleIdx = max(1, exactSettle)
+                break
             }
-            settleIdx = sIdx
+            settleIdx = max(1, i)
         }
         settleIdx = max(1, min(n - 2, settleIdx))
 
-        var prepStartIdx = 0
-        var sawLift = false
-        if settleIdx >= 2 {
-            for pIdx in stride(from: settleIdx - 1, through: 1, by: -1) {
-                let stepShiftG = abs(gdArr[pIdx] - gdArr[pIdx - 1])
-                let armLoweredFromSetUp = gdArr[pIdx] >= 0.225
-                if stepShiftG >= 0.008 {
-                    sawLift = true
-                } else if sawLift && armLoweredFromSetUp && (trimmedSamples[settleIdx].t - trimmedSamples[pIdx].t) >= 450 && stepShiftG < 0.004 {
-                    prepStartIdx = pIdx
+        // 320ms Sliding Preparatory Onset Detection (10s manual vs 5s auto)
+        let maxPrepLookbackMs: Int64 = isAutoShot ? 5_000 : 10_000
+        var earliestFloorIdx = 0
+        for i in 0..<settleIdx {
+            if (preSamples[settleIdx].t - preSamples[i].t) <= maxPrepLookbackMs {
+                earliestFloorIdx = i
+                break
+            }
+        }
+        var prepStartIdx = max(0, min(earliestFloorIdx, settleIdx - 1))
+        var sawActiveRaiseSweep = false
+        if settleIdx - 1 >= earliestFloorIdx {
+            for i in stride(from: settleIdx - 1, through: earliestFloorIdx, by: -1) {
+                let winStartT = preSamples[i].t - 320
+                var sumEn = 0.0, sumGy = 0.0
+                var oldestIdx = i, wN = 0
+                var j = i
+                while j >= 0 && preSamples[j].t >= winStartT {
+                    sumEn += energyArr[j]
+                    sumGy += gyroMagArr[j]
+                    oldestIdx = j
+                    wN += 1
+                    j -= 1
+                }
+                let meanEn = sumEn / Double(max(1, wN))
+                let meanGy = sumGy / Double(max(1, wN))
+                let dtSpanSec = max(0.05, Double(preSamples[i].t - preSamples[oldestIdx].t) / 1000.0)
+                let sweepCmPerSec = hypot(dxCmArr[i] - dxCmArr[oldestIdx], dyCmArr[i] - dyCmArr[oldestIdx]) / dtSpanSec
+                let gravShift = sqrt(pow(sAxArr[i] - sAxArr[oldestIdx], 2) + pow(sAyArr[i] - sAyArr[oldestIdx], 2) + pow(sAzArr[i] - sAzArr[oldestIdx], 2))
+                let returnedToRestingCal = hasRestingCalZero && (calZeroMs2 != nil) && (sqrt(pow(sAxArr[i] - calZeroMs2![0], 2) + pow(sAyArr[i] - calZeroMs2![1], 2) + pow(sAzArr[i] - calZeroMs2![2], 2)) <= 1.65)
+                let armLoweredFromSetUp = gdArr[i] >= 2.25
+
+                if meanGy >= 0.14 || meanEn >= 0.35 || sweepCmPerSec >= 9.0 || gravShift >= 0.55 {
+                    sawActiveRaiseSweep = true
+                } else if sawActiveRaiseSweep
+                    && (preSamples[settleIdx].t - preSamples[i].t) >= 450
+                    && ((armLoweredFromSetUp && meanGy < 0.10 && meanEn < 0.24 && sweepCmPerSec < 5.5 && gravShift < 0.30)
+                        || (returnedToRestingCal && meanGy < 0.14 && gravShift < 0.40)) {
+                    prepStartIdx = min(settleIdx - 1, i + 1)
                     break
                 }
+                prepStartIdx = i
             }
         }
 
         let maxPrepCap = isAutoShot ? 6.5 : 10.0
         let maxAimCap = isAutoShot ? 14.0 : 24.0
-        let prepSec = max(0.4, min(maxPrepCap, Double(trimmedSamples[settleIdx].t - trimmedSamples[prepStartIdx].t) / 1000.0))
-        let aimSec = max(0.5, min(maxAimCap, Double(trimmedSamples[n - 1].t - trimmedSamples[settleIdx].t) / 1000.0))
+        let prepSec = max(0.4, min(maxPrepCap, Double(preSamples[settleIdx].t - preSamples[prepStartIdx].t) / 1000.0))
+        let aimSec = max(0.5, min(maxAimCap, Double(releaseMs - preSamples[settleIdx].t) / 1000.0))
 
-        // Zero-centered RMS Sway across Aiming + Critical 1.5s Hold MOA (matching Web, Wear OS & Connect IQ 100%)
-        let aimCount = max(1, n - settleIdx)
+        // Time-weighted zero-centered RMS Sway across Aiming + Critical 1.5s Hold MOA
         var meanAimNx = 0.0
         var meanAimNy = 0.0
+        var aimWeightSum = 0.0
         for i in settleIdx..<n {
-            meanAimNx += nxArr[i]
-            meanAimNy += nyArr[i]
+            let w = max(0.002, dtArr[i])
+            meanAimNx += nxArr[i] * w
+            meanAimNy += nyArr[i] * w
+            aimWeightSum += w
         }
-        meanAimNx /= Double(aimCount)
-        meanAimNy /= Double(aimCount)
-
+        if aimWeightSum > 1e-6 {
+            meanAimNx /= aimWeightSum
+            meanAimNy /= aimWeightSum
+        }
         var sumSq = 0.0
         for i in settleIdx..<n {
+            let w = max(0.002, dtArr[i])
             let cxCm = (nxArr[i] - meanAimNx) * faceRadiusCm
             let cyCm = (nyArr[i] - meanAimNy) * faceRadiusCm
-            sumSq += cxCm * cxCm + cyCm * cyCm
+            sumSq += (cxCm * cxCm + cyCm * cyCm) * w
         }
-        let swayCm = max(0.3, min(faceRadiusCm, sqrt(sumSq / Double(aimCount))))
-        let stabPct = max(38, min(99, Int(round(100.0 - (swayCm / faceRadiusCm) * 82.0))))
+        let rmsSwayCm = aimWeightSum > 1e-6 ? sqrt(sumSq / aimWeightSum) : 1.5
+        let swayCm = max(0.3, min(faceRadiusCm, rmsSwayCm))
+        let stabPct = max(38, min(99, Int(round(100.0 - (rmsSwayCm / faceRadiusCm) * 82.0))))
 
         var critFrom = settleIdx
         for i in stride(from: n - 1, through: settleIdx, by: -1) {
-            if (trimmedSamples[n - 1].t - trimmedSamples[i].t) <= 1500 {
+            if (releaseMs - preSamples[i].t) <= 1500 {
                 critFrom = i
             }
         }
-        let critCount = max(1, n - critFrom)
-        var critMx = 0.0, critMy = 0.0
+        var critMx = 0.0, critMy = 0.0, critWeightSum = 0.0
         for i in critFrom..<n {
-            critMx += nxArr[i]
-            critMy += nyArr[i]
+            let w = max(0.002, dtArr[i])
+            critMx += nxArr[i] * w
+            critMy += nyArr[i] * w
+            critWeightSum += w
         }
-        critMx /= Double(critCount)
-        critMy /= Double(critCount)
+        if critWeightSum > 1e-6 {
+            critMx /= critWeightSum
+            critMy /= critWeightSum
+        }
         var critSqCm = 0.0
         for i in critFrom..<n {
+            let w = max(0.002, dtArr[i])
             let rxC = (nxArr[i] - critMx) * faceRadiusCm
             let ryC = (nyArr[i] - critMy) * faceRadiusCm
-            critSqCm += rxC * rxC + ryC * ryC
+            critSqCm += (rxC * rxC + ryC * ryC) * w
         }
-        let critRmsCm = sqrt(critSqCm / Double(critCount))
+        let critRmsCm = critWeightSum > 1e-6 ? sqrt(critSqCm / critWeightSum) : rmsSwayCm
         let holdMoa = max(0.4, min(60.0, atan2(critRmsCm, distCm) * 3437.7468))
 
+        // Post-release [releaseMs + 80ms .. releaseMs + 340ms] Follow-Through bow-arm stability
+        let postFollow = allSnapshot.filter { $0.t >= releaseMs + 80 && $0.t <= releaseMs + 340 }
         var ftPct = 92
-        if effCount < rawCount {
-            let followEnd = min(rawCount, effCount + 8)
-            let followSlice = windowSamples[effCount..<followEnd]
-            if !followSlice.isEmpty {
-                let fAx = followSlice.reduce(0.0) { $0 + $1.ax } / Double(followSlice.count)
-                let fAy = followSlice.reduce(0.0) { $0 + $1.ay } / Double(followSlice.count)
-                let fAz = followSlice.reduce(0.0) { $0 + $1.az } / Double(followSlice.count)
-                let fDriftMps2 = sqrt(pow(fAx - refAx, 2) + pow(fAy - refAy, 2) + pow(fAz - refAz, 2)) * 9.81
-                ftPct = max(42, min(99, Int(round(100.0 - max(0.0, fDriftMps2 - 0.85) * 9.5))))
-            }
+        if postFollow.count >= 2 {
+            let fAx = (postFollow.reduce(0.0) { $0 + $1.ax } / Double(postFollow.count)) * gToMs2
+            let fAy = (postFollow.reduce(0.0) { $0 + $1.ay } / Double(postFollow.count)) * gToMs2
+            let fAz = (postFollow.reduce(0.0) { $0 + $1.az } / Double(postFollow.count)) * gToMs2
+            let fDriftMps2 = sqrt(pow(fAx - anchorGravAx, 2) + pow(fAy - anchorGravAy, 2) + pow(fAz - anchorGravAz, 2))
+            ftPct = max(42, min(99, Int(round(100.0 - max(0.0, fDriftMps2 - 0.85) * 9.5))))
         }
 
-        let preIdx = max(0, n - 8)
-        let relJumpCm = max(0.2, hypot(nxArr[n - 1] - nxArr[preIdx], nyArr[n - 1] - nyArr[preIdx]) * faceRadiusCm)
-        let rdCode = (relJumpCm > faceRadiusCm * 0.16) ? "A" : ((ftPct < 72) ? "D" : "C")
+        // Exact 500ms Release Jump (max disp) & [releaseMs - 650 .. -280] Pre-Break anticipation
+        var halfStart = n - 1
+        for i in 0..<n where preSamples[i].t >= releaseMs - 500 {
+            halfStart = i
+            break
+        }
+        var maxHalfDisp = 0.6
+        if (n - halfStart) >= 2 {
+            maxHalfDisp = 0.0
+            for i in halfStart..<n {
+                let d = hypot(dxCmArr[i] - dxCmArr[halfStart], dyCmArr[i] - dyCmArr[halfStart])
+                if d > maxHalfDisp { maxHalfDisp = d }
+            }
+        }
+        let relJumpCm = max(0.2, min(faceRadiusCm * 0.6, maxHalfDisp))
 
-        let pCount = min(8, max(2, settleIdx - prepStartIdx + 1))
+        let pbSlice = (0..<n).filter { preSamples[$0].t >= releaseMs - 650 && preSamples[$0].t <= releaseMs - 280 }
+        var pbRefX = meanAimNx * faceRadiusCm
+        var pbRefY = meanAimNy * faceRadiusCm
+        if pbSlice.count >= 2 {
+            pbRefX = pbSlice.reduce(0.0) { $0 + dxCmArr[$1] } / Double(pbSlice.count)
+            pbRefY = pbSlice.reduce(0.0) { $0 + dyCmArr[$1] } / Double(pbSlice.count)
+        }
+        var maxPreBreak = 0.3
+        for i in 0..<n where preSamples[i].t > releaseMs - 280 {
+            let d = hypot(dxCmArr[i] - pbRefX, dyCmArr[i] - pbRefY)
+            if d > maxPreBreak { maxPreBreak = d }
+        }
+        let preBreakCm = max(0.2, min(faceRadiusCm * 0.6, maxPreBreak))
+        let rdCode = (preBreakCm > faceRadiusCm * 0.16) ? "A" : ((ftPct < 72) ? "D" : "C")
+
+        let pCount = min(10, max(2, settleIdx - prepStartIdx + 1))
         var pPts: [[Double]] = []
         for j in 0..<pCount {
             let idx = min(n - 1, prepStartIdx + (j * max(1, settleIdx - prepStartIdx)) / max(1, pCount - 1))
@@ -2066,7 +2622,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 (nyArr[idx] * 1000.0).rounded() / 1000.0
             ])
         }
-        let aCount = min(16, max(2, n - settleIdx))
+        let aCount = min(22, max(2, n - settleIdx))
         var aPts: [[Double]] = []
         for j in 0..<aCount {
             let idx = min(n - 1, settleIdx + (j * (n - 1 - settleIdx)) / max(1, aCount - 1))
@@ -2076,10 +2632,15 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             ])
         }
 
+        let estHz: Int = n > 1
+            ? max(10, min(200, Int(round(Double(n - 1) * 1000.0 / Double(max(40, preSamples[n - 1].t - preSamples[0].t))))))
+            : 100
+
         arrowCount += 1
         lastAnalysisStabPct = stabPct
-        let shotTsMs = trimmedSamples[n - 1].t
+        let shotTsMs = releaseMs
         var compact: [String: Any] = [
+            "v": 1,
             "id": "SHOT-\(shotTsMs)-\(arrowCount)",
             "n": arrowCount,
             "ts": shotTsMs,
@@ -2091,8 +2652,13 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             "swayCm": (swayCm * 10.0).rounded() / 10.0,
             "moa": (holdMoa * 10.0).rounded() / 10.0,
             "relCm": (relJumpCm * 10.0).rounded() / 10.0,
+            "brk": (preBreakCm * 10.0).rounded() / 10.0,
             "ft": ftPct,
             "rd": rdCode,
+            "src": "WATCHOS",
+            "sen": hasRealGyro ? "6AXIS" : "ACCEL",
+            "hz": estHz,
+            "sc": n,
             "p": pPts,
             "a": aPts,
             "r": aPts.last ?? [0.0, 0.0]
@@ -2104,14 +2670,14 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         var finalJsonStr: String? = nil
         if let jsonData = try? JSONSerialization.data(withJSONObject: compact),
            let str = String(data: jsonData, encoding: .utf8) {
-            if str.count <= 3450 {
+            if str.count <= 3400 {
                 finalJsonStr = str
             } else {
-                compact["p"] = Array(pPts.prefix(4))
-                compact["a"] = Array(aPts.prefix(8))
+                compact["p"] = Array(pPts.prefix(6))
+                compact["a"] = Array(aPts.prefix(12))
                 if let slimData = try? JSONSerialization.data(withJSONObject: compact),
                    let slimStr = String(data: slimData, encoding: .utf8) {
-                    finalJsonStr = String(slimStr.prefix(3500))
+                    finalJsonStr = String(slimStr.prefix(3450))
                 }
             }
         }
@@ -2119,6 +2685,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         if let jsonStr = finalJsonStr {
             var cmd: [String: Any] = [
                 "type": "ANALYSIS_SHOT",
+                "source": "WATCHOS",
                 "analysisShotJson": jsonStr,
                 "value": jsonStr
             ]
@@ -2417,6 +2984,15 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         }
     }
 
+    private func extractCmdInt64(_ val: Any?) -> Int64 {
+        if let i64 = val as? Int64 { return i64 }
+        if let i = val as? Int { return Int64(i) }
+        if let d = val as? Double, d.isFinite { return Int64(d) }
+        if let n = val as? NSNumber { return n.int64Value }
+        if let s = val as? String, let parsed = Int64(s) { return parsed }
+        return 0
+    }
+
     private func handlePhoneCommandPayload(_ dict: [String: Any]) {
         var merged = dict
         if let cmdJson = dict["command_json"] as? String,
@@ -2431,6 +3007,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         }
 
         guard let cmdType = merged["cmdType"] as? String else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let cmdTs = extractCmdInt64(merged["ts"] ?? merged["_ts"] ?? merged["updated_at"])
 
         switch cmdType {
         case "SET_SENSITIVITY":
@@ -2453,19 +3031,42 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 analysisMode = true
                 syncShotDetectionMotionSensors()
             }
-            startManualAnalysis(notifyPhone: false)
+            if cmdTs > 0 {
+                if cmdTs == lastHandledStartAt { return }
+                lastHandledStartAt = cmdTs
+            }
+            let startLag: Int64 = (cmdTs > 0 && abs(nowMs - cmdTs) <= 12_000) ? max(0, nowMs - cmdTs) : 0
+            startManualAnalysis(notifyPhone: false, lagMs: startLag, phoneStartTs: cmdTs)
         case "ANALYSIS_MANUAL_STOP":
+            if cmdTs > 0 {
+                if cmdTs == lastHandledStopAt { return }
+                lastHandledStopAt = cmdTs
+            }
+            let stopLag: Int64 = (cmdTs > 0 && abs(nowMs - cmdTs) <= 9_000) ? max(0, nowMs - cmdTs) : 0
             if manualAnalysisRecording {
-                stopManualAnalysis(notifyPhone: false)
+                stopManualAnalysis(notifyPhone: false, lagMs: stopLag, phoneStopTs: cmdTs)
+            } else {
+                emitLateManualWindowFromPhone(
+                    phoneStartTs: lastHandledStartAt,
+                    phoneStopTs: cmdTs > 0 ? cmdTs : nowMs,
+                    stopLagMs: stopLag
+                )
             }
         case "CALIBRATE_ZERO", "ANALYSIS_CALIBRATE_ZERO":
+            let calTs = extractCmdInt64(merged["calibrateZeroAt"]) > 0 ? extractCmdInt64(merged["calibrateZeroAt"]) : cmdTs
+            if calTs > 0 {
+                if calTs == lastHandledCalibrateAt { return }
+                lastHandledCalibrateAt = calTs
+            }
             calibrateZeroReference(notifyPhone: true)
         case "ZERO_VECTOR", "ANALYSIS_ZERO_VECTOR":
-            if let vec = merged["zeroGravityVec"] as? [Double], vec.count == 3 {
-                calibratedZeroVec = vec
+            if let vec = merged["zeroGravityVec"] as? [Double],
+               let normVec = Self.normalizeZeroVecToMs2(vec) {
+                calibratedZeroVec = normVec
                 WKInterfaceDevice.current().play(.click)
-            } else if let nums = merged["zeroGravityVec"] as? [NSNumber], nums.count == 3 {
-                calibratedZeroVec = nums.map { $0.doubleValue }
+            } else if let nums = merged["zeroGravityVec"] as? [NSNumber],
+                      let normVec = Self.normalizeZeroVecToMs2(nums.map { $0.doubleValue }) {
+                calibratedZeroVec = normVec
                 WKInterfaceDevice.current().play(.click)
             }
         default:
@@ -2525,7 +3126,9 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             let nextEndArrows = ((obj["currentEndArrows"] as? [String]) ?? self.currentEndArrows).joined(separator: ",")
             let nextDistM = (obj["distanceM"] as? Int) ?? self.distanceM
             let nextSens = (obj["sensitivityLevel"] as? Int) ?? self.sensitivityLevel
-            let phoneSig = "\(sessionActive ? 1 : 0)|\(incomingSessionId)|\(nextArrows)|\(nextScore)|\(nextEndIdx)|\(nextEndArrows)|\(nextDistM)|\(nextSens)"
+            let nextAuto = (obj["autoDetectEnabled"] as? Bool) ?? self.autoDetectEnabled
+            let nextCalSig = (obj["analysisCalibrationJson"] as? String) ?? ""
+            let phoneSig = "\(sessionActive ? 1 : 0)|\(incomingSessionId)|\(nextArrows)|\(nextScore)|\(nextEndIdx)|\(nextEndArrows)|\(nextDistM)|\(nextSens)|\(nextAuto ? 1 : 0)|\(nextCalSig.hashValue)"
 
             if self.lastPhoneContextSig.isEmpty {
                 self.lastPhoneContextSig = phoneSig
@@ -2551,7 +3154,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 UserDefaults.standard.set(incomingSessionId, forKey: "currentSessionId")
             }
 
-            if sessionActive && (!incomingSessionId.isEmpty || nextArrows > 0) && self.workoutSession == nil {
+            let nextAnalysis = (obj["analysisMode"] as? Bool) ?? ((obj["practiceType"] as? String) == "Análisis")
+            if sessionActive && (!incomingSessionId.isEmpty || nextArrows > 0 || nextAnalysis) && self.workoutSession == nil {
                 self.startHeartRateStreamingIfSupported()
             }
 
@@ -2590,24 +3194,47 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             }
             if let kcal = obj["activeKcal"] as? Int { self.syncedActiveKcal = kcal }
 
-            let nextAnalysis = (obj["analysisMode"] as? Bool) ?? ((obj["practiceType"] as? String) == "Análisis")
+            var needSensorSync = false
+            if let autoDet = obj["autoDetectEnabled"] as? Bool {
+                let effectiveAuto = nextAnalysis ? autoDet : self.autoDetectEnabled
+                if self.autoDetectEnabled != effectiveAuto {
+                    self.autoDetectEnabled = effectiveAuto
+                    UserDefaults.standard.set(effectiveAuto, forKey: "autoDetectEnabled_v2")
+                    needSensorSync = true
+                }
+            }
             if self.analysisMode != nextAnalysis {
                 self.analysisMode = nextAnalysis
+                if nextAnalysis && self.screenIndex == 0 && !self.isEditingCode {
+                    self.screenIndex = 1
+                }
                 if !nextAnalysis {
                     self.manualAnalysisRecording = false
+                    self.manualStartPhoneTs = 0
                     self.manualTimer?.invalidate()
                 }
+                needSensorSync = true
+            }
+            if needSensorSync {
                 self.syncShotDetectionMotionSensors()
             }
 
-            if let cmdType = obj["type"] as? String {
-                if cmdType == "ANALYSIS_MANUAL_START" {
-                    self.startManualAnalysis(notifyPhone: false)
-                } else if cmdType == "ANALYSIS_MANUAL_STOP" {
-                    self.stopManualAnalysis(notifyPhone: false)
-                } else if cmdType == "CALIBRATE_ZERO" || cmdType == "ANALYSIS_CALIBRATE_ZERO" {
-                    self.calibrateZeroReference(notifyPhone: true)
-                }
+            if let vec = obj["zeroGravityVec"] as? [Double],
+               let normVec = Self.normalizeZeroVecToMs2(vec) {
+                self.calibratedZeroVec = normVec
+            } else if let nums = obj["zeroGravityVec"] as? [NSNumber],
+                      let normVec = Self.normalizeZeroVecToMs2(nums.map { $0.doubleValue }) {
+                self.calibratedZeroVec = normVec
+            }
+
+            if let calJson = obj["analysisCalibrationJson"] as? String, !calJson.isEmpty {
+                self.applyCalibrationJson(calJson, nowMs: nowMs)
+            }
+
+            if let cmdType = obj["type"] as? String, cmdType != "STATE_UPDATE" {
+                var cmdDict = obj
+                cmdDict["cmdType"] = cmdType
+                self.handlePhoneCommandPayload(cmdDict)
             }
         }
     }

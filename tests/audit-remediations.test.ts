@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { UserProfile } from "../src/lib/authService.ts";
+import type { BiometricSessionSnapshot } from "../src/lib/scoring/biometricsEngine.ts";
 import type { RawImuSample } from "../src/lib/scoring/shotAnalysisEngine.ts";
 import { matchHostingRule, type FirebaseHostingConfig } from "./e2e/helpers/staticOutServer.ts";
 
@@ -50,10 +51,14 @@ const {
   decodeCompactShotAnalysis,
   encodeCompactShotAnalysis,
   evaluateNormalizedTargetImpact,
-  getTargetFaceRadiusCm
+  getTargetFaceRadiusCm,
+  normalizeZeroGravityVecToMs2,
+  refineShotWithPersonalCycle,
+  sanitizeImuSamples
 } = await import("../src/lib/scoring/shotAnalysisEngine.ts");
 
 const {
+  buildPhoneCloudSessionFields,
   computeWatchOwnerHash,
   generateWatchSessionToken,
   shouldAcceptCloudWatchHeartRate
@@ -1283,6 +1288,609 @@ describe("M6 Audit Remediations — CI/CD, Portable Scripts, iOS/watchOS Version
       coachSrc.includes("!snap.metadata?.fromCache") &&
         coachSrc.includes("if (existingLocal?.syncedAt)"),
       "CoachPortalView.tsx must only delete previously synced sessions on server-authoritative removed events"
+    );
+  });
+});
+
+describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", () => {
+  const baseEpochMs = 500_000;
+
+  function sampleCanonicalOlympicShot(timestampsMs: number[], swayScale: number = 1.0): RawImuSample[] {
+    const g = 9.80665;
+    const raiseStartMs = 1200;
+    const settleMs = 3200;
+    const releaseMs = 6200;
+
+    return timestampsMs.map((absT) => {
+      const t = absT - baseEpochMs;
+      let elevDeg = 62; // Resting arm lowered (~62 deg from horizontal)
+      let gy = 0;
+      let gz = 0;
+      let linShockAx = 0;
+      let linShockAz = 0;
+
+      if (t < raiseStartMs) {
+        elevDeg = 62;
+      } else if (t < settleMs) {
+        const u = (t - raiseStartMs) / (settleMs - raiseStartMs);
+        // Smooth cosine raise + draw from +62 deg down to 0 deg horizontal aiming posture
+        const smooth = 0.5 - 0.5 * Math.cos(Math.PI * u);
+        elevDeg = 62 * (1 - smooth);
+        const dElevRadPerSec =
+          (-62 * (Math.PI / 180) * (0.5 * Math.PI * Math.sin(Math.PI * u))) /
+          ((settleMs - raiseStartMs) / 1000);
+        gy = -dElevRadPerSec;
+        gz = 0.08 * Math.sin(Math.PI * u);
+      } else if (t < releaseMs) {
+        const holdSec = (t - settleMs) / 1000;
+        // Subtle physiological aiming hold micro-sway (~0.016 rad/s Recurve, ~0.007 rad/s stabilized Compound)
+        elevDeg = 0.12 * swayScale * Math.sin(2 * Math.PI * 1.15 * holdSec);
+        gy = 0.016 * swayScale * Math.cos(2 * Math.PI * 1.15 * holdSec);
+        gz = 0.014 * swayScale * Math.sin(2 * Math.PI * 0.95 * holdSec);
+      } else if (t < releaseMs + 75) {
+        // Crisp bowstring release impulse (high jerk + linear shock, < 80ms recoil transient)
+        const p = (t - releaseMs) / 75;
+        const env = Math.sin(Math.PI * p);
+        elevDeg = 0.2;
+        linShockAx = 4.9 * env;
+        linShockAz = 3.8 * env;
+        gy = 1.15 * env;
+        gz = -0.65 * env;
+      } else {
+        // Clean post-release follow-through [releaseMs + 80ms .. +450ms]
+        elevDeg = 0.35;
+        gy = 0.02;
+        gz = 0.01;
+      }
+
+      const elevRad = (elevDeg * Math.PI) / 180;
+      const ax = g * Math.sin(elevRad) + linShockAx;
+      const ay = 0.15;
+      const az = g * Math.cos(elevRad) + linShockAz;
+
+      return { t: absT, ax, ay, az, gx: 0.005, gy, gz };
+    });
+  }
+
+  function makeUniformTimestamps(startMs: number, endMs: number, stepMs: number): number[] {
+    const out: number[] = [];
+    for (let t = startMs; t <= endMs; t += stepMs) {
+      out.push(t);
+    }
+    return out;
+  }
+
+  it("produces rate-invariant biomechanics across 25Hz CIQ, 50Hz Web, 100Hz WearOS/watchOS, and jittery streams", () => {
+    const winStart = baseEpochMs;
+    const winEnd = baseEpochMs + 6800;
+    const baseOpts = {
+      shotNumber: 1,
+      manualStartTimestampMs: winStart,
+      releaseTimestampMs: winEnd,
+      distanceM: 18,
+      bowType: "Recurve" as const,
+      bowWrist: "LEFT" as const
+    };
+
+    const s25 = analyzeImuShotWindow({
+      ...baseOpts,
+      samples: sampleCanonicalOlympicShot(makeUniformTimestamps(winStart, winEnd, 40)),
+      source: { platform: "CIQ", sensor: "6AXIS", sampleHz: 25 }
+    });
+    const s50 = analyzeImuShotWindow({
+      ...baseOpts,
+      samples: sampleCanonicalOlympicShot(makeUniformTimestamps(winStart, winEnd, 20)),
+      source: { platform: "WEB", sensor: "6AXIS", sampleHz: 50 }
+    });
+    const s100 = analyzeImuShotWindow({
+      ...baseOpts,
+      samples: sampleCanonicalOlympicShot(makeUniformTimestamps(winStart, winEnd, 10)),
+      source: { platform: "WEAR_OS", sensor: "6AXIS", sampleHz: 100 }
+    });
+
+    // Bursty jittery timestamps (+/- 11ms deterministic jitter around 20ms cadence -> triggers resampling)
+    const jitteryTs = makeUniformTimestamps(winStart, winEnd, 20).map((t, idx) => {
+      if (idx === 0 || t >= winEnd - 20) return t;
+      const jitter = Math.round(11 * Math.sin(idx * 1.73));
+      return Math.max(winStart + 1, t + jitter);
+    });
+    const sJitter = analyzeImuShotWindow({
+      ...baseOpts,
+      samples: sampleCanonicalOlympicShot(jitteryTs),
+      source: { platform: "WATCHOS", sensor: "6AXIS" }
+    });
+
+    assert.ok(s25 && s50 && s100 && sJitter, "All four sampling regimes must reconstruct valid shot records");
+
+    for (const rec of [s25, s50, s100, sJitter]) {
+      assert.ok(rec.prepSeconds >= 1.6 && rec.prepSeconds <= 2.6, `Expected ~2.0s prepSeconds (trimmed 1.2s rest), got ${rec.prepSeconds}`);
+      assert.ok(rec.aimSeconds >= 2.6 && rec.aimSeconds <= 3.4, `Expected ~3.0s aimSeconds, got ${rec.aimSeconds}`);
+      assert.equal(rec.releaseDiagnosis, "CLEAN");
+      assert.ok((rec.followThroughPct ?? 0) >= 90, `Expected high followThroughPct, got ${rec.followThroughPct}`);
+    }
+
+    assert.ok(Math.abs(s25.prepSeconds - s100.prepSeconds) <= 0.3, `25Hz vs 100Hz prepSeconds diverged: ${s25.prepSeconds} vs ${s100.prepSeconds}`);
+    assert.ok(Math.abs(s25.aimSeconds - s100.aimSeconds) <= 0.25, `25Hz vs 100Hz aimSeconds diverged: ${s25.aimSeconds} vs ${s100.aimSeconds}`);
+    assert.ok(Math.abs(s50.aimSeconds - s100.aimSeconds) <= 0.15, `50Hz vs 100Hz aimSeconds diverged: ${s50.aimSeconds} vs ${s100.aimSeconds}`);
+    assert.ok(Math.abs(sJitter.aimSeconds - s50.aimSeconds) <= 0.25, `Jittery vs 50Hz aimSeconds diverged: ${sJitter.aimSeconds} vs ${s50.aimSeconds}`);
+    assert.ok(Math.abs(s25.stabilityPct - s100.stabilityPct) <= 4, `25Hz vs 100Hz stabilityPct diverged: ${s25.stabilityPct} vs ${s100.stabilityPct}`);
+    assert.ok(Math.abs((s25.holdMoa ?? 0) - (s100.holdMoa ?? 0)) <= 0.8, `25Hz vs 100Hz holdMoa diverged: ${s25.holdMoa} vs ${s100.holdMoa}`);
+    assert.ok(Math.abs((s25.followThroughPct ?? 0) - (s100.followThroughPct ?? 0)) <= 3, `25Hz vs 100Hz followThroughPct diverged: ${s25.followThroughPct} vs ${s100.followThroughPct}`);
+  });
+
+  it("normalizes g, mg, and m/s^2 zeroGravityVec identically and handles malformed/empty IMU inputs safely", () => {
+    const fromG = normalizeZeroGravityVecToMs2([0.08, -0.7, 0.71]);
+    const fromMg = normalizeZeroGravityVecToMs2([80, -700, 710]);
+    const fromMs2 = normalizeZeroGravityVecToMs2([0.08 * 9.80665, -0.7 * 9.80665, 0.71 * 9.80665]);
+
+    assert.ok(fromG && fromMg && fromMs2, "Valid g, mg, and m/s^2 vectors must normalize to SI m/s^2");
+    for (let k = 0; k < 3; k++) {
+      assert.ok(Math.abs(fromG[k] - fromMs2[k]) <= 0.02, `g->m/s^2 mismatch on axis ${k}: ${fromG[k]} vs ${fromMs2[k]}`);
+      assert.ok(Math.abs(fromMg[k] - fromMs2[k]) <= 0.02, `mg->m/s^2 mismatch on axis ${k}: ${fromMg[k]} vs ${fromMs2[k]}`);
+    }
+
+    assert.equal(normalizeZeroGravityVecToMs2([0, 0, 0]), undefined);
+    assert.equal(normalizeZeroGravityVecToMs2([Number.NaN, 0, 9.81]), undefined);
+    assert.equal(normalizeZeroGravityVecToMs2([0, 0, 9.81], true), undefined);
+    assert.equal(sanitizeImuSamples([]).length, 0);
+
+    const fallback = analyzeImuShotWindow({
+      shotNumber: 2,
+      samples: [],
+      manualStartTimestampMs: 1000,
+      releaseTimestampMs: 2500,
+      distanceM: 18,
+      bowType: "Recurve"
+    });
+    assert.equal(fallback, null);
+  });
+
+  it("propagates autoDetectEnabled and top-level zero calibration in buildPhoneCloudSessionFields", () => {
+    const ownerUid = "uid_test_archer_12345";
+    const token = generateWatchSessionToken();
+    const calJson = JSON.stringify({
+      bowType: "Compound",
+      bowWrist: "LEFT",
+      settleScale: 1.08,
+      calibrateZeroAt: 1730000123456,
+      zeroGravityVec: [120, -690, 715] // mg vector from CIQ watch
+    });
+
+    const analysisSnapshot: BiometricSessionSnapshot = {
+      sessionId: "sess_analysis_1",
+      sessionActive: true,
+      practiceType: "Análisis",
+      analysisMode: true,
+      autoDetectEnabled: true,
+      arrowsCount: 3,
+      totalScore: 28,
+      arrowsPerEnd: 3,
+      completedEnds: 0,
+      currentEndIndex: 0,
+      currentEndArrows: ["10", "9", "9"],
+      gpsDistanceM: 0,
+      distanceWalkedM: 0,
+      gpsActive: false,
+      activeKcal: 12,
+      distanceM: 50,
+      bowType: "Compound",
+      bowPoundageLbs: 58,
+      analysisCalibrationJson: calJson,
+      updatedAt: 1730000123500
+    };
+    const analysisFields = buildPhoneCloudSessionFields(
+      analysisSnapshot,
+      ownerUid,
+      token,
+      "654321"
+    );
+
+    assert.equal(analysisFields.analysisMode, true);
+    assert.equal(analysisFields.autoDetectEnabled, true);
+    assert.equal(analysisFields.calibrateZeroAt, 1730000123456);
+    assert.ok(Array.isArray(analysisFields.zeroGravityVec) && analysisFields.zeroGravityVec.length === 3);
+    const zMag = Math.hypot(
+      analysisFields.zeroGravityVec[0],
+      analysisFields.zeroGravityVec[1],
+      analysisFields.zeroGravityVec[2]
+    );
+    assert.ok(zMag >= 9.4 && zMag <= 10.2, `Expected normalized SI ~9.81 m/s^2 zeroGravityVec in cloud session, got ${zMag}`);
+
+    const classicSnapshot: BiometricSessionSnapshot = {
+      sessionId: "sess_classic_1",
+      sessionActive: true,
+      practiceType: "Competencia",
+      analysisMode: false,
+      autoDetectEnabled: true,
+      arrowsCount: 6,
+      totalScore: 56,
+      arrowsPerEnd: 6,
+      completedEnds: 1,
+      currentEndIndex: 1,
+      currentEndArrows: [],
+      gpsDistanceM: 0,
+      distanceWalkedM: 0,
+      gpsActive: false,
+      activeKcal: 24,
+      distanceM: 70,
+      bowType: "Recurve",
+      bowPoundageLbs: 40,
+      updatedAt: 1730000123900
+    };
+    const classicFields = buildPhoneCloudSessionFields(
+      classicSnapshot,
+      ownerUid,
+      token,
+      "654321"
+    );
+    assert.equal(classicFields.analysisMode, false);
+    assert.equal(classicFields.autoDetectEnabled, false);
+  });
+
+  it("round-trips v1 compact shot provenance and applies personal cycle refinement cleanly", () => {
+    const winStart = baseEpochMs;
+    const winEnd = baseEpochMs + 6800;
+    const shot = analyzeImuShotWindow({
+      shotNumber: 4,
+      samples: sampleCanonicalOlympicShot(makeUniformTimestamps(winStart, winEnd, 10), 0.45),
+      manualStartTimestampMs: winStart,
+      releaseTimestampMs: winEnd,
+      distanceM: 50,
+      bowType: "Compound",
+      bowWrist: "LEFT",
+      sourceId: "watchos-shot-1730000999",
+      source: {
+        platform: "WATCHOS",
+        sensor: "6AXIS",
+        sampleHz: 100,
+        sampleCount: 620
+      }
+    });
+    assert.ok(shot, "Compound 50m shot must reconstruct cleanly");
+
+    const compactJson = encodeCompactShotAnalysis(shot);
+    assert.ok(compactJson.length < 1600, `Compact shot JSON must stay well under Firestore 3400-char limit (got ${compactJson.length})`);
+
+    const decoded = decodeCompactShotAnalysis(compactJson, 4);
+    assert.ok(decoded, "decodeCompactShotAnalysis must decode v1 compact shot payload");
+    assert.equal(decoded.sourceId, "watchos-shot-1730000999");
+    assert.equal(decoded.source?.platform, "WATCHOS");
+    assert.equal(decoded.source?.sensor, "6AXIS");
+    assert.equal(decoded.source?.sampleHz, 100);
+    assert.equal(decoded.source?.sampleCount, 620);
+    assert.equal(decoded.followThroughPct, shot.followThroughPct);
+    assert.equal(decoded.releaseDiagnosis, "CLEAN");
+
+    // Verify personal 1-shot cycle calibration blends out wrist-mount threshold bias while preserving exact totalSeconds
+    const skewedShot = { ...decoded, prepSeconds: 1.3, aimSeconds: 3.7, totalSeconds: 5.0 };
+    const refined = refineShotWithPersonalCycle(skewedShot, {
+      bowType: "Compound",
+      bowWrist: "LEFT",
+      distanceM: 50,
+      zeroGravityVec: [0, 0, 9.81],
+      calibratedAt: Date.now(),
+      cycleCalibratedAt: Date.now(),
+      personalPrepSec: 2.3,
+      personalAimSec: 2.7
+    });
+    assert.equal(refined.totalSeconds, 5.0);
+    assert.ok(refined.prepSeconds > 1.3 && refined.prepSeconds < 2.3, `Expected blended prepSeconds, got ${refined.prepSeconds}`);
+  });
+
+  it("enforces cross-platform smartwatch <-> analysis reliability invariants in CIQ, Wear OS, watchOS, and AnalysisView", () => {
+    const analysisViewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/analysis/AnalysisView.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      !analysisViewSrc.includes("nowRecv - lastShotRecvTsRef.current.ts < 1200"),
+      "AnalysisView.tsx must never drop distinct queued offline watch shots arriving < 1200ms apart"
+    );
+    assert.ok(
+      analysisViewSrc.includes("refineShotWithPersonalCycle(") &&
+        analysisViewSrc.includes("normalizeZeroGravityVecToMs2("),
+      "AnalysisView.tsx must refine incoming watch shots with personal cycle calibration and normalize zero vectors"
+    );
+
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    assert.ok(
+      ciqSrc.includes("101.9716") &&
+        ciqSrc.includes("isAutoShot ? 5000 : 10000") &&
+        ciqSrc.includes("screenIdx = 1;") &&
+        ciqSrc.includes("emitLateManualWindowFromPhone"),
+      "CIQ watch app must use SI 101.9716 mg/(m/s^2) follow-through scaling, 5s/10s prep lookback, Screen 1 Analysis navigation, and late manual window fallback"
+    );
+
+    const watchOsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/WatchApp/Archery101010WatchApp.swift"),
+      "utf8"
+    );
+    assert.ok(
+      watchOsSrc.includes("resolveSensorEpochMs") &&
+        watchOsSrc.includes("detectWatchManualReleaseMs") &&
+        watchOsSrc.includes("emitLateManualWindowFromPhone") &&
+        watchOsSrc.includes("screenIndex = 1"),
+      "watchOS app must use monotonic sensor timestamps, 6-axis manual release detection, late window fallback, and Screen 1 navigation"
+    );
+
+    const phoneBridgeRef = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/PhoneBridge/ArcheryWatchSessionManager.swift"),
+      "utf8"
+    );
+    const iosAppBridge = fs.readFileSync(
+      path.resolve(process.cwd(), "ios/App/App/ArcheryWatchSessionManager.swift"),
+      "utf8"
+    );
+    assert.equal(
+      phoneBridgeRef,
+      iosAppBridge,
+      "ios/App/App/ArcheryWatchSessionManager.swift and ios-watchos/PhoneBridge/ArcheryWatchSessionManager.swift must remain 100% identical"
+    );
+    assert.ok(
+      iosAppBridge.includes("maxAnalysisShotAgeMs") &&
+        iosAppBridge.includes("incrementCachedArrowsForAnalysisShot"),
+      "iOS WatchSessionManager must preserve queued ANALYSIS_SHOT events up to 2h and ACK pocket-mode arrow counts"
+    );
+
+    const wearSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/wear/src/main/java/com/archery101010/app/WearMainActivity.java"),
+      "utf8"
+    );
+    assert.ok(
+      wearSrc.includes("emitLateManualWindowFromPhone") &&
+        wearSrc.includes("sensorClockBase"),
+      "Wear OS companion must use monotonic sensor timestamps and support late manual window fallback"
+    );
+  });
+
+  it("aligns 3D trajectory orientation and metrics across Wear OS (+9.81), CIQ (-1000 mg + 52Hz gyro), and watchOS (-1g Crown Right & Crown Left)", () => {
+    const winStart = baseEpochMs;
+    const winEnd = baseEpochMs + 6800;
+
+    // Realistic physical bow raise on LEFT wrist (+X toward hand/bow):
+    // Arm starts lowered toward ground (-58 deg below horizontal -> proper-accel ax < 0) and lifts up to 0 deg horizontal aiming!
+    const sampleBowLiftFromBelow = (timestampsMs: number[]): RawImuSample[] => {
+      const g = 9.80665;
+      const raiseStartMs = 1200;
+      const settleMs = 3200;
+      const releaseMs = 6200;
+      return timestampsMs.map((absT) => {
+        const t = absT - baseEpochMs;
+        let elevDeg = -58;
+        let gy = 0;
+        let gz = 0;
+        let linShockAx = 0;
+        let linShockAz = 0;
+        if (t < raiseStartMs) {
+          elevDeg = -58;
+        } else if (t < settleMs) {
+          const u = (t - raiseStartMs) / (settleMs - raiseStartMs);
+          const smooth = 0.5 - 0.5 * Math.cos(Math.PI * u);
+          elevDeg = -58 * (1 - smooth);
+          const dElevRadPerSec =
+            (58 * (Math.PI / 180) * (0.5 * Math.PI * Math.sin(Math.PI * u))) /
+            ((settleMs - raiseStartMs) / 1000);
+          // Watch face +Z out of wrist: lifting +X upward toward +Z/+Y rotates with -gy around +Y
+          gy = -dElevRadPerSec;
+          gz = 0.06 * Math.sin(Math.PI * u);
+        } else if (t < releaseMs) {
+          const holdSec = (t - settleMs) / 1000;
+          elevDeg = 0.12 * Math.sin(2 * Math.PI * 1.15 * holdSec);
+          gy = -0.015 * Math.cos(2 * Math.PI * 1.15 * holdSec);
+          gz = 0.014 * Math.sin(2 * Math.PI * 0.95 * holdSec);
+        } else if (t < releaseMs + 75) {
+          const p = (t - releaseMs) / 75;
+          const env = Math.sin(Math.PI * p);
+          elevDeg = 0.15;
+          linShockAx = 4.9 * env;
+          linShockAz = 3.8 * env;
+          gy = 1.15 * env;
+          gz = -0.65 * env;
+        } else {
+          elevDeg = 0.25;
+          gy = 0.02;
+          gz = 0.01;
+        }
+        const elevRad = (elevDeg * Math.PI) / 180;
+        return {
+          t: absT,
+          ax: g * Math.sin(elevRad) + linShockAx,
+          ay: 0.15,
+          az: g * Math.cos(elevRad) + linShockAz,
+          gx: 0.004,
+          gy,
+          gz
+        };
+      });
+    };
+
+    // 1. Canonical Samsung Wear OS 100Hz stream (+9.80665 m/s^2 upward proper-acceleration)
+    const wearSamples100 = sampleBowLiftFromBelow(makeUniformTimestamps(winStart, winEnd, 10));
+    const wearShot = analyzeImuShotWindow({
+      shotNumber: 1,
+      samples: wearSamples100,
+      manualStartTimestampMs: winStart,
+      releaseTimestampMs: winEnd,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT",
+      source: { platform: "WEAR_OS", sensor: "6AXIS", sampleHz: 100 }
+    });
+
+    // 2. Garmin Connect IQ hardware stream: raw accel is downward gravity (-1000 mg = -ax * 101.9716) at 25Hz
+    //    and hardware LSM6DSOX gyro is 52Hz in deg/s, boxcar-averaged into 25Hz bins + negated accel
+    const ciqTs25 = makeUniformTimestamps(winStart, winEnd, 40);
+    const ciqGyro52 = sampleBowLiftFromBelow(makeUniformTimestamps(winStart, winEnd, 19));
+    const radToDeg = 180 / Math.PI;
+    const degToRad = 0.0174533;
+    const n25 = ciqTs25.length;
+    const n52 = ciqGyro52.length;
+    const rawCiqBase25 = sampleBowLiftFromBelow(ciqTs25);
+    const rawCiq25 = rawCiqBase25.map((s, i) => {
+      const rawHwXMg = Math.round(-s.ax * 101.9716);
+      const rawHwYMg = Math.round(-s.ay * 101.9716);
+      const rawHwZMg = Math.round(-s.az * 101.9716);
+      const gFrom = Math.floor((i * n52) / n25);
+      const gTo = Math.min(n52, Math.max(gFrom + 1, Math.floor(((i + 1) * n52) / n25)));
+      let sx = 0, sy = 0, sz = 0;
+      for (let g = gFrom; g < gTo; g++) {
+        sx += (ciqGyro52[g].gx ?? 0) * radToDeg;
+        sy += (ciqGyro52[g].gy ?? 0) * radToDeg;
+        sz += (ciqGyro52[g].gz ?? 0) * radToDeg;
+      }
+      const cnt = Math.max(1, gTo - gFrom);
+      return {
+        t: s.t,
+        ax: (-rawHwXMg) * 0.00980665,
+        ay: (-rawHwYMg) * 0.00980665,
+        az: (-rawHwZMg) * 0.00980665,
+        gx: (sx / cnt) * degToRad,
+        gy: (sy / cnt) * degToRad,
+        gz: (sz / cnt) * degToRad
+      };
+    });
+    const ciqShot = analyzeImuShotWindow({
+      shotNumber: 1,
+      samples: rawCiq25,
+      manualStartTimestampMs: winStart,
+      releaseTimestampMs: winEnd,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT",
+      source: { platform: "CIQ", sensor: "6AXIS", sampleHz: 25 }
+    });
+
+    // Demonstrate the exact bug that existed prior to negating Connect IQ / CoreMotion downward gravity:
+    const unnegatedBuggySamples = rawCiq25.map((s) => ({ ...s, ax: -s.ax, ay: -s.ay, az: -s.az }));
+    const unnegatedBuggyShot = analyzeImuShotWindow({
+      shotNumber: 1,
+      samples: unnegatedBuggySamples,
+      manualStartTimestampMs: winStart,
+      releaseTimestampMs: winEnd,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT"
+    });
+    assert.ok(unnegatedBuggyShot && unnegatedBuggyShot.prepPoints[0].y < -0.15, "Un-negated downward gravity inverts bow lift upside-down");
+
+    // 3. Apple Watch watchOS CMDeviceMotion with Digital Crown on LEFT (180 deg rotated hardware body + CoreMotion -1g sign)
+    const watchOsCrownLeftSamples = wearSamples100.map((s) => {
+      const hwGravUserX = s.ax / 9.80665;
+      const hwGravUserY = s.ay / 9.80665;
+      const hwGravUserZ = -(s.az / 9.80665);
+      const hwRotX = -(s.gx ?? 0);
+      const hwRotY = -(s.gy ?? 0);
+      const hwRotZ = s.gz ?? 0;
+      const cSign = -1.0;
+      return {
+        t: s.t,
+        ax: -cSign * hwGravUserX * 9.80665,
+        ay: -cSign * hwGravUserY * 9.80665,
+        az: -hwGravUserZ * 9.80665,
+        gx: cSign * hwRotX,
+        gy: cSign * hwRotY,
+        gz: hwRotZ
+      };
+    });
+    const watchOsLeftShot = analyzeImuShotWindow({
+      shotNumber: 1,
+      samples: watchOsCrownLeftSamples,
+      manualStartTimestampMs: winStart,
+      releaseTimestampMs: winEnd,
+      distanceM: 18,
+      bowType: "Recurve",
+      bowWrist: "LEFT",
+      source: { platform: "WATCHOS", sensor: "6AXIS", sampleHz: 100 }
+    });
+
+    assert.ok(wearShot && ciqShot && watchOsLeftShot, "Wear OS, CIQ, and watchOS Crown-Left shots must all reconstruct");
+    assert.ok(wearShot.prepPoints[0].y > 0.15, `Wear OS prep trace must enter from below (+y), got ${wearShot.prepPoints[0].y}`);
+    assert.ok(ciqShot.prepPoints[0].y > 0.15, `CIQ prep trace must enter from below (+y), got ${ciqShot.prepPoints[0].y}`);
+    assert.ok(watchOsLeftShot.prepPoints[0].y > 0.15, `watchOS Crown-Left prep trace must enter from below (+y), got ${watchOsLeftShot.prepPoints[0].y}`);
+
+    assert.ok(Math.abs(ciqShot.prepPoints[0].y - wearShot.prepPoints[0].y) <= 0.08, "CIQ and Wear OS entry Y must match");
+    assert.ok(Math.abs(watchOsLeftShot.prepPoints[0].y - wearShot.prepPoints[0].y) <= 0.01, "watchOS Crown-Left and Wear OS entry Y must match");
+    assert.ok(Math.abs(ciqShot.aimSeconds - wearShot.aimSeconds) <= 0.25);
+    assert.ok(Math.abs(ciqShot.stabilityPct - wearShot.stabilityPct) <= 4);
+    assert.equal(watchOsLeftShot.aimSeconds, wearShot.aimSeconds);
+    assert.equal(watchOsLeftShot.stabilityPct, wearShot.stabilityPct);
+  });
+
+  it("verifies hardware sign normalization, CMDeviceMotion, settleScale sync, and rapid queue non-coalescing guards", () => {
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    assert.ok(
+      ciqSrc.includes("-xs[i].toFloat(), -ys[i].toFloat(), -zs[i].toFloat()") &&
+        ciqSrc.includes("function boxcarGyroRad(") &&
+        ciqSrc.includes("isLowRamDevice = (stats.totalMemory <= 105000);") &&
+        ciqSrc.includes("isAutoShot ? (startTimer + 9485) : 0") &&
+        !ciqSrc.includes("var sAxArr = new"),
+      "CIQ source must negate downward mg accel, boxcar-average native gyro, enable 25Hz 6-axis on 128KB watches, anchor AUTO release to trigMs - 15, and avoid redundant sAxArr heap allocations"
+    );
+
+    const watchOsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/WatchApp/Archery101010WatchApp.swift"),
+      "utf8"
+    );
+    assert.ok(
+      watchOsSrc.includes("motionManager.isDeviceMotionAvailable") &&
+        watchOsSrc.includes("startDeviceMotionUpdates(to: imuQueue)") &&
+        watchOsSrc.includes("WKInterfaceDevice.current().crownOrientation == .left") &&
+        watchOsSrc.includes("let axG = -cSign * (data.gravity.x + data.userAcceleration.x)") &&
+        watchOsSrc.includes("endMs: trigMs") &&
+        watchOsSrc.includes(".now() + 0.65"),
+      "watchOS source must use 6-axis CMDeviceMotion, handle Crown-Left orientation, negate CoreMotion -1g to upward proper acceleration, anchor AUTO endMs to trigMs, and space Cloud queue writes >= 650ms"
+    );
+
+    const wearSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/wear/src/main/java/com/archery101010/app/WearMainActivity.java"),
+      "utf8"
+    );
+    assert.ok(
+      wearSrc.includes("analysisMode && (manualAnalysisRecording || analysisAutoMode)") &&
+        wearSrc.includes('src.optBoolean("enabled", analysisAutoMode)') &&
+        wearSrc.includes("Thread.sleep(650L);"),
+      "Wear OS source must keep 100Hz 6-axis IMU active during AUTO mode screen dim, send real enabled flag on Cloud TOGGLE_AUTO_DETECT, and space queued Cloud PATCHes >= 650ms"
+    );
+
+    const analysisViewSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/analysis/AnalysisView.tsx"),
+      "utf8"
+    );
+    const calModalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/analysis/AnalysisCalibrationModal.tsx"),
+      "utf8"
+    );
+    const bioSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/scoring/biometricsEngine.ts"),
+      "utf8"
+    );
+    const miniWatchSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/watch/SmartwatchMiniApp.tsx"),
+      "utf8"
+    );
+
+    assert.ok(
+      analysisViewSrc.includes("{ settleScale: calibration.settleScale }") &&
+        analysisViewSrc.includes("!hasExplicitSourceId &&"),
+      "AnalysisView.tsx must transmit settleScale in analysisCalibrationJson and never drop distinct explicit-sourceId shots via signature fallback"
+    );
+    assert.ok(
+      calModalSrc.includes("cycleCalibratedAt: cur.cycleCalibratedAt"),
+      "AnalysisCalibrationModal.tsx must preserve personal cycle calibration fields across wrist/distance updates"
+    );
+    assert.ok(
+      bioSrc.includes("isActiveAnalysisCmd ? 2 * 60 * 60 * 1000 : 25000"),
+      "biometricsEngine.ts must allow active-session ANALYSIS_SHOT recovery up to 2h on Cloud listener re-attach"
+    );
+    assert.ok(
+      miniWatchSrc.includes("iosAccelSign"),
+      "SmartwatchMiniApp.tsx must normalize iOS WebKit DeviceMotionEvent acceleration sign"
     );
   });
 });

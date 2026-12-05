@@ -28,6 +28,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.GestureDetector;
@@ -186,6 +187,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     private int motionCount = 0;
     private long sensorEpochOffsetMs = 0L;
     private boolean hasSensorEpochOffset = false;
+    // SensorEvent.timestamp clock base: 0 = undetermined, 1 = elapsedRealtimeNanos (monotonic, CTS-enforced), 2 = legacy/unknown
+    private int sensorClockBase = 0;
     private long lastAccelSampleMs = 0L;
     private long lastStoredMotionMs = 0L;
     private volatile int liveBowPhase = 0; // 0 = standby, 1 = preparatory, 2 = aiming
@@ -198,10 +201,16 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     private volatile long manualAnalysisStartMs = 0L;
     private long lastHandledManualStartAt = 0L;
     private long lastHandledManualStopAt = 0L;
+    // Phone-clock INICIO timestamp of the capture in progress (0 = started on the watch). Lets FINAL anchor the
+    // window with the phone-measured duration (stopTs - startTs on the SAME phone clock) so cross-device clock
+    // skew or delivery lag never stretches/shrinks the shot window.
+    private long manualStartPhoneTs = 0L;
     private long lastPhysicalButtonToggleMs = 0L;
+    private static final long MAX_MANUAL_WINDOW_MS = 30_000L;
     private int analysisPage = 0; // 0 = Diana, 1 = Datos
     private String syncedBowType = "Barebow";
     private String syncedBowWrist = "LEFT";
+    private double syncedSettleScale = 1.0;
     private int syncedHeartRateBpm = 0;
 
     // ── Live wrist pulse streaming to the phone (/archery101010/hr + 6-Digit Cloud Firestore) ──
@@ -1017,6 +1026,10 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void startManualAnalysisCaptureWithLag(boolean notifyPhone, long lagMs) {
+        startManualAnalysisCaptureWithLag(notifyPhone, lagMs, 0L);
+    }
+
+    private void startManualAnalysisCaptureWithLag(boolean notifyPhone, long lagMs, long phoneStartTs) {
         if (!analysisMode) return;
         long now = System.currentTimeMillis();
         if (manualAnalysisRecording) return;
@@ -1024,6 +1037,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         isWatchSessionActive = true;
         manualAnalysisRecording = true;
         manualAnalysisStartMs = now - safeLag;
+        manualStartPhoneTs = Math.max(0L, phoneStartTs);
+        if (notifyPhone) {
+            // Remember our own INICIO stamp: the phone mirrors it into the cloud calibration doc
+            // (manualStartAt) and the poller must NOT replay it as a phantom capture after FINAL.
+            lastHandledManualStartAt = now;
+        }
         pendingShotActive = false;
         analysisPage = 0;
         acquireOrRenewWakeLockIfNeeded();
@@ -1050,16 +1069,33 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void stopManualAnalysisCaptureWithLag(boolean notifyPhoneStopIfNoSamples, long lagMs) {
+        stopManualAnalysisCaptureWithLag(notifyPhoneStopIfNoSamples, lagMs, 0L);
+    }
+
+    private void stopManualAnalysisCaptureWithLag(boolean notifyPhoneStopIfNoSamples, long lagMs, long phoneStopTs) {
         if (!manualAnalysisRecording) return;
         long now = System.currentTimeMillis();
         long safeLag = (lagMs > 0L && lagMs <= 9_000L) ? lagMs : 0L;
         long endMs = now - safeLag;
         long startMs = manualAnalysisStartMs;
+        // Skew-free window: when both INICIO and FINAL came from the phone, their difference is measured on ONE
+        // clock (the phone's). Anchor the end on the local receive instant and back off by that exact duration.
+        long phoneStartTs = manualStartPhoneTs;
+        if (phoneStartTs > 0L && phoneStopTs > phoneStartTs) {
+            long phoneDurationMs = phoneStopTs - phoneStartTs;
+            if (phoneDurationMs >= 550L && phoneDurationMs <= MAX_MANUAL_WINDOW_MS) {
+                startMs = endMs - phoneDurationMs;
+            }
+        }
         if (endMs <= startMs + 350L) {
             endMs = now;
         }
+        if (notifyPhoneStopIfNoSamples && phoneStopTs <= 0L) {
+            lastHandledManualStopAt = endMs;
+        }
         manualAnalysisRecording = false;
         manualAnalysisStartMs = 0L;
+        manualStartPhoneTs = 0L;
         heartbeatHandler.removeCallbacks(manualTimerRunnable);
         markUserActivity(true);
         triggerDoubleHaptic();
@@ -1075,6 +1111,29 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         }
         syncBackNavigationCallback();
         if (canvasView != null) canvasView.invalidate();
+    }
+
+    /**
+     * FINAL arrived but its INICIO was never applied on the watch (lost/late message, or both stamps landed in the
+     * same cloud poll). Rebuild the window from the phone-clock duration anchored on the local receive instant, so
+     * the shot is still analysed from the watch's own buffer instead of being silently dropped.
+     */
+    private boolean emitLateManualWindowFromPhone(long phoneStartTs, long phoneStopTs, long stopLagMs) {
+        if (!analysisMode || manualAnalysisRecording) return false;
+        if (phoneStartTs <= 0L || phoneStopTs <= phoneStartTs) return false;
+        long durationMs = phoneStopTs - phoneStartTs;
+        if (durationMs < 550L || durationMs > MAX_MANUAL_WINDOW_MS) return false;
+        long now = System.currentTimeMillis();
+        long safeLag = (stopLagMs > 0L && stopLagMs <= 9_000L) ? stopLagMs : 0L;
+        long endMs = now - safeLag;
+        long startMs = endMs - durationMs;
+        // Buffer must still cover the window start (4096 slots >= ~32 s at <=125 Hz)
+        if (motionCount <= 0) return false;
+        int oldestIdx = (motionIdx - motionCount + MOTION_BUF) % MOTION_BUF;
+        if (motionT[oldestIdx] > startMs + 1_000L) return false;
+        markUserActivity(true);
+        triggerDoubleHaptic();
+        return emitWearAnalysisShot(startMs, endMs, "watch_manual");
     }
 
     private void toggleManualAnalysisFromWatchHardware() {
@@ -1400,7 +1459,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         if (sensorManager == null || accelerometer == null) return;
 
         int targetMode;
-        boolean activelyCapturingAnalysis = analysisMode && manualAnalysisRecording;
+        boolean activelyCapturingAnalysis = analysisMode && (manualAnalysisRecording || analysisAutoMode);
         if (!isActivityResumed && !activelyCapturingAnalysis) {
             boolean activeBgSession = isWatchSessionActive
                     && (!currentSessionId.isEmpty() || arrowCount > 0 || totalScore > 0)
@@ -1582,20 +1641,36 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             // Sensitivity chosen on the phone (BAJA / MEDIA / ALTA) must drive the watch detector too
             String rootType = rootObj.optString("type", "");
             if ("ANALYSIS_MANUAL_START".equals(rootType)) {
-                lastHandledManualStartAt = rootObj.optLong("ts", System.currentTimeMillis());
+                final long phoneStartTs = rootObj.optLong("ts", 0L);
+                final long recvNow = System.currentTimeMillis();
+                final long lagMs = (phoneStartTs > 0L && Math.abs(recvNow - phoneStartTs) <= 12_000L)
+                        ? Math.max(0L, recvNow - phoneStartTs)
+                        : 0L;
+                lastHandledManualStartAt = phoneStartTs > 0L ? phoneStartTs : recvNow;
                 runOnUiThread(() -> {
                     if (!analysisMode) {
                         analysisMode = true;
                         syncShotDetectionSensors();
                     }
                     analysisAutoMode = false;
-                    startManualAnalysisCapture(false);
+                    startManualAnalysisCaptureWithLag(false, lagMs, phoneStartTs);
                 });
                 return;
             }
             if ("ANALYSIS_MANUAL_STOP".equals(rootType)) {
-                lastHandledManualStopAt = rootObj.optLong("ts", System.currentTimeMillis());
-                runOnUiThread(() -> stopManualAnalysisCapture(false));
+                final long phoneStopTs = rootObj.optLong("ts", 0L);
+                final long recvNow = System.currentTimeMillis();
+                final long lagMs = (phoneStopTs > 0L && Math.abs(recvNow - phoneStopTs) <= 9_000L)
+                        ? Math.max(0L, recvNow - phoneStopTs)
+                        : 0L;
+                lastHandledManualStopAt = phoneStopTs > 0L ? phoneStopTs : recvNow;
+                runOnUiThread(() -> {
+                    if (manualAnalysisRecording) {
+                        stopManualAnalysisCaptureWithLag(false, lagMs, phoneStopTs);
+                    } else if (phoneStopTs > 0L && lastHandledManualStartAt > 0L && phoneStopTs > lastHandledManualStartAt) {
+                        emitLateManualWindowFromPhone(lastHandledManualStartAt, phoneStopTs, lagMs);
+                    }
+                });
                 return;
             }
             if ("ANALYSIS_MANUAL_CAPTURE".equals(rootType)) {
@@ -1617,6 +1692,9 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             if ("SET_SENSITIVITY".equals(rootType) || "TOGGLE_AUTO_DETECT".equals(rootType)) {
                 if (rootObj.has("sensitivityLevel")) {
                     sensitivityLevel = Math.max(0, Math.min(2, rootObj.optInt("sensitivityLevel", sensitivityLevel)));
+                }
+                if ("TOGGLE_AUTO_DETECT".equals(rootType) && rootObj.has("enabled")) {
+                    analysisAutoMode = analysisMode && rootObj.optBoolean("enabled", false);
                 }
                 autoDetectEnabled = false;
                 lastActivityMs = System.currentTimeMillis();
@@ -1665,7 +1743,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     + incomingArrows + "|" + obj.optInt("totalScore", totalScore) + "|"
                     + obj.optInt("currentEndIndex", currentEnd - 1) + "|" + phoneEndArrowsSb + "|"
                     + obj.optInt("distanceM", distanceMeters) + "|"
-                    + (obj.optBoolean("autoDetectEnabled", autoDetectEnabled) ? "1|" : "0|")
+                    + (obj.optBoolean("autoDetectEnabled", analysisAutoMode) ? "1|" : "0|")
                     + sensitivityLevel + "|" + (incomingAnalysisMode ? "1|" : "0|") + incomingCalStr;
             boolean phoneStateChanged = false;
             if (lastPhoneStateSig.isEmpty()) {
@@ -1833,28 +1911,65 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             if (obj.has("heartRateBpm") && !isLocalHeartRateFresh()) {
                 syncedHeartRateBpm = obj.optInt("heartRateBpm", 0);
             }
+            if (obj.has("analysisMode") || obj.has("practiceType")) {
+                boolean nextAnalysis = obj.optBoolean("analysisMode", "Análisis".equals(obj.optString("practiceType", "")));
+                if (nextAnalysis != analysisMode) {
+                    analysisMode = nextAnalysis;
+                    if (!analysisMode) {
+                        manualAnalysisRecording = false;
+                        manualAnalysisStartMs = 0L;
+                        manualStartPhoneTs = 0L;
+                        heartbeatHandler.removeCallbacks(manualTimerRunnable);
+                    } else {
+                        analysisPage = 0;
+                    }
+                    syncShotDetectionSensors();
+                    runOnUiThread(this::syncBackNavigationCallback);
+                }
+            }
             if (obj.has("analysisCalibrationJson")) {
                 try {
                     JSONObject cal = new JSONObject(obj.optString("analysisCalibrationJson", "{}"));
                     String bw = cal.optString("bowWrist", syncedBowWrist);
                     if ("LEFT".equals(bw) || "RIGHT".equals(bw)) syncedBowWrist = bw;
-                    long reqStartAt = cal.optLong("manualStartAt", 0L);
-                    long reqStopAt = cal.optLong("manualStopAt", 0L);
+                    if (cal.has("settleScale")) {
+                        double ss = cal.optDouble("settleScale", 1.0);
+                        if (!Double.isNaN(ss) && !Double.isInfinite(ss)) {
+                            syncedSettleScale = Math.max(0.55, Math.min(1.45, ss));
+                        }
+                    }
+                    final long reqStartAt = cal.optLong("manualStartAt", 0L);
+                    final long reqStopAt = cal.optLong("manualStopAt", 0L);
                     if (reqStartAt > 0L
                             && reqStartAt != lastHandledManualStartAt
-                            && (now - reqStartAt) <= 25_000L
+                            && Math.abs(now - reqStartAt) <= 30_000L
                             && reqStopAt < reqStartAt) {
                         lastHandledManualStartAt = reqStartAt;
-                        runOnUiThread(() -> startManualAnalysisCapture(false));
+                        final long startLag = Math.abs(now - reqStartAt) <= 12_000L
+                                ? Math.max(0L, now - reqStartAt)
+                                : 0L;
+                        runOnUiThread(() -> startManualAnalysisCaptureWithLag(false, startLag, reqStartAt));
                     }
                     if (reqStopAt > 0L
                             && reqStopAt != lastHandledManualStopAt
-                            && (now - reqStopAt) <= 15_000L) {
+                            && Math.abs(now - reqStopAt) <= 20_000L) {
                         if (lastHandledManualStopAt == 0L && (now - reqStopAt) > 10_000L) {
                             lastHandledManualStopAt = reqStopAt;
                         } else {
                             lastHandledManualStopAt = reqStopAt;
-                            runOnUiThread(() -> stopManualAnalysisCapture(false));
+                            if (reqStartAt > 0L) {
+                                lastHandledManualStartAt = reqStartAt;
+                            }
+                            final long stopLag = Math.abs(now - reqStopAt) <= 9_000L
+                                    ? Math.max(0L, now - reqStopAt)
+                                    : 0L;
+                            runOnUiThread(() -> {
+                                if (manualAnalysisRecording) {
+                                    stopManualAnalysisCaptureWithLag(false, stopLag, reqStopAt);
+                                } else {
+                                    emitLateManualWindowFromPhone(reqStartAt, reqStopAt, stopLag);
+                                }
+                            });
                         }
                     }
                     long reqZeroAt = cal.optLong("calibrateZeroAt", 0L);
@@ -1865,6 +1980,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                             lastHandledCalibrateZeroAt = reqZeroAt;
                         } else {
                             lastHandledCalibrateZeroAt = reqZeroAt;
+                            syncShotDetectionSensors();
                             heartbeatHandler.postDelayed(this::captureWearZeroGravityVector, 1200L);
                         }
                     }
@@ -1874,6 +1990,18 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                         double zy = zArr.optDouble(1, 0.0);
                         double zz = zArr.optDouble(2, 9.81);
                         double zMag = Math.sqrt(zx * zx + zy * zy + zz * zz);
+                        if (zMag >= 0.6 && zMag <= 1.45) {
+                            zx *= SensorManager.GRAVITY_EARTH;
+                            zy *= SensorManager.GRAVITY_EARTH;
+                            zz *= SensorManager.GRAVITY_EARTH;
+                            zMag = Math.sqrt(zx * zx + zy * zy + zz * zz);
+                        } else if (zMag >= 600.0 && zMag <= 1450.0) {
+                            double sc = SensorManager.GRAVITY_EARTH / 1000.0;
+                            zx *= sc;
+                            zy *= sc;
+                            zz *= sc;
+                            zMag = Math.sqrt(zx * zx + zy * zy + zz * zz);
+                        }
                         boolean isTableDefault = Math.abs(zx) < 0.05 && Math.abs(zy) < 0.05 && Math.abs(zz - 9.81) < 0.25;
                         if (!isTableDefault && zMag >= 6.0 && zMag <= 13.5) {
                             calZeroAx = zx;
@@ -1883,19 +2011,6 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                         }
                     }
                 } catch (Exception ignored) {}
-            }
-            if (obj.has("analysisMode") || obj.has("practiceType")) {
-                boolean nextAnalysis = obj.optBoolean("analysisMode", "Análisis".equals(obj.optString("practiceType", "")));
-                if (nextAnalysis != analysisMode) {
-                    analysisMode = nextAnalysis;
-                    if (!analysisMode) {
-                        manualAnalysisRecording = false;
-                        manualAnalysisStartMs = 0L;
-                        heartbeatHandler.removeCallbacks(manualTimerRunnable);
-                    }
-                    syncShotDetectionSensors();
-                    runOnUiThread(this::syncBackNavigationCallback);
-                }
             }
             if (incomingArrows == 0) {
                 lastAnalysisShotNum = 0;
@@ -1907,7 +2022,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             if (obj.has("bowPoundageLbs")) {
                 drawWeightLbs = (float) obj.optDouble("bowPoundageLbs", drawWeightLbs);
             }
-            if (obj.has("autoDetectEnabled") && !hasUnackedLocalAction) {
+            if (obj.has("autoDetectEnabled")) {
                 analysisAutoMode = analysisMode && obj.optBoolean("autoDetectEnabled", false);
                 autoDetectEnabled = false;
                 syncShotDetectionSensors();
@@ -2334,10 +2449,21 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
 
             int sendResult = sendSingleCommandPatchBlocking(sessionToken, nextCommandJson);
             if (sendResult == 1) {
+                boolean hasMoreAfterSend;
                 synchronized (pendingCloudCommands) {
                     if (!pendingCloudCommands.isEmpty() && nextCommandJson.equals(pendingCloudCommands.get(0))) {
                         pendingCloudCommands.remove(0);
                         persistPendingCloudCommandsLocked();
+                    }
+                    hasMoreAfterSend = !pendingCloudCommands.isEmpty();
+                }
+                if (hasMoreAfterSend) {
+                    // Space consecutive queued Cloud PATCH writes >= 650ms apart so Firestore onSnapshot delivers every shot individually
+                    try {
+                        Thread.sleep(650L);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return;
                     }
                 }
             } else {
@@ -2395,7 +2521,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 int cmdScore = Math.max(0, Math.min(100_000, src.optInt("totalScore", curScore)));
                 cmdFields.put("totalScore", new JSONObject().put("integerValue", String.valueOf(cmdScore)));
             } else if ("TOGGLE_AUTO_DETECT".equals(eventType)) {
-                cmdFields.put("enabled", new JSONObject().put("booleanValue", false));
+                cmdFields.put("enabled", new JSONObject().put("booleanValue", src.optBoolean("enabled", analysisAutoMode)));
                 cmdFields.put("sensitivityLevel", new JSONObject().put("integerValue", String.valueOf(curSens)));
             } else if ("SYNC_TELEMETRY_FROM_WATCH".equals(eventType)) {
                 cmdFields.put("stepsCount", new JSONObject().put("integerValue", String.valueOf(curSteps)));
@@ -2605,7 +2731,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                         final int fsPerEnd = Math.max(1, extractFsInt(fields, "arrowsPerEnd", syncedArrowsPerEnd));
                         final int fsEnds = Math.max(1, extractFsInt(fields, "totalEnds", syncedEndsCount));
                         JSONObject autoNode = fields.optJSONObject("autoDetectEnabled");
-                        final boolean fsAuto = autoNode != null ? autoNode.optBoolean("booleanValue", autoDetectEnabled) : autoDetectEnabled;
+                        final boolean fsAuto = autoNode != null ? autoNode.optBoolean("booleanValue", analysisAutoMode) : analysisAutoMode;
                         final int fsSens = Math.max(0, Math.min(2, extractFsInt(fields, "sensitivityLevel", sensitivityLevel)));
                         JSONObject amNode = fields.optJSONObject("analysisMode");
                         JSONObject ptNode = fields.optJSONObject("practiceType");
@@ -2652,36 +2778,60 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                             if (shouldRescheduleFromCloud) {
                                 scheduleNextHeartbeat();
                             }
+                            if (sessionActive && fsAnalysis && !analysisMode) {
+                                analysisMode = true;
+                                analysisAutoMode = fsAuto;
+                                analysisPage = 0;
+                                syncShotDetectionSensors();
+                                syncBackNavigationCallback();
+                            }
                             if (!fsCalJson.isEmpty()) {
                                 try {
                                     JSONObject cal = new JSONObject(fsCalJson);
                                     String bw = cal.optString("bowWrist", syncedBowWrist);
                                     if ("LEFT".equals(bw) || "RIGHT".equals(bw)) syncedBowWrist = bw;
+                                    if (cal.has("settleScale")) {
+                                        double ss = cal.optDouble("settleScale", 1.0);
+                                        if (!Double.isNaN(ss) && !Double.isInfinite(ss)) {
+                                            syncedSettleScale = Math.max(0.55, Math.min(1.45, ss));
+                                        }
+                                    }
                                     long reqStartAt = cal.optLong("manualStartAt", 0L);
                                     long reqStopAt = cal.optLong("manualStopAt", 0L);
                                     if (reqStartAt > 0L
                                             && reqStartAt != lastHandledManualStartAt
-                                            && (now - reqStartAt) <= 25_000L
+                                            && Math.abs(now - reqStartAt) <= 30_000L
                                             && reqStopAt < reqStartAt) {
                                         lastHandledManualStartAt = reqStartAt;
-                                        long startLag = Math.max(0L, Math.min(12_000L, now - reqStartAt));
-                                        startManualAnalysisCaptureWithLag(false, startLag);
+                                        long startLag = Math.abs(now - reqStartAt) <= 12_000L
+                                                ? Math.max(0L, now - reqStartAt)
+                                                : 0L;
+                                        startManualAnalysisCaptureWithLag(false, startLag, reqStartAt);
                                     }
                                     if (reqStopAt > 0L
                                             && reqStopAt != lastHandledManualStopAt
-                                            && (now - reqStopAt) <= 15_000L) {
+                                            && Math.abs(now - reqStopAt) <= 20_000L) {
                                         if (lastHandledManualStopAt == 0L && (now - reqStopAt) > 4_000L) {
                                             lastHandledManualStopAt = reqStopAt;
                                         } else {
                                             lastHandledManualStopAt = reqStopAt;
-                                            long stopLag = Math.max(0L, Math.min(9_000L, now - reqStopAt));
-                                            stopManualAnalysisCaptureWithLag(false, stopLag);
+                                            if (reqStartAt > 0L) {
+                                                lastHandledManualStartAt = reqStartAt;
+                                            }
+                                            long stopLag = Math.abs(now - reqStopAt) <= 9_000L
+                                                    ? Math.max(0L, now - reqStopAt)
+                                                    : 0L;
+                                            if (manualAnalysisRecording) {
+                                                stopManualAnalysisCaptureWithLag(false, stopLag, reqStopAt);
+                                            } else {
+                                                emitLateManualWindowFromPhone(reqStartAt, reqStopAt, stopLag);
+                                            }
                                         }
                                     }
                                     long reqManualAt = cal.optLong("manualCaptureAt", 0L);
                                     if (reqManualAt > 0L
                                             && reqManualAt != lastHandledManualCaptureAt
-                                            && (now - reqManualAt) <= 15_000L) {
+                                            && Math.abs(now - reqManualAt) <= 15_000L) {
                                         if (lastHandledManualCaptureAt == 0L && (now - reqManualAt) > 4_000L) {
                                             lastHandledManualCaptureAt = reqManualAt;
                                         } else {
@@ -2701,6 +2851,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                                             lastHandledCalibrateZeroAt = reqZeroAt;
                                         } else {
                                             lastHandledCalibrateZeroAt = reqZeroAt;
+                                            syncShotDetectionSensors();
                                             heartbeatHandler.postDelayed(this::captureWearZeroGravityVector, 1200L);
                                         }
                                     }
@@ -2710,6 +2861,18 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                                         double zy = zArr.optDouble(1, 0.0);
                                         double zz = zArr.optDouble(2, 9.81);
                                         double zMag = Math.sqrt(zx * zx + zy * zy + zz * zz);
+                                        if (zMag >= 0.6 && zMag <= 1.45) {
+                                            zx *= SensorManager.GRAVITY_EARTH;
+                                            zy *= SensorManager.GRAVITY_EARTH;
+                                            zz *= SensorManager.GRAVITY_EARTH;
+                                            zMag = Math.sqrt(zx * zx + zy * zy + zz * zz);
+                                        } else if (zMag >= 600.0 && zMag <= 1450.0) {
+                                            double sc = SensorManager.GRAVITY_EARTH / 1000.0;
+                                            zx *= sc;
+                                            zy *= sc;
+                                            zz *= sc;
+                                            zMag = Math.sqrt(zx * zx + zy * zy + zz * zz);
+                                        }
                                         boolean isTableDefault = Math.abs(zx) < 0.05 && Math.abs(zy) < 0.05 && Math.abs(zz - 9.81) < 0.25;
                                         if (!isTableDefault && zMag >= 6.0 && zMag <= 13.5) {
                                             calZeroAx = zx;
@@ -2762,12 +2925,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                                         }
                                     }
                                 }
-                                if (autoNode != null) {
-                                    analysisAutoMode = fsAnalysis && fsAuto;
-                                    autoDetectEnabled = false;
-                                    syncShotDetectionSensors();
-                                }
                                 sensitivityLevel = fsSens;
+                            }
+                            if (autoNode != null) {
+                                analysisAutoMode = fsAnalysis && fsAuto;
+                                autoDetectEnabled = false;
+                                syncShotDetectionSensors();
                             }
                             distanceMeters = fsDistM;
                             syncedArrowsPerEnd = fsPerEnd;
@@ -3002,7 +3165,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         isActivityResumed = false;
         saveState();
         long now = System.currentTimeMillis();
-        boolean activelyCapturingShot = analysisMode && manualAnalysisRecording;
+        boolean activelyCapturingShot = analysisMode && (manualAnalysisRecording || analysisAutoMode);
         boolean recentlyActive = (now - lastActivityMs) < 20L * 60_000L;
         boolean phoneRequestedHrRecently = (isHrSensorRegistered || isHealthServicesHrRegistered)
                 && (lastHrRequestFromPhoneMs > 0L && (now - lastHrRequestFromPhoneMs) < 10L * 60_000L);
@@ -3432,6 +3595,23 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     private long resolveSensorEpochMs(long eventTimestampNs, long wallNowMs) {
         if (eventTimestampNs <= 0L) return wallNowMs;
         long eventMs = eventTimestampNs / 1_000_000L;
+        long elapsedNowMs = SystemClock.elapsedRealtime();
+        if (sensorClockBase == 0) {
+            // Decide once from the first (fresh, non-batched) event whether timestamps share the
+            // elapsedRealtimeNanos base (all modern Wear OS devices) or an unknown legacy base.
+            long ageMs = elapsedNowMs - eventMs;
+            sensorClockBase = (ageMs >= -250L && ageMs <= 2_000L) ? 1 : 2;
+        }
+        if (sensorClockBase == 1) {
+            // Monotonic anchor: boot epoch = wall - elapsedRealtime. Batched / delayed FIFO deliveries keep their
+            // TRUE capture instants instead of being re-stamped to "now" (which collapsed samples into 1 ms steps).
+            long bootEpochMs = wallNowMs - elapsedNowMs;
+            if (!hasSensorEpochOffset || Math.abs(bootEpochMs - sensorEpochOffsetMs) > 750L) {
+                sensorEpochOffsetMs = bootEpochMs; // only re-anchors on a real wall-clock (NTP/user) change
+                hasSensorEpochOffset = true;
+            }
+            return sensorEpochOffsetMs + eventMs;
+        }
         if (!hasSensorEpochOffset) {
             sensorEpochOffsetMs = wallNowMs - eventMs;
             hasSensorEpochOffset = true;
@@ -4068,11 +4248,17 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             double gYaw = 0.0;
             double gPitch = -(Math.asin(Math.max(-0.98, Math.min(0.98, (wristSign * sAx) / initNorm))) - refElevRad) * TRACK_GAIN;
 
+            double defaultDt = (count > 1)
+                    ? Math.max(0.002, Math.min(0.12, (ts[1] - ts[0]) / 1000.0))
+                    : 0.02;
+
             for (int i = 0; i < count; i++) {
-                double dt = (i > 0) ? Math.max(0.002, Math.min(0.12, (ts[i] - ts[i - 1]) / 1000.0)) : 0.02;
+                double dt = (i > 0) ? Math.max(0.002, Math.min(0.12, (ts[i] - ts[i - 1]) / 1000.0)) : defaultDt;
                 dtArr[i] = dt;
+                double dtRatio = dt / 0.02;
                 double curMag = Math.sqrt(axArr[i] * axArr[i] + ayArr[i] * ayArr[i] + azArr[i] * azArr[i]);
-                double alphaG = (Math.abs(curMag - SensorManager.GRAVITY_EARTH) > 0.55) ? 0.05 : 0.24;
+                double baseAlphaG = (Math.abs(curMag - SensorManager.GRAVITY_EARTH) > 0.55) ? 0.05 : 0.24;
+                double alphaG = 1.0 - Math.pow(1.0 - baseAlphaG, dtRatio);
                 sAx = (1.0 - alphaG) * sAx + alphaG * axArr[i];
                 sAy = (1.0 - alphaG) * sAy + alphaG * ayArr[i];
                 sAz = (1.0 - alphaG) * sAz + alphaG * azArr[i];
@@ -4094,8 +4280,9 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     double omegaRight = -(calGx * ux + calGy * uy + calGz * uz) * gyroShockScale;
                     double omegaDown = -(calGy * ly + calGz * lz) * gyroShockScale;
                     if (i > 0) {
+                        double alphaPitchAcc = 1.0 - Math.pow(1.0 - 0.16, dtRatio);
                         gYaw = gYaw + omegaRight * dt * TRACK_GAIN;
-                        gPitch = 0.84 * (gPitch + omegaDown * dt * TRACK_GAIN) + 0.16 * accPitchDown;
+                        gPitch = (1.0 - alphaPitchAcc) * (gPitch + omegaDown * dt * TRACK_GAIN) + alphaPitchAcc * accPitchDown;
                     } else {
                         gPitch = accPitchDown;
                     }
@@ -4177,13 +4364,14 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             double anchorMeanEn = baseEn / Math.max(1, baseN);
             double anchorMeanRad = baseRad / Math.max(1, baseN);
 
-            double settleRadiusCm = Math.max(faceRadiusCm * 0.16, Math.min(faceRadiusCm * 0.36, Math.max(faceRadiusCm * 0.21, anchorMeanRad * 2.05 + faceRadiusCm * 0.06)));
-            double gdLimit = Math.max(0.36, Math.min(1.12, Math.max(0.40, anchorMeanGd * 2.25 + 0.21)));
-            double gyLimit = Math.max(0.078, Math.min(0.20, Math.max(0.084, anchorMeanGy * 2.28 + 0.044)));
-            double enLimit = Math.max(0.62, Math.min(1.44, Math.max(0.70, anchorMeanEn * 2.28 + 0.31)));
-            double netDispLimitRad = Math.max(0.015, Math.min(0.032, Math.max(0.0175, anchorMeanGy * 0.62 + 0.0098)));
-            double gravDriftLimit = Math.max(0.27, Math.min(0.74, Math.max(0.31, anchorMeanGd * 1.78 + 0.19)));
-            double monotonicDriftLimitCm = Math.max(settleRadiusCm * 0.90, faceRadiusCm * 0.21);
+            double scScale = Math.max(0.55, Math.min(1.45, syncedSettleScale));
+            double settleRadiusCm = Math.max(faceRadiusCm * 0.16, Math.min(faceRadiusCm * 0.36, Math.max(faceRadiusCm * 0.21, anchorMeanRad * 2.05 + faceRadiusCm * 0.06) * scScale));
+            double gdLimit = Math.max(0.36, Math.min(1.12, Math.max(0.40, anchorMeanGd * 2.25 + 0.21) * scScale));
+            double gyLimit = Math.max(0.078, Math.min(0.20, Math.max(0.084, anchorMeanGy * 2.28 + 0.044) * scScale));
+            double enLimit = Math.max(0.62, Math.min(1.44, Math.max(0.70, anchorMeanEn * 2.28 + 0.31) * scScale));
+            double netDispLimitRad = Math.max(0.015, Math.min(0.032, Math.max(0.0175, anchorMeanGy * 0.62 + 0.0098) * scScale));
+            double gravDriftLimit = Math.max(0.27, Math.min(0.74, Math.max(0.31, anchorMeanGd * 1.78 + 0.19) * scScale));
+            double monotonicDriftLimitCm = Math.max(settleRadiusCm * 0.90, faceRadiusCm * 0.21 * scScale);
 
             boolean[] outOfAimMask = new boolean[count];
             for (int i = 0; i < count; i++) {
@@ -4252,9 +4440,15 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                         continue;
                     }
                     int exactSettle = Math.min(count - 3, i + 1);
-                    int searchFrom = Math.max(0, i - 8);
+                    int searchFrom = i;
+                    while (searchFrom > 0 && (ts[i] - ts[searchFrom - 1]) <= 180L) {
+                        searchFrom--;
+                    }
                     for (int m = searchFrom; m < count - 2; m++) {
-                        int mAhead = Math.min(count - 2, m + 2);
+                        int mAhead = Math.min(count - 2, m + 1);
+                        while (mAhead < count - 2 && (ts[mAhead] - ts[m]) < 40L) {
+                            mAhead++;
+                        }
                         double rM = Math.hypot(dxCmArr[m], dyCmArr[m]);
                         double rAhead = Math.hypot(dxCmArr[mAhead], dyCmArr[mAhead]);
                         if (rM <= settleRadiusCm
@@ -4330,48 +4524,57 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             float maxPrepCap = hasExplicitWindow ? 10.0f : 6.5f;
             float maxAimCap = hasExplicitWindow ? 24.0f : 14.0f;
             float prepSec = Math.max(0.4f, Math.min(maxPrepCap, Math.round(((ts[settleIdx] - ts[prepStartIdx]) / 100f)) / 10f));
-            float aimSec = Math.max(0.5f, Math.min(maxAimCap, Math.round(((ts[count - 1] - ts[settleIdx]) / 100f)) / 10f));
+            float aimSec = Math.max(0.5f, Math.min(maxAimCap, Math.round(((releaseMs - ts[settleIdx]) / 100f)) / 10f));
 
-            double meanAimX = 0.0, meanAimY = 0.0;
-            int aimN = Math.max(1, count - settleIdx);
+            double meanAimDx = 0.0, meanAimDy = 0.0, aimWeightSum = 0.0;
             for (int i = settleIdx; i < count; i++) {
-                meanAimX += ptX[i];
-                meanAimY += ptY[i];
+                double w = Math.max(0.002, dtArr[i]);
+                meanAimDx += dxCmArr[i] * w;
+                meanAimDy += dyCmArr[i] * w;
+                aimWeightSum += w;
             }
-            meanAimX /= aimN;
-            meanAimY /= aimN;
+            if (aimWeightSum > 1e-6) {
+                meanAimDx /= aimWeightSum;
+                meanAimDy /= aimWeightSum;
+            }
 
             double sumSqRad = 0.0;
             for (int i = settleIdx; i < count; i++) {
-                double dx = (ptX[i] - meanAimX) * faceRadiusCm;
-                double dy = (ptY[i] - meanAimY) * faceRadiusCm;
-                sumSqRad += dx * dx + dy * dy;
+                double w = Math.max(0.002, dtArr[i]);
+                double dx = dxCmArr[i] - meanAimDx;
+                double dy = dyCmArr[i] - meanAimDy;
+                sumSqRad += (dx * dx + dy * dy) * w;
             }
-            float swayCm = Math.max(0.3f, Math.min((float) faceRadiusCm, Math.round((float) Math.sqrt(sumSqRad / aimN) * 10f) / 10f));
-            int stabPct = Math.max(38, Math.min(99, (int) Math.round(100.0 - (swayCm / faceRadiusCm) * 82.0)));
+            double rmsSwayCm = aimWeightSum > 1e-6 ? Math.sqrt(sumSqRad / aimWeightSum) : 1.5;
+            float swayCm = Math.max(0.3f, Math.min((float) faceRadiusCm, Math.round((float) rmsSwayCm * 10f) / 10f));
+            int stabPct = Math.max(38, Math.min(99, (int) Math.round(100.0 - (rmsSwayCm / faceRadiusCm) * 82.0)));
 
             // Critical final 1.5s pre-release Hold Steadiness in MOA (distance-independent)
             int critStart = settleIdx;
             for (int i = count - 1; i >= settleIdx; i--) {
-                if ((ts[count - 1] - ts[i]) <= 1500L) {
+                if ((releaseMs - ts[i]) <= 1500L) {
                     critStart = i;
                 }
             }
-            double critMx = 0.0, critMy = 0.0;
-            int critN = Math.max(1, count - critStart);
+            double critMx = 0.0, critMy = 0.0, critWeightSum = 0.0;
             for (int i = critStart; i < count; i++) {
-                critMx += ptX[i];
-                critMy += ptY[i];
+                double w = Math.max(0.002, dtArr[i]);
+                critMx += dxCmArr[i] * w;
+                critMy += dyCmArr[i] * w;
+                critWeightSum += w;
             }
-            critMx /= critN;
-            critMy /= critN;
+            if (critWeightSum > 1e-6) {
+                critMx /= critWeightSum;
+                critMy /= critWeightSum;
+            }
             double critSqCm = 0.0;
             for (int i = critStart; i < count; i++) {
-                double rx = (ptX[i] - critMx) * faceRadiusCm;
-                double ry = (ptY[i] - critMy) * faceRadiusCm;
-                critSqCm += rx * rx + ry * ry;
+                double w = Math.max(0.002, dtArr[i]);
+                double rx = dxCmArr[i] - critMx;
+                double ry = dyCmArr[i] - critMy;
+                critSqCm += (rx * rx + ry * ry) * w;
             }
-            double critRmsCm = Math.sqrt(critSqCm / critN);
+            double critRmsCm = critWeightSum > 1e-6 ? Math.sqrt(critSqCm / critWeightSum) : rmsSwayCm;
             double holdMoa = Math.max(0.4, Math.min(60.0, Math.round(Math.atan2(critRmsCm, distCm) * 3437.7468 * 10.0) / 10.0));
 
             // Post-release [80ms..340ms] Follow-Through bow-arm stability
@@ -4401,15 +4604,49 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 followThroughPct = Math.max(42, Math.min(99, (int) Math.round(100.0 - Math.max(0.0, fDrift - 0.85) * 9.5)));
             }
 
-            int preRelIdx = count - 1;
-            for (int i = count - 1; i >= 0; i--) {
-                if (ts[count - 1] - ts[i] >= 480L) {
-                    preRelIdx = i;
+            // Release Jump (cm) across final 500ms & Pre-Break vs Follow-Through diagnosis (matching shotAnalysisEngine)
+            int halfSecStart = count - 1;
+            for (int i = 0; i < count; i++) {
+                if (ts[i] >= releaseMs - 500L) {
+                    halfSecStart = i;
                     break;
                 }
             }
-            float relJumpCm = Math.max(0.1f, Math.min(20.0f, Math.round((float) (Math.hypot(ptX[count - 1] - ptX[preRelIdx], ptY[count - 1] - ptY[preRelIdx]) * faceRadiusCm) * 10f) / 10f));
-            String rdCode = (relJumpCm > faceRadiusCm * 0.16) ? "A" : ((followThroughPct < 72) ? "D" : "C");
+            double maxHalfDispCm = 0.6;
+            if (count - halfSecStart >= 2) {
+                maxHalfDispCm = 0.0;
+                double sx0 = dxCmArr[halfSecStart];
+                double sy0 = dyCmArr[halfSecStart];
+                for (int i = halfSecStart; i < count; i++) {
+                    double d = Math.hypot(dxCmArr[i] - sx0, dyCmArr[i] - sy0);
+                    if (d > maxHalfDispCm) maxHalfDispCm = d;
+                }
+            }
+            float relJumpCm = Math.max(0.2f, Math.min((float) (faceRadiusCm * 0.6), Math.round((float) maxHalfDispCm * 10f) / 10f));
+
+            double pbRefX = meanAimDx, pbRefY = meanAimDy;
+            double pbSumX = 0.0, pbSumY = 0.0;
+            int pbN = 0;
+            for (int i = 0; i < count; i++) {
+                if (ts[i] >= releaseMs - 650L && ts[i] <= releaseMs - 280L) {
+                    pbSumX += dxCmArr[i];
+                    pbSumY += dyCmArr[i];
+                    pbN++;
+                }
+            }
+            if (pbN >= 2) {
+                pbRefX = pbSumX / pbN;
+                pbRefY = pbSumY / pbN;
+            }
+            double maxPreBreakCm = 0.3;
+            for (int i = 0; i < count; i++) {
+                if (ts[i] > releaseMs - 280L) {
+                    double d = Math.hypot(dxCmArr[i] - pbRefX, dyCmArr[i] - pbRefY);
+                    if (d > maxPreBreakCm) maxPreBreakCm = d;
+                }
+            }
+            double preBreakCm = Math.max(0.2, Math.min(faceRadiusCm * 0.6, Math.round(maxPreBreakCm * 10.0) / 10.0));
+            String rdCode = (preBreakCm > faceRadiusCm * 0.16) ? "A" : ((followThroughPct < 72) ? "D" : "C");
 
             int prepOutN = Math.min(10, Math.max(2, settleIdx - prepStartIdx + 1));
             float[] pX = new float[prepOutN];
@@ -4470,7 +4707,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             lastRelX = rX;
             lastRelY = rY;
 
+            int estSampleHz = (count > 1)
+                    ? Math.max(10, Math.min(200, (int) Math.round((count - 1) * 1000.0 / Math.max(40L, ts[count - 1] - ts[0]))))
+                    : 100;
+
             JSONObject compact = new JSONObject();
+            compact.put("v", 1);
             compact.put("id", "SHOT-" + releaseMs + "-" + shotNum);
             compact.put("n", shotNum);
             compact.put("ts", releaseMs);
@@ -4482,8 +4724,13 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             compact.put("swayCm", Math.round(swayCm * 10.0) / 10.0);
             compact.put("moa", holdMoa);
             compact.put("relCm", Math.round(relJumpCm * 10.0) / 10.0);
+            compact.put("brk", preBreakCm);
             compact.put("ft", followThroughPct);
             compact.put("rd", rdCode);
+            compact.put("src", "WEAR_OS");
+            compact.put("sen", hasRealGyro ? "6AXIS" : "ACCEL");
+            compact.put("hz", estSampleHz);
+            compact.put("sc", count);
             if (lastShotHrBpm > 0) {
                 compact.put("bpm", lastShotHrBpm);
             }
