@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import { formatRegionalDate, formatShootingDistance, metersToYards } from "@/lib/i18n/regionalUtils";
 import { UserProfile } from "@/lib/authService";
@@ -17,18 +17,7 @@ import {
   tryAutoReconnectBleHeartRate
 } from "@/lib/scoring/bleHeartRateService";
 
-interface SessionConfigViewProps {
-  user: UserProfile;
-  onBack: () => void;
-  onStartSession: (config: any) => void;
-  onOpenAnalysis?: () => void;
-}
-
-const PRIMARY_DISTANCES = [18, 30, 50, 70];
-const EXTRA_DISTANCES = [25, 40, 60, 90];
-const LAST_SETUP_STORAGE_PREFIX = "archery101010_last_session_cfg_";
-
-interface SavedQuickSetup {
+export interface SessionConfigPreset {
   practiceType: "Control" | "Práctica" | "Volumen";
   format: string;
   targetType: string;
@@ -38,11 +27,25 @@ interface SavedQuickSetup {
   arrowsPerEnd: number;
 }
 
+interface SessionConfigViewProps {
+  user: UserProfile;
+  onBack: () => void;
+  onStartSession: (config: any) => void;
+  onOpenAnalysis?: () => void;
+  initialPreset?: Partial<SessionConfigPreset> | null;
+}
+
+const PRIMARY_DISTANCES = [18, 30, 50, 70];
+const EXTRA_DISTANCES = [25, 40, 60, 90];
+const LAST_SETUP_STORAGE_PREFIX = "archery101010_last_session_cfg_";
+
+type SavedQuickSetup = SessionConfigPreset;
+
 export default function SessionConfigView({
   user,
   onBack,
   onStartSession,
-  onOpenAnalysis
+  initialPreset
 }: SessionConfigViewProps) {
   const { language, unitSystem, t, tx } = useLanguage();
   const isEs = language === "es";
@@ -84,12 +87,28 @@ export default function SessionConfigView({
   const [distance, setDistance] = useState<number>(defaultMeters);
   const [endsCount, setEndsCount] = useState(10);
   const [arrowsPerEnd, setArrowsPerEnd] = useState(3);
-  const [isCustomOpen, setIsCustomOpen] = useState(true);
+  const [hasEditedConfig, setHasEditedConfig] = useState<boolean>(Boolean(initialPreset));
+  const userToggledCustomRef = useRef(false);
+  const [isCustomOpen, setIsCustomOpen] = useState<boolean>(() => {
+    if (initialPreset && Object.keys(initialPreset).length > 0) return false;
+    if (typeof window !== "undefined") {
+      try {
+        const rawSaved = localStorage.getItem(
+          `${LAST_SETUP_STORAGE_PREFIX}${user?.uid || "default"}`
+        );
+        if (rawSaved) {
+          const parsed = JSON.parse(rawSaved);
+          if (parsed && typeof parsed === "object") return false;
+        }
+      } catch {}
+    }
+    return true;
+  });
   const [showCustomDistance, setShowCustomDistance] = useState<boolean>(
     !PRIMARY_DISTANCES.includes(defaultMeters)
   );
 
-  // Hydrate last used setup (localStorage -> fallback to latest completed local session) + check active draft
+  // Hydrate initialPreset or last used setup (localStorage -> fallback to latest completed local session) + check active draft
   useEffect(() => {
     let cancelled = false;
     const storageKey = `${LAST_SETUP_STORAGE_PREFIX}${user?.uid || "default"}`;
@@ -124,17 +143,31 @@ export default function SessionConfigView({
       }
     };
 
-    let hydratedFromStorage = false;
-    try {
-      const rawSaved = localStorage.getItem(storageKey);
-      if (rawSaved) {
-        const parsed = JSON.parse(rawSaved) as Partial<SavedQuickSetup>;
-        if (parsed && typeof parsed === "object") {
-          applySavedSetup(parsed);
-          hydratedFromStorage = true;
-        }
+    const hasPreset = Boolean(initialPreset && Object.keys(initialPreset).length > 0);
+    let hydratedSetup = false;
+
+    if (hasPreset && initialPreset) {
+      applySavedSetup(initialPreset);
+      setHasEditedConfig(true);
+      hydratedSetup = true;
+      if (!userToggledCustomRef.current) {
+        setIsCustomOpen(false);
       }
-    } catch {}
+    } else {
+      try {
+        const rawSaved = localStorage.getItem(storageKey);
+        if (rawSaved) {
+          const parsed = JSON.parse(rawSaved) as Partial<SavedQuickSetup>;
+          if (parsed && typeof parsed === "object") {
+            applySavedSetup(parsed);
+            hydratedSetup = true;
+            if (!userToggledCustomRef.current) {
+              setIsCustomOpen(false);
+            }
+          }
+        }
+      } catch {}
+    }
 
     async function checkDraftsAndRecentSetup() {
       const list = await getLocalSessions();
@@ -156,7 +189,7 @@ export default function SessionConfigView({
         setDraftSession(draft);
       }
 
-      if (!hydratedFromStorage) {
+      if (!hydratedSetup) {
         const latestCompleted = userSessions.find((s) => !s.isDraft);
         if (latestCompleted) {
           applySavedSetup({
@@ -173,6 +206,9 @@ export default function SessionConfigView({
             endsCount: Number(latestCompleted.endsCount) || 10,
             arrowsPerEnd: Number(latestCompleted.arrowsPerEnd) || 3
           });
+          if (!userToggledCustomRef.current) {
+            setIsCustomOpen(false);
+          }
         }
       }
     }
@@ -180,7 +216,7 @@ export default function SessionConfigView({
     return () => {
       cancelled = true;
     };
-  }, [user.uid, user?.bowConfig?.type, defaultMeters]);
+  }, [user.uid, user?.bowConfig?.type, defaultMeters, initialPreset]);
 
   const persistLastSetup = (nextCfg: SavedQuickSetup) => {
     try {
@@ -191,6 +227,7 @@ export default function SessionConfigView({
 
   // Automatically adjust parameters based on Format selection
   const handleFormatChange = (newFormat: string) => {
+    setHasEditedConfig(true);
     setFormat(newFormat);
     if (newFormat === "Libre") {
       setEndsCount(10);
@@ -471,7 +508,9 @@ export default function SessionConfigView({
       <div className="bg-[#070B12] border border-[#00BFFF]/35 rounded-[24px] p-4 sm:p-5 flex flex-col gap-3.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[12.5px] sm:text-[13px] font-extrabold uppercase tracking-[0.08em] text-[#00BFFF] leading-tight break-words">
-            {tx("Última configuración", "Last setup")}
+            {hasEditedConfig
+              ? tx("Configuración lista", "Setup ready")
+              : tx("Última configuración", "Last setup")}
           </span>
           <span className="px-3 py-1 rounded-full border border-[#00BFFF]/50 bg-[#041523] text-[11.5px] font-extrabold uppercase tracking-[0.06em] text-[#00BFFF] leading-none shrink-0 tabular-nums">
             {tx("1 toque", "1 tap")}
@@ -496,11 +535,13 @@ export default function SessionConfigView({
               {targetFaceSummary}
             </span>
           )}
-          <span className="px-3 py-1.5 rounded-xl bg-[#0D1119] border border-white/[0.10] text-[13px] font-bold text-white leading-tight tabular-nums">
-            {format === "Libre"
-              ? tx("Formato Libre", "Custom Format")
-              : `${tx("Formato", "Format")} ${format}`}
-          </span>
+          {practiceType !== "Volumen" && (
+            <span className="px-3 py-1.5 rounded-xl bg-[#0D1119] border border-white/[0.10] text-[13px] font-bold text-white leading-tight tabular-nums">
+              {format === "Libre"
+                ? tx("Formato Libre", "Custom Format")
+                : `${tx("Formato", "Format")} ${format}`}
+            </span>
+          )}
         </div>
 
         {/* Primary 1-Tap Launch CTA */}
@@ -516,43 +557,29 @@ export default function SessionConfigView({
           </span>
         </motion.button>
 
-        {/* Secondary 1-Tap Quick Launchers: Quick Volume + Shot Analysis */}
-        <div
-          className={`grid ${
-            onOpenAnalysis ? "grid-cols-2" : "grid-cols-1"
-          } gap-2.5`}
-        >
+        {/* Secondary 1-Tap Quick Volume Launcher (hidden when already configured as Volumen) */}
+        {practiceType !== "Volumen" && (
           <button
             type="button"
             onClick={handleQuickVolume}
-            className="min-h-[48px] px-3 py-2 rounded-2xl bg-[#0D1119] hover:bg-[#131924] border border-white/[0.11] text-white font-bold text-[13.5px] min-[390px]:text-[14.5px] flex items-center justify-center gap-2 text-center leading-tight cursor-pointer transition active:scale-[0.98]"
+            className="w-full min-h-[48px] px-3 py-2 rounded-2xl bg-[#0D1119] hover:bg-[#131924] border border-white/[0.11] text-white font-bold text-[13.5px] min-[390px]:text-[14.5px] flex items-center justify-center gap-2 text-center leading-tight cursor-pointer transition active:scale-[0.98]"
           >
             <span className="w-2.5 h-2.5 rounded-full bg-[#FFE500] shrink-0" />
             <span className="break-words leading-tight">
               {tx("Volumen rápido", "Quick Volume")}
             </span>
           </button>
-
-          {onOpenAnalysis && (
-            <button
-              type="button"
-              onClick={onOpenAnalysis}
-              className="min-h-[48px] px-3 py-2 rounded-2xl bg-[#0D1119] hover:bg-[#131924] border border-white/[0.11] text-white font-bold text-[13.5px] min-[390px]:text-[14.5px] flex items-center justify-center gap-2 text-center leading-tight cursor-pointer transition active:scale-[0.98]"
-            >
-              <span className="w-2.5 h-2.5 rounded-full bg-[#00BFFF] shrink-0" />
-              <span className="break-words leading-tight">
-                {tx("Análisis de tiro", "Shot Analysis")}
-              </span>
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
       {/* CARD 2: COLLAPSIBLE CUSTOMIZE SESSION PANEL */}
       <div className="bg-[#080B11] border border-white/[0.10] rounded-[24px] p-4 sm:p-5 flex flex-col gap-4 mb-4">
         <button
           type="button"
-          onClick={() => setIsCustomOpen((prev) => !prev)}
+          onClick={() => {
+            userToggledCustomRef.current = true;
+            setIsCustomOpen((prev) => !prev);
+          }}
           aria-expanded={isCustomOpen}
           className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
         >
@@ -579,7 +606,10 @@ export default function SessionConfigView({
                     <button
                       key={type}
                       type="button"
-                      onClick={() => setPracticeType(type)}
+                      onClick={() => {
+                        setHasEditedConfig(true);
+                        setPracticeType(type);
+                      }}
                       className={`min-h-[46px] px-2 py-1.5 rounded-xl border text-[13.5px] min-[390px]:text-[15px] font-bold flex items-center justify-center text-center leading-tight break-words transition cursor-pointer ${
                         active
                           ? "border-[#00BFFF] bg-[#041B2D] text-[#00BFFF]"
@@ -595,62 +625,183 @@ export default function SessionConfigView({
               </div>
             </div>
 
-            {/* 2. FORMATO OFICIAL */}
-            <div className="flex flex-col gap-2">
-              <label className="text-[13px] font-extrabold uppercase tracking-[0.08em] text-white">
-                {tx("Formato oficial", "Official format")}
-              </label>
-              <div className="grid grid-cols-2 min-[360px]:grid-cols-4 gap-2">
-                {[
-                  { id: "Libre", label: tx("Libre", "Custom") },
-                  { id: "WA 720", label: "WA 720" },
-                  { id: "WA 360", label: "WA 360" },
-                  { id: "WA 300", label: "WA 300" }
-                ].map((fmt) => {
-                  const active = format === fmt.id;
-                  return (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      onClick={() => handleFormatChange(fmt.id)}
-                      className={`min-h-[44px] px-2 py-1.5 rounded-xl border text-[14px] min-[390px]:text-[15px] font-bold flex items-center justify-center text-center leading-tight break-words tabular-nums transition cursor-pointer ${
-                        active
-                          ? "border-[#00BFFF] bg-[#041B2D] text-[#00BFFF]"
-                          : "border-white/[0.10] bg-[#0D1017] text-white hover:border-white/20"
-                      }`}
-                    >
-                      {fmt.label}
-                    </button>
-                  );
-                })}
-              </div>
+            {/* 2. FORMATO OFICIAL (hidden in Volumen mode) */}
+            {practiceType !== "Volumen" && (
+              <div className="flex flex-col gap-2">
+                <label className="text-[13px] font-extrabold uppercase tracking-[0.08em] text-white">
+                  {tx("Formato oficial", "Official format")}
+                </label>
+                <div className="grid grid-cols-2 min-[360px]:grid-cols-4 gap-2">
+                  {[
+                    { id: "Libre", label: tx("Libre", "Custom") },
+                    { id: "WA 720", label: "WA 720" },
+                    { id: "WA 360", label: "WA 360" },
+                    { id: "WA 300", label: "WA 300" }
+                  ].map((fmt) => {
+                    const active = format === fmt.id;
+                    return (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        onClick={() => handleFormatChange(fmt.id)}
+                        className={`min-h-[44px] px-2 py-1.5 rounded-xl border text-[14px] min-[390px]:text-[15px] font-bold flex items-center justify-center text-center leading-tight break-words tabular-nums transition cursor-pointer ${
+                          active
+                            ? "border-[#00BFFF] bg-[#041B2D] text-[#00BFFF]"
+                            : "border-white/[0.10] bg-[#0D1017] text-white hover:border-white/20"
+                        }`}
+                      >
+                        {fmt.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              {/* Indoor Vegas 300 option cleanly accessible */}
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleFormatChange("Vegas 300")}
-                  className={`min-h-[38px] px-3.5 py-1 rounded-xl border text-[13px] font-bold flex items-center justify-center text-center leading-tight tabular-nums transition cursor-pointer ${
-                    format === "Vegas 300"
-                      ? "border-[#00BFFF] bg-[#041B2D] text-[#00BFFF]"
-                      : "border-white/[0.10] bg-[#0D1017] text-white hover:border-white/20"
-                  }`}
-                >
-                  Vegas 300
-                </button>
-                {format !== "Libre" && (
-                  <span className="text-[12.5px] font-bold text-[#00BFFF] tabular-nums text-right leading-tight break-words">
-                    {endsCount} × {arrowsPerEnd} ({endsCount * arrowsPerEnd * 10} pts)
-                    {bowType === "Compound" && format === "WA 300"
-                      ? tx(" · 10 Reducido", " · Inner 10")
-                      : ""}
-                    {bowType === "Compound" && format === "Vegas 300"
-                      ? tx(" · 10 Completo", " · Full 10")
-                      : ""}
-                  </span>
+                {/* Indoor Vegas 300 option cleanly accessible */}
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleFormatChange("Vegas 300")}
+                    className={`min-h-[38px] px-3.5 py-1 rounded-xl border text-[13px] font-bold flex items-center justify-center text-center leading-tight tabular-nums transition cursor-pointer ${
+                      format === "Vegas 300"
+                        ? "border-[#00BFFF] bg-[#041B2D] text-[#00BFFF]"
+                        : "border-white/[0.10] bg-[#0D1017] text-white hover:border-white/20"
+                    }`}
+                  >
+                    Vegas 300
+                  </button>
+                  {format !== "Libre" && (
+                    <span className="text-[12.5px] font-bold text-[#00BFFF] tabular-nums text-right leading-tight break-words">
+                      {endsCount} × {arrowsPerEnd} ({endsCount * arrowsPerEnd * 10} pts)
+                      {bowType === "Compound" && format === "WA 300"
+                        ? tx(" · 10 Reducido", " · Inner 10")
+                        : ""}
+                      {bowType === "Compound" && format === "Vegas 300"
+                        ? tx(" · 10 Completo", " · Full 10")
+                        : ""}
+                    </span>
+                  )}
+                </div>
+
+                {/* Custom Libre Steppers: Tandas (Ends) & Flechas por tanda */}
+                {format === "Libre" && (
+                  <div className="bg-[#0B0E15] border border-white/[0.10] rounded-2xl p-3 flex flex-col gap-3 mt-0.5">
+                    {/* Tandas (Ends) */}
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-extrabold uppercase tracking-[0.06em] text-white leading-tight">
+                          {tx("Tandas (Ends)", "Ends")}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {[6, 10, 12].map((presetEnds) => (
+                            <button
+                              key={presetEnds}
+                              type="button"
+                              onClick={() => {
+                                setHasEditedConfig(true);
+                                setEndsCount(presetEnds);
+                              }}
+                              className={`min-h-[34px] min-w-[40px] px-2.5 rounded-lg border text-[13px] font-extrabold tabular-nums cursor-pointer transition ${
+                                endsCount === presetEnds
+                                  ? "border-[#00BFFF] bg-[#041B2D] text-[#00BFFF]"
+                                  : "border-white/[0.10] bg-[#0D1017] text-white hover:border-white/20"
+                              }`}
+                            >
+                              {presetEnds}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="h-11 flex items-center bg-[#0D1017] border border-white/[0.10] rounded-xl overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHasEditedConfig(true);
+                            setEndsCount((prev) => Math.max(1, prev - 1));
+                          }}
+                          disabled={endsCount <= 1}
+                          aria-label={tx("Restar 1 tanda", "Decrease ends")}
+                          className="px-4 h-full text-[#00BFFF] font-black text-[20px] leading-none cursor-pointer hover:bg-white/[0.05] disabled:opacity-30 disabled:cursor-not-allowed transition"
+                        >
+                          −
+                        </button>
+                        <span className="flex-1 text-center font-extrabold text-white text-[15.5px] tabular-nums">
+                          {endsCount} {t("rounds")}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHasEditedConfig(true);
+                            setEndsCount((prev) => Math.min(60, prev + 1));
+                          }}
+                          disabled={endsCount >= 60}
+                          aria-label={tx("Sumar 1 tanda", "Increase ends")}
+                          className="px-4 h-full text-[#00BFFF] font-black text-[20px] leading-none cursor-pointer hover:bg-white/[0.05] disabled:opacity-30 disabled:cursor-not-allowed transition"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Flechas por tanda */}
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12.5px] font-extrabold uppercase tracking-[0.06em] text-white leading-tight">
+                          {tx("Flechas por tanda", "Arrows per end")}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {[3, 6].map((presetArrows) => (
+                            <button
+                              key={presetArrows}
+                              type="button"
+                              onClick={() => {
+                                setHasEditedConfig(true);
+                                setArrowsPerEnd(presetArrows);
+                              }}
+                              className={`min-h-[34px] min-w-[44px] px-3 rounded-lg border text-[13px] font-extrabold tabular-nums cursor-pointer transition ${
+                                arrowsPerEnd === presetArrows
+                                  ? "border-[#00BFFF] bg-[#041B2D] text-[#00BFFF]"
+                                  : "border-white/[0.10] bg-[#0D1017] text-white hover:border-white/20"
+                              }`}
+                            >
+                              {presetArrows}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="h-11 flex items-center bg-[#0D1017] border border-white/[0.10] rounded-xl overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHasEditedConfig(true);
+                            setArrowsPerEnd((prev) => Math.max(1, prev - 1));
+                          }}
+                          disabled={arrowsPerEnd <= 1}
+                          aria-label={tx("Restar 1 flecha por tanda", "Decrease arrows per end")}
+                          className="px-4 h-full text-[#00BFFF] font-black text-[20px] leading-none cursor-pointer hover:bg-white/[0.05] disabled:opacity-30 disabled:cursor-not-allowed transition"
+                        >
+                          −
+                        </button>
+                        <span className="flex-1 text-center font-extrabold text-white text-[15.5px] tabular-nums">
+                          {arrowsPerEnd} {t("arrowsLabel")}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHasEditedConfig(true);
+                            setArrowsPerEnd((prev) => Math.min(12, prev + 1));
+                          }}
+                          disabled={arrowsPerEnd >= 12}
+                          aria-label={tx("Sumar 1 flecha por tanda", "Increase arrows per end")}
+                          className="px-4 h-full text-[#00BFFF] font-black text-[20px] leading-none cursor-pointer hover:bg-white/[0.05] disabled:opacity-30 disabled:cursor-not-allowed transition"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
+            )}
 
             {/* 3. DISTANCIA (18 m | 30 m | 50 m | 70 m | Otro) */}
             <div className="flex flex-col gap-2">
@@ -665,6 +816,7 @@ export default function SessionConfigView({
                       key={d}
                       type="button"
                       onClick={() => {
+                        setHasEditedConfig(true);
                         setShowCustomDistance(false);
                         setDistance(d);
                         if (format === "WA 360") {
@@ -709,6 +861,7 @@ export default function SessionConfigView({
                         key={d}
                         type="button"
                         onClick={() => {
+                          setHasEditedConfig(true);
                           setDistance(d);
                           if (format === "WA 360") {
                             setEndsCount(6);
@@ -728,7 +881,10 @@ export default function SessionConfigView({
                   <div className="h-11 flex items-center bg-[#0D1017] border border-white/[0.10] rounded-xl">
                     <button
                       type="button"
-                      onClick={() => setDistance((prev) => Math.max(5, prev - 5))}
+                      onClick={() => {
+                        setHasEditedConfig(true);
+                        setDistance((prev) => Math.max(5, prev - 5));
+                      }}
                       className="px-4 py-2 text-[#00BFFF] font-black text-[20px] leading-none cursor-pointer"
                     >
                       −
@@ -738,7 +894,10 @@ export default function SessionConfigView({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setDistance((prev) => Math.min(120, prev + 5))}
+                      onClick={() => {
+                        setHasEditedConfig(true);
+                        setDistance((prev) => Math.min(120, prev + 5));
+                      }}
                       className="px-4 py-2 text-[#00BFFF] font-black text-[20px] leading-none cursor-pointer"
                     >
                       +
@@ -761,6 +920,7 @@ export default function SessionConfigView({
                       key={type}
                       type="button"
                       onClick={() => {
+                        setHasEditedConfig(true);
                         setBowType(type);
                         if (format === "WA 720") {
                           setDistance(type === "Compound" ? 50 : 70);
@@ -781,6 +941,19 @@ export default function SessionConfigView({
                 })}
               </div>
             </div>
+
+            {/* Bottom Start CTA inside Customize Panel (no scroll-back required) */}
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.985 }}
+              onClick={handleStart}
+              className="w-full min-h-[52px] mt-1 px-4 py-3 rounded-2xl bg-[#00BFFF] hover:bg-[#19C8FF] text-black font-black text-[15.5px] min-[390px]:text-[17px] tracking-[0.05em] uppercase flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <Play size={17} fill="currentColor" strokeWidth={2} className="shrink-0" />
+              <span className="text-center leading-tight">
+                {tx("Iniciar Entrenamiento", "Start Training")}
+              </span>
+            </motion.button>
           </div>
         )}
       </div>

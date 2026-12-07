@@ -113,7 +113,7 @@ export default function StravaShareModal({ shareResult, onClose }: StravaShareMo
     uploadInputRef.current?.click();
   };
 
-  const handleTakeCameraPhotoClick = () => {
+  const triggerCameraCapture = () => {
     if (typeof window !== "undefined" && window.ArcheryNativeShare?.takeCameraPhoto) {
       try {
         window.ArcheryNativeShare.takeCameraPhoto();
@@ -123,6 +123,14 @@ export default function StravaShareModal({ shareResult, onClose }: StravaShareMo
       }
     }
     cameraInputRef.current?.click();
+  };
+
+  const handleTakeCameraPhotoClick = () => {
+    if (cameraPhotoUrl) {
+      setActiveTab("camera");
+      return;
+    }
+    triggerCameraCapture();
   };
 
   const handlePhotoFileChange = (
@@ -310,6 +318,17 @@ export default function StravaShareModal({ shareResult, onClose }: StravaShareMo
               >
                 <RefreshCw size={11} strokeWidth={2.5} />
                 <span className="break-words leading-tight">{tx("Cambiar foto", "Change photo")}</span>
+              </button>
+            )}
+
+            {activeTab === "camera" && cameraPhotoUrl && (
+              <button
+                type="button"
+                onClick={triggerCameraCapture}
+                className="self-center px-3 py-1.5 rounded-xl bg-[#12151C] hover:bg-white/10 border border-white/12 text-[11.5px] font-black uppercase tracking-wider text-cyan-neon flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Camera size={11} strokeWidth={2.5} />
+                <span className="break-words leading-tight">{tx("Tomar otra", "Take another")}</span>
               </button>
             )}
           </div>

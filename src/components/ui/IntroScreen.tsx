@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion } from "framer-motion";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
+
+const INTRO_SEEN_STORAGE_KEY = "archery101010_intro_seen_v1";
 
 interface IntroScreenProps {
   onComplete: () => void;
@@ -11,6 +13,9 @@ interface IntroScreenProps {
 export default function IntroScreen({ onComplete }: IntroScreenProps) {
   const { language, t } = useLanguage();
   const [isExiting, setIsExiting] = useState(false);
+  const completedRef = useRef(false);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeLang =
     language ||
@@ -18,31 +23,87 @@ export default function IntroScreen({ onComplete }: IntroScreenProps) {
     "es";
   const isSpanish = activeLang.trim().toLowerCase().startsWith("es");
 
-  useEffect(() => {
-    // Show the branding animation for 6 seconds, then trigger exit transition
-    const timerExit = setTimeout(() => {
+  const markIntroSeen = useCallback(() => {
+    try {
+      if (typeof window !== "undefined") {
+        localStorage.setItem(INTRO_SEEN_STORAGE_KEY, "1");
+      }
+    } catch {}
+  }, []);
+
+  const finishIntro = useCallback(
+    (fadeMs: number) => {
+      if (completedRef.current) return;
+      completedRef.current = true;
+      markIntroSeen();
+      if (exitTimerRef.current) {
+        clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
       setIsExiting(true);
-      const timerComplete = setTimeout(onComplete, 700);
-      return () => clearTimeout(timerComplete);
-    }, 6000);
+      completeTimerRef.current = setTimeout(() => {
+        completeTimerRef.current = null;
+        onComplete();
+      }, fadeMs);
+    },
+    [markIntroSeen, onComplete]
+  );
 
-    return () => clearTimeout(timerExit);
-  }, [onComplete]);
+  useEffect(() => {
+    let alreadySeen = false;
+    try {
+      if (typeof window !== "undefined") {
+        alreadySeen = localStorage.getItem(INTRO_SEEN_STORAGE_KEY) === "1";
+      }
+    } catch {}
 
-  const handleSkip = () => {
-    setIsExiting(true);
-    setTimeout(onComplete, 400);
-  };
+    // Returning launches finish quickly (~900ms); first launch shows full branding animation
+    const displayDurationMs = alreadySeen ? 600 : 6000;
+    const fadeDurationMs = alreadySeen ? 300 : 700;
+
+    exitTimerRef.current = setTimeout(() => {
+      finishIntro(fadeDurationMs);
+    }, displayDurationMs);
+
+    return () => {
+      if (exitTimerRef.current) {
+        clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+      if (completeTimerRef.current) {
+        clearTimeout(completeTimerRef.current);
+        completeTimerRef.current = null;
+      }
+    };
+  }, [finishIntro]);
+
+  const handleSkip = useCallback(() => {
+    finishIntro(250);
+  }, [finishIntro]);
 
   return (
     <div
-      className={`absolute inset-0 z-[60] bg-black flex flex-col items-center justify-between py-16 px-0 overflow-hidden transition-opacity duration-700 ${
+      onClick={handleSkip}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          handleSkip();
+        }
+      }}
+      role="button"
+      tabIndex={0}
+      aria-label={isSpanish ? "Tocar para saltar introducción" : "Tap anywhere to skip intro"}
+      className={`absolute inset-0 z-[60] bg-black flex flex-col items-center justify-between py-16 px-0 overflow-hidden transition-opacity duration-500 cursor-pointer ${
         isExiting ? "opacity-0 pointer-events-none" : "opacity-100"
       }`}
     >
       {/* Skip Button */}
       <button
-        onClick={handleSkip}
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          handleSkip();
+        }}
         aria-label={isSpanish ? "Saltar introducción" : "Skip intro"}
         className="intro-skip-btn absolute top-6 end-6 z-[70] px-3.5 py-1.5 rounded-full border border-white/10 bg-white/5 hover:bg-white/10 hover:border-white/20 active:scale-95 text-[10.5px] font-black uppercase tracking-widest text-white hover:text-white transition-all cursor-pointer"
       >

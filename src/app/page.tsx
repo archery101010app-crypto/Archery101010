@@ -12,7 +12,7 @@ import IntroScreen from "@/components/ui/IntroScreen";
 import AppUpdateBanner from "@/components/ui/AppUpdateBanner";
 import OledDialogHost from "@/components/ui/OledDialogHost";
 import ErrorBoundary from "@/components/ui/ErrorBoundary";
-import { showOledAlert } from "@/lib/oledDialog";
+import { showOledAlert, showOledConfirm } from "@/lib/oledDialog";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import ProfileCompletionModal from "@/components/profile/ProfileCompletionModal";
 import "@/lib/db/indexedDB";
@@ -122,8 +122,18 @@ export default function Home() {
   const [currentScreen, setCurrentScreen] = useState<Screen>("HOME");
   const [coachViewMode, setCoachViewMode] = useState(false);
   const [sessionConfig, setSessionConfig] = useState<any | null>(null);
+  const [presetSessionConfig, setPresetSessionConfig] = useState<Partial<{
+    practiceType: "Control" | "Práctica" | "Volumen";
+    format: string;
+    targetType: string;
+    bowType: "Recurve" | "Compound" | "Barebow";
+    distance: number;
+    endsCount: number;
+    arrowsPerEnd: number;
+  }> | null>(null);
   const [duelConfig, setDuelConfig] = useState<any | null>(null);
   const [initialHistoryTab, setInitialHistoryTab] = useState<"SESSIONS" | "VOLUME" | "ANALYSIS">("SESSIONS");
+  const [initialHistorySessionId, setInitialHistorySessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [unlockedStar, setUnlockedStar] = useState<any | null>(null);
   const [showIntro, setShowIntro] = useState(() => {
@@ -134,7 +144,8 @@ export default function Home() {
           search.includes("skipIntro=1") ||
           search.includes("v=") ||
           search.includes("ota=") ||
-          sessionStorage.getItem("archery_intro_shown") === "1"
+          sessionStorage.getItem("archery_intro_shown") === "1" ||
+          localStorage.getItem("archery101010_intro_seen_v1") === "1"
         ) {
           return false;
         }
@@ -143,7 +154,6 @@ export default function Home() {
     return true;
   });
   const [activeDraft, setActiveDraft] = useState<any | null>(null);
-  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [dismissedProfileModal, setDismissedProfileModal] = useState(false);
 
   // Ads campaigns state
@@ -211,12 +221,6 @@ export default function Home() {
       return registerModalDismiss(() => setPendingCoachLinkNotif(null));
     }
   }, [pendingCoachLinkNotif]);
-
-  useEffect(() => {
-    if (showDiscardConfirm) {
-      return registerModalDismiss(() => setShowDiscardConfirm(false));
-    }
-  }, [showDiscardConfirm]);
 
   useEffect(() => {
     if (activePopup) {
@@ -1413,35 +1417,66 @@ export default function Home() {
     await handleLogout();
   };
 
+  const handleScreenChange = (screen: Screen, tab?: "SESSIONS" | "VOLUME" | "ANALYSIS") => {
+    if (
+      coachViewMode &&
+      (screen === "TARGET" ||
+        screen === "ANALYSIS" ||
+        screen === "MATCHPLAY_LOBBY" ||
+        screen === "MATCHPLAY_ARENA")
+    ) {
+      setCurrentScreen("HOME");
+      return;
+    }
+    if (screen === "TARGET") {
+      setPresetSessionConfig(null);
+    }
+    if (tab) {
+      setInitialHistoryTab(tab);
+    }
+    setCurrentScreen(screen);
+  };
+
   const resumeSession = (draft: any) => {
     const configToLoad = {
       ...draft,
       draftId: draft.id // ensure draftId is set
     };
+    setPresetSessionConfig(null);
     setSessionConfig(configToLoad);
     setCurrentScreen("TARGET");
     setActiveDraft(null);
   };
 
   const handleDiscardDraft = async () => {
-    if (activeDraft) {
-      try {
-        const { deleteLocalSession, addToSyncQueue, generateResilientId } = await import("@/lib/db/indexedDB");
-        await deleteLocalSession(activeDraft.id);
-        await addToSyncQueue({
-          id: generateResilientId("TXN"),
-          collection: "sessions",
-          operation: "DELETE",
-          payloadId: activeDraft.id,
-          payload: null,
-          timestamp: Date.now()
-        });
-        console.log("[Persistence] Draft discarded:", activeDraft.id);
-        setActiveDraft(null);
-        setShowDiscardConfirm(false);
-      } catch (err) {
-        console.error("Error discarding draft:", err);
+    if (!activeDraft) return;
+    const confirmed = await showOledConfirm(
+      txPage(
+        "Esta acción es irreversible y se perderán los tiros registrados en esta sesión en pausa. ¿Deseas descartar el borrador?",
+        "This action cannot be undone and all arrows recorded in this paused session will be lost. Discard this draft?"
+      ),
+      {
+        confirmLabel: txPage("Sí, Descartar", "Yes, Discard"),
+        cancelLabel: txPage("Cancelar", "Cancel")
       }
+    );
+    if (!confirmed) return;
+
+    try {
+      const { deleteLocalSession, addToSyncQueue, generateResilientId } = await import("@/lib/db/indexedDB");
+      await deleteLocalSession(activeDraft.id);
+      await addToSyncQueue({
+        id: generateResilientId("TXN"),
+        collection: "sessions",
+        operation: "DELETE",
+        payloadId: activeDraft.id,
+        payload: null,
+        timestamp: Date.now()
+      });
+      console.log("[Persistence] Draft discarded:", activeDraft.id);
+      setActiveDraft(null);
+    } catch (err) {
+      console.error("Error discarding draft:", err);
     }
   };
 
@@ -1451,6 +1486,7 @@ export default function Home() {
         onComplete={() => {
           try {
             sessionStorage.setItem("archery_intro_shown", "1");
+            localStorage.setItem("archery101010_intro_seen_v1", "1");
           } catch {}
           setShowIntro(false);
         }}
@@ -1587,7 +1623,6 @@ export default function Home() {
   // Authenticated application flow
   return (
     <div className="flex-1 flex flex-col min-h-full w-full max-w-full overflow-x-hidden">
-      <OledDialogHost />
       {/* Top Header common to all screens */}
       <Header user={user} coachViewMode={coachViewMode} onToggleCoachViewMode={handleToggleCoachViewMode} />
 
@@ -1639,9 +1674,25 @@ export default function Home() {
                 onNavigate={(screen, tab) => {
                   if (tab) setInitialHistoryTab(tab);
                   else setInitialHistoryTab("SESSIONS");
+                  if (screen === "TARGET") setPresetSessionConfig(null);
                   setCurrentScreen(screen);
                 }}
                 onUserUpdate={setUser}
+                activeDraft={activeDraft}
+                onResumeDraft={() => {
+                  if (activeDraft) resumeSession(activeDraft);
+                }}
+                onDiscardDraft={handleDiscardDraft}
+                onStartQuickSession={(cfg) => {
+                  setPresetSessionConfig(null);
+                  setSessionConfig(cfg);
+                  setCurrentScreen("TARGET");
+                }}
+                onStartPresetSession={(preset) => {
+                  setPresetSessionConfig(preset);
+                  setSessionConfig(null);
+                  setCurrentScreen("TARGET");
+                }}
               />
             </ErrorBoundary>
           )
@@ -1651,9 +1702,15 @@ export default function Home() {
             <ErrorBoundary sectionName="Configuración de Sesión">
               <SessionConfigView
                 user={user}
-                onBack={() => setCurrentScreen("HOME")}
-                onStartSession={(config) => setSessionConfig(config)}
-                onOpenAnalysis={() => setCurrentScreen("ANALYSIS")}
+                initialPreset={presetSessionConfig}
+                onBack={() => {
+                  setPresetSessionConfig(null);
+                  setCurrentScreen("HOME");
+                }}
+                onStartSession={(config) => {
+                  setPresetSessionConfig(null);
+                  setSessionConfig(config);
+                }}
               />
             </ErrorBoundary>
           ) : (
@@ -1682,6 +1739,10 @@ export default function Home() {
               onNavigateHistoryAnalysis={() => {
                 setInitialHistoryTab("ANALYSIS");
                 setCurrentScreen("HISTORY");
+              }}
+              onOpenHistorySession={(sid) => {
+                setInitialHistorySessionId(sid);
+                handleScreenChange("HISTORY");
               }}
             />
           </ErrorBoundary>
@@ -1719,6 +1780,8 @@ export default function Home() {
             <HistoryView
               user={user}
               initialTab={initialHistoryTab}
+              initialSessionId={initialHistorySessionId}
+              onConsumeInitialSessionId={() => setInitialHistorySessionId(null)}
               coachViewMode={coachViewMode}
               onBack={() => setCurrentScreen("HOME")}
             />
@@ -1765,14 +1828,7 @@ export default function Home() {
       {/* Floating Bottom Navigation */}
       <FloatingNav
         activeScreen={currentScreen}
-        onScreenChange={(screen) => {
-          // Block coaches from personal scoring sheets, analysis, and duels while in coach mode
-          if (coachViewMode && (screen === "TARGET" || screen === "ANALYSIS" || screen === "MATCHPLAY_LOBBY" || screen === "MATCHPLAY_ARENA")) {
-            setCurrentScreen("HOME");
-            return;
-          }
-          setCurrentScreen(screen);
-        }}
+        onScreenChange={(screen) => handleScreenChange(screen)}
         user={user}
         coachViewMode={coachViewMode}
       />
@@ -1857,118 +1913,6 @@ export default function Home() {
                 >
                   {txPage("Continuar", "Continue")}
                 </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Active Session Recovery Modal */}
-      <AnimatePresence>
-        {activeDraft && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-[#0B0E14] border border-white/[0.1] rounded-3xl p-6 w-full max-w-sm text-center relative shadow-2xl overflow-hidden"
-            >
-              <div className="relative z-10 flex flex-col items-center">
-                {!showDiscardConfirm ? (
-                  <>
-                    <span className="text-[11.6px] text-cyan-neon font-black tracking-widest uppercase block mb-1">
-                      {txPage("SESIÓN EN PAUSA", "PAUSED SESSION")}
-                    </span>
-                    <h3 className="text-white text-lg font-black uppercase tracking-wide">
-                      {txPage("¿Reanudar Entrenamiento?", "Resume Session?")}
-                    </h3>
-                    
-                    <div className="my-4 bg-[#111620] border border-white/[0.07] rounded-2xl px-4 py-3 w-full text-start">
-                      <div className="flex justify-between items-center gap-2 border-b border-white/[0.06] pb-2 mb-2">
-                        <span className="text-[11.6px] text-white uppercase font-bold">{txPage("Formato WA", "WA Format")}</span>
-                        <span dir={!isEs ? "ltr" : undefined} className="text-xs font-black text-white">{activeDraft.format} · {activeDraft.distance} m</span>
-                      </div>
-                      <div className="flex justify-between items-center gap-2 border-b border-white/[0.06] pb-2 mb-2">
-                        <span className="text-[11.6px] text-white uppercase font-bold">{txPage("Puntuación", "Score")}</span>
-                        <span dir={!isEs ? "ltr" : undefined} className="text-xs font-black text-cyan-neon tabular-nums">{activeDraft.score} pts</span>
-                      </div>
-                      <div className="flex justify-between items-center gap-2 border-b border-white/[0.06] pb-2 mb-2">
-                        <span className="text-[11.6px] text-white uppercase font-bold">{txPage("Progreso", "Progress")}</span>
-                        <span className="text-xs font-black text-white tabular-nums">
-                          {(() => {
-                            const shotCount = activeDraft.ends.reduce((sum: number, e: any) => sum + e.arrows.filter((a: string) => a !== "").length, 0);
-                            const total = activeDraft.endsCount * activeDraft.arrowsPerEnd;
-                            return txPage(`${shotCount} / ${total} flechas`, `${shotCount} / ${total} arrows`);
-                          })()}
-                        </span>
-                      </div>
-                      <div className="flex justify-between items-center gap-2">
-                        <span className="text-[11.6px] text-white uppercase font-bold">{txPage("Guardado", "Saved")}</span>
-                        <span dir={!isEs ? "ltr" : undefined} className="text-[11.6px] text-white font-medium">
-                          {activeDraft.timestamp ? (
-                            (() => {
-                              const date = new Date(activeDraft.timestamp);
-                              return isNaN(date.getTime()) ? txPage("Fecha N/A", "Date N/A") : `${date.toLocaleDateString()} ${date.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`;
-                            })()
-                          ) : txPage("Fecha N/A", "Date N/A")}
-                        </span>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-white leading-relaxed px-2 [text-wrap:pretty]">
-                      {txPage(
-                        "Tienes una sesión en curso guardada. ¿Deseas continuar registrando tus flechas donde lo dejaste?",
-                        "You have an unfinished session saved. Would you like to continue scoring where you left off?"
-                      )}
-                    </p>
-
-                    <div className="mt-5 flex flex-col gap-2 w-full">
-                      <button
-                        onClick={() => resumeSession(activeDraft)}
-                        className="w-full h-11 bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer active:scale-95 transition flex items-center justify-center"
-                      >
-                        {txPage("Reanudar Entrenamiento", "Resume Session")}
-                      </button>
-                      <button
-                        onClick={() => setShowDiscardConfirm(true)}
-                        className="w-full h-11 bg-white hover:bg-neutral-200 border border-white text-black font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer active:scale-95 transition flex items-center justify-center"
-                      >
-                        {txPage("Descartar Borrador", "Discard Draft")}
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <span className="inline-block px-2.5 py-0.5 rounded-full bg-white text-black text-[11px] font-black tracking-widest uppercase mb-1.5">
-                      {txPage("CONFIRMACIÓN DE DESCARTE", "CONFIRM DISCARD")}
-                    </span>
-                    <h3 className="text-white text-lg font-black uppercase tracking-wide">
-                      {txPage("¿Descartar Borrador?", "Discard Draft?")}
-                    </h3>
-                    
-                    <p className="text-xs text-white leading-relaxed px-2 my-4 [text-wrap:pretty]">
-                      {txPage(
-                        "Esta acción es irreversible y se perderán los tiros registrados en esta sesión en pausa. ¿Estás seguro de continuar?",
-                        "This action cannot be undone and all arrows recorded in this paused session will be lost. Are you sure you want to continue?"
-                      )}
-                    </p>
-
-                    <div className="mt-2 flex flex-col gap-2 w-full">
-                      <button
-                        onClick={handleDiscardDraft}
-                        className="w-full h-11 bg-white hover:bg-neutral-200 border border-white text-black font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer active:scale-95 transition flex items-center justify-center"
-                      >
-                        {txPage("Sí, Descartar Permanentemente", "Yes, Discard Permanently")}
-                      </button>
-                      <button
-                        onClick={() => setShowDiscardConfirm(false)}
-                        className="w-full h-11 bg-[#111620] border border-white/[0.08] text-white font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer hover:text-white transition flex items-center justify-center"
-                      >
-                        {txPage("No, Volver Atrás", "No, Go Back")}
-                      </button>
-                    </div>
-                  </>
-                )}
               </div>
             </motion.div>
           </div>
@@ -2221,6 +2165,9 @@ export default function Home() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Top-layer OLED Confirm/Alert Dialog Host */}
+      <OledDialogHost />
     </div>
   );
 }

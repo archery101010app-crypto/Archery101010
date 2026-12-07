@@ -16,6 +16,8 @@ import {
 } from "@/lib/audio/waAudioSignals";
 import { triggerHaptic } from "@/lib/haptics";
 import { useWakeLock } from "@/lib/useWakeLock";
+import { registerModalDismiss } from "@/lib/navigation/backNavigation";
+import { showOledConfirm } from "@/lib/oledDialog";
 
 interface FloatingClockProps {
   arrowsPerEnd?: number;
@@ -107,23 +109,46 @@ export default function FloatingClock({ arrowsPerEnd = 3, onClockDisabledChange,
   // Last 30 seconds for standard ends (90s, 120s, 180s, 240s), or last 5 seconds for 20s alternating shots
   const getWarningThreshold = (totalShootSecs: number) => (totalShootSecs <= 30 ? 5 : 30);
 
-  // Load presets from localStorage on mount and adapt to arrowsPerEnd
+  // Load presets from localStorage on mount and adapt to arrowsPerEnd if no saved shoot time exists
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const savedPrep = localStorage.getItem("relojSegsEntrada");
-      const savedMode = localStorage.getItem("relojSoundMode") as WASoundMode;
-      const savedVoice = localStorage.getItem("relojVoice");
-      if (savedPrep) setPrepTime(Number(savedPrep));
-      // Sync default shootTime with the session's arrowsPerEnd (90s for 3 arrows, 180s for 6 arrows)
-      setShootTime(arrowsPerEnd === 6 ? 180 : 90);
-      if (savedMode && ["horn", "whistle", "mute"].includes(savedMode)) {
-        setSoundMode(savedMode);
-      }
-      if (savedVoice !== null) {
-        setEnableVoice(savedVoice === "true");
-      }
+      try {
+        const savedPrep = localStorage.getItem("relojSegsEntrada");
+        const savedShoot = localStorage.getItem("relojSegsTiro");
+        const savedMode = localStorage.getItem("relojSoundMode") as WASoundMode;
+        const savedVoice = localStorage.getItem("relojVoice");
+
+        const parsedPrep = savedPrep !== null ? Number(savedPrep) : NaN;
+        if (Number.isFinite(parsedPrep) && parsedPrep >= 5 && parsedPrep <= 30) {
+          setPrepTime(Math.round(parsedPrep));
+        }
+
+        const parsedShoot = savedShoot !== null ? Number(savedShoot) : NaN;
+        if (Number.isFinite(parsedShoot) && parsedShoot >= 10 && parsedShoot <= 300) {
+          setShootTime(Math.round(parsedShoot));
+        } else {
+          // Sync default shootTime with the session's arrowsPerEnd (90s for 3 arrows, 180s for 6 arrows)
+          setShootTime(arrowsPerEnd === 6 ? 180 : 90);
+        }
+
+        if (savedMode && ["horn", "whistle", "mute"].includes(savedMode)) {
+          setSoundMode(savedMode);
+        }
+        if (savedVoice !== null) {
+          setEnableVoice(savedVoice === "true");
+        }
+      } catch {}
     }
   }, [arrowsPerEnd]);
+
+  // Register Android back/edge-swipe dismissal while timer overlay is open
+  useEffect(() => {
+    if (!isOverlayOpen) return;
+    return registerModalDismiss(() => {
+      setIsOverlayOpen(false);
+      return true;
+    });
+  }, [isOverlayOpen]);
 
   // Allow opening the clock overlay from top scoring header button
   useEffect(() => {
@@ -347,6 +372,45 @@ export default function FloatingClock({ arrowsPerEnd = 3, onClockDisabledChange,
     setTimeLeft(prepTime);
   };
 
+  const handleRequestConfigure = async () => {
+    if (isActive) {
+      const confirmed = await showOledConfirm(
+        tx(
+          "El cronómetro está en marcha. ¿Deseas detenerlo para cambiar la configuración?",
+          "The timer is currently running. Stop it to change settings?"
+        ),
+        {
+          confirmLabel: tx("Detener y Configurar", "Stop & Configure"),
+          cancelLabel: tx("Seguir", "Keep Running")
+        }
+      );
+      if (!confirmed) return;
+    }
+    handleStop();
+  };
+
+  const adjustPrepTime = (delta: number) => {
+    triggerHaptic("tick");
+    setPrepTime((prev) => {
+      const next = Math.min(30, Math.max(5, prev + delta));
+      try {
+        localStorage.setItem("relojSegsEntrada", String(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const adjustShootTime = (delta: number) => {
+    triggerHaptic("tick");
+    setShootTime((prev) => {
+      const next = Math.min(300, Math.max(10, prev + delta));
+      try {
+        localStorage.setItem("relojSegsTiro", String(next));
+      } catch {}
+      return next;
+    });
+  };
+
   // Unmount cleanup: stop timer and cancel any active speechSynthesis countdown immediately
   useEffect(() => {
     return () => {
@@ -385,7 +449,7 @@ export default function FloatingClock({ arrowsPerEnd = 3, onClockDisabledChange,
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             id="clock_fs"
-            className="fixed inset-0 z-[9999] flex flex-col justify-between p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] overflow-y-auto transition-all duration-300 bg-black"
+            className="fixed inset-0 z-[9000] flex flex-col justify-between p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] overflow-y-auto transition-all duration-300 bg-black"
           >
             {/* Ambient Official Light Border when Active */}
             {(isActive || phase === "stop") && (
@@ -566,7 +630,7 @@ export default function FloatingClock({ arrowsPerEnd = 3, onClockDisabledChange,
                     <span className="min-w-0">{t("minimize")}</span>
                   </button>
                   <button
-                    onClick={handleStop}
+                    onClick={handleRequestConfigure}
                     className="min-h-[46px] h-11.5 px-2.5 sm:px-5 rounded-xl bg-neutral-800 border border-white/20 text-white font-extrabold text-[12.5px] sm:text-[13.8px] uppercase tracking-tight sm:tracking-wider flex items-center justify-center gap-1.5 text-center leading-tight sm:whitespace-nowrap cursor-pointer hover:bg-neutral-700 active:scale-95 transition min-w-0"
                   >
                     <Square size={15} className="shrink-0" />
@@ -612,6 +676,10 @@ export default function FloatingClock({ arrowsPerEnd = 3, onClockDisabledChange,
                             triggerHaptic("tick");
                             setPrepTime(preset.prep);
                             setShootTime(preset.shoot);
+                            try {
+                              localStorage.setItem("relojSegsEntrada", String(preset.prep));
+                              localStorage.setItem("relojSegsTiro", String(preset.shoot));
+                            } catch {}
                           }}
                           className={`p-2 rounded-xl border text-start transition cursor-pointer flex flex-col ${
                             preset.id === "WA_20" ? "col-span-2" : ""
@@ -707,34 +775,64 @@ export default function FloatingClock({ arrowsPerEnd = 3, onClockDisabledChange,
                   </div>
                 </div>
 
-                {/* Manual adjust input fields */}
+                {/* Manual adjust steppers (±5s prep, ±10s shoot) */}
                 <div className="grid grid-cols-2 gap-3 w-full">
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[12.8px] text-white text-center font-bold">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[12.8px] text-white text-center font-bold leading-tight break-words">
                       {t("prepSecs")}
                     </label>
-                    <input
-                      type="number"
-                      value={prepTime}
-                      onChange={(e) => setPrepTime(Math.max(5, Number(e.target.value)))}
-                      min="5"
-                      max="30"
-                      className="w-full bg-[#0D1017] border border-white/[0.12] text-white text-center text-lg font-black py-2 rounded-2xl outline-none focus:border-cyan-neon tabular-nums transition duration-200"
-                    />
+                    <div className="h-12 flex items-center bg-[#0D1017] border border-white/[0.12] rounded-2xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => adjustPrepTime(-5)}
+                        disabled={prepTime <= 5}
+                        aria-label={tx("Restar 5 segundos de preparación", "Subtract 5 prep seconds")}
+                        className="w-11 h-full flex items-center justify-center text-cyan-neon font-black text-xl cursor-pointer hover:bg-white/[0.06] active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition shrink-0"
+                      >
+                        −
+                      </button>
+                      <span className="flex-1 text-center text-white text-base font-black tabular-nums whitespace-nowrap">
+                        {prepTime} s
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => adjustPrepTime(5)}
+                        disabled={prepTime >= 30}
+                        aria-label={tx("Sumar 5 segundos de preparación", "Add 5 prep seconds")}
+                        className="w-11 h-full flex items-center justify-center text-cyan-neon font-black text-xl cursor-pointer hover:bg-white/[0.06] active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition shrink-0"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex flex-col gap-1">
-                    <label className="text-[12.8px] text-white text-center font-bold">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-[12.8px] text-white text-center font-bold leading-tight break-words">
                       {t("shootSecs")}
                     </label>
-                    <input
-                      type="number"
-                      value={shootTime}
-                      onChange={(e) => setShootTime(Math.max(10, Number(e.target.value)))}
-                      min="10"
-                      max="300"
-                      className="w-full bg-[#0D1017] border border-white/[0.12] text-white text-center text-lg font-black py-2 rounded-2xl outline-none focus:border-cyan-neon tabular-nums transition duration-200"
-                    />
+                    <div className="h-12 flex items-center bg-[#0D1017] border border-white/[0.12] rounded-2xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => adjustShootTime(-10)}
+                        disabled={shootTime <= 10}
+                        aria-label={tx("Restar 10 segundos de tiro", "Subtract 10 shoot seconds")}
+                        className="w-11 h-full flex items-center justify-center text-cyan-neon font-black text-xl cursor-pointer hover:bg-white/[0.06] active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition shrink-0"
+                      >
+                        −
+                      </button>
+                      <span className="flex-1 text-center text-white text-base font-black tabular-nums whitespace-nowrap">
+                        {shootTime} s
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => adjustShootTime(10)}
+                        disabled={shootTime >= 300}
+                        aria-label={tx("Sumar 10 segundos de tiro", "Add 10 shoot seconds")}
+                        className="w-11 h-full flex items-center justify-center text-cyan-neon font-black text-xl cursor-pointer hover:bg-white/[0.06] active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition shrink-0"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
                 </div>
 

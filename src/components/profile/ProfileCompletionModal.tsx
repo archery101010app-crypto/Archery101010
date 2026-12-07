@@ -11,13 +11,14 @@ import {
   generateUniqueClubInviteCode
 } from "@/lib/authService";
 import { motion } from "framer-motion";
-import { AlertCircle, User, X, ArrowLeft } from "lucide-react";
+import { AlertCircle, ChevronDown, User, X, ArrowLeft } from "lucide-react";
 import { COUNTRIES, COUNTRIES_MAP, getLocalizedCountryName } from "@/lib/countries";
 import {
   UnitSystem,
   getLocalISODate,
   parseLocaleDecimal,
   getDefaultUnitSystemForCountry,
+  formatShootingDistance,
   cmToFeetInches,
   feetInchesToCm,
   kgToLbs,
@@ -354,12 +355,10 @@ export default function ProfileCompletionModal({
   const requiredMinAge =
     registerAsCoach || isExistingCoach ? 18 : getMinimumConsentAge(country);
 
-  const distanceOptions = [
-    { meters: 18, label: "18m" },
-    { meters: 30, label: "30m" },
-    { meters: 50, label: "50m" },
-    { meters: 70, label: "70m" }
-  ];
+  const distanceOptions = [18, 30, 50, 70].map((meters) => ({
+    meters,
+    label: formatShootingDistance(meters, unitSystem)
+  }));
 
   return (
     <div className="fixed inset-0 z-[99999] bg-black/95 backdrop-blur-md flex items-center justify-center p-4 overflow-hidden overscroll-contain">
@@ -417,46 +416,26 @@ export default function ProfileCompletionModal({
         )}
 
         <form onSubmit={handleSave} aria-labelledby={`${baseId}-heading`} className="flex flex-col gap-3 mt-1">
-          <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-            <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-              <label htmlFor={`${baseId}-fullname`} className={`text-[11px] text-white uppercase font-bold tracking-wider${!isEs ? " break-words leading-tight" : ""}`}>
-                {t("fullName")} *
-              </label>
-              <input
-                id={`${baseId}-fullname`}
-                name="fullName"
-                type="text"
-                autoComplete="name"
-                maxLength={100}
-                required
-                value={fullName}
-                onChange={(e) => {
-                  setFullName(e.target.value);
-                  if (error) setError("");
-                }}
-                placeholder=""
-                className="w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
-              />
-            </div>
-            <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-              <label htmlFor={`${baseId}-nickname`} className="text-[11px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                {t("nickname")}
-              </label>
-              <input
-                id={`${baseId}-nickname`}
-                name="nickname"
-                type="text"
-                autoComplete="nickname"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                maxLength={50}
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                placeholder={tx("Opcional", "Optional")}
-                className="w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
-              />
-            </div>
+          {/* Essential 5 Required Fields */}
+          <div className="flex flex-col gap-1 min-w-0">
+            <label htmlFor={`${baseId}-fullname`} className={`text-[11px] text-white uppercase font-bold tracking-wider${!isEs ? " break-words leading-tight" : ""}`}>
+              {t("fullName")} *
+            </label>
+            <input
+              id={`${baseId}-fullname`}
+              name="fullName"
+              type="text"
+              autoComplete="name"
+              maxLength={100}
+              required
+              value={fullName}
+              onChange={(e) => {
+                setFullName(e.target.value);
+                if (error) setError("");
+              }}
+              placeholder=""
+              className="w-full min-h-[42px] bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
+            />
           </div>
 
           <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
@@ -479,7 +458,7 @@ export default function ProfileCompletionModal({
                   if (birthDateInvalid) setBirthDateInvalid(false);
                   if (error) setError("");
                 }}
-                className="min-w-0 w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-2.5 py-2.5 rounded-xl outline-none transition-all duration-200 uppercase [color-scheme:dark] tabular-nums"
+                className="min-w-0 w-full min-h-[42px] bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-2.5 py-2.5 rounded-xl outline-none transition-all duration-200 uppercase [color-scheme:dark] tabular-nums"
               />
             </div>
             <div className="flex flex-col gap-1 min-w-0">
@@ -499,7 +478,7 @@ export default function ProfileCompletionModal({
                   if (error) setError("");
                 }}
                 placeholder={tx("Ej. San José", "e.g. Seoul")}
-                className="w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
+                className="w-full min-h-[42px] bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
               />
             </div>
           </div>
@@ -515,7 +494,7 @@ export default function ProfileCompletionModal({
                 autoComplete="country"
                 value={country}
                 onChange={(e) => handleCountryChange(e.target.value)}
-                className="w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-2.5 py-2.5 rounded-xl outline-none transition-all duration-200 [color-scheme:dark]"
+                className="w-full min-h-[42px] bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-2.5 py-2.5 rounded-xl outline-none transition-all duration-200 [color-scheme:dark]"
               >
                 {COUNTRIES.map((c) => (
                   <option key={c.code} value={c.code} className="bg-black text-white">
@@ -534,47 +513,12 @@ export default function ProfileCompletionModal({
                 name="gender"
                 value={gender}
                 onChange={(e) => setGender(e.target.value)}
-                className="w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-2.5 py-2.5 rounded-xl outline-none transition-all duration-200 [color-scheme:dark]"
+                className="w-full min-h-[42px] bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white text-xs px-2.5 py-2.5 rounded-xl outline-none transition-all duration-200 [color-scheme:dark]"
               >
                 <option value="M" className="bg-black text-white">{t("genderM")}</option>
                 <option value="F" className="bg-black text-white">{t("genderF")}</option>
                 <option value="O" className="bg-black text-white">{t("genderO")}</option>
               </select>
-            </div>
-          </div>
-
-          <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-            <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-              <label htmlFor={`${baseId}-phone`} className="text-[11px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                {t("phoneMessagingLabel")}
-              </label>
-              <input
-                id={`${baseId}-phone`}
-                name="phoneMessaging"
-                type="tel"
-                inputMode="tel"
-                dir="ltr"
-                value={phoneMessaging}
-                onChange={(e) => setPhoneMessaging(e.target.value)}
-                placeholder={`${COUNTRIES_MAP[country]?.dialCode || "+506"} 88888888`}
-                className="w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none tabular-nums transition-all duration-200 caret-cyan-neon"
-              />
-            </div>
-            <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-              <label htmlFor={`${baseId}-club`} className="text-[11px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                {tx("Club (Opcional)", "Club (Optional)")}
-              </label>
-              <input
-                id={`${baseId}-club`}
-                name="clubName"
-                type="text"
-                autoComplete="organization"
-                maxLength={100}
-                value={clubName}
-                onChange={(e) => setClubName(e.target.value)}
-                placeholder={tx("Opcional", "Optional")}
-                className="w-full bg-[#0D0F12] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
-              />
             </div>
           </div>
 
@@ -584,7 +528,7 @@ export default function ProfileCompletionModal({
               <button
                 type="button"
                 onClick={() => setRegisterAsCoach(false)}
-                className={`h-9 rounded-xl border text-xs font-black uppercase tracking-wide transition cursor-pointer ${
+                className={`min-h-[40px] rounded-xl border text-xs font-black uppercase tracking-wide transition cursor-pointer ${
                   !registerAsCoach
                     ? "bg-cyan-neon text-black border-cyan-neon"
                     : "bg-[#0D0F12] text-white border-white/10 hover:border-white/25"
@@ -595,7 +539,7 @@ export default function ProfileCompletionModal({
               <button
                 type="button"
                 onClick={() => setRegisterAsCoach(true)}
-                className={`h-9 rounded-xl border text-xs font-black uppercase tracking-wide transition cursor-pointer ${
+                className={`min-h-[40px] rounded-xl border text-xs font-black uppercase tracking-wide transition cursor-pointer ${
                   registerAsCoach
                     ? "bg-cyan-neon text-black border-cyan-neon"
                     : "bg-[#0D0F12] text-white border-white/10 hover:border-white/25"
@@ -606,195 +550,269 @@ export default function ProfileCompletionModal({
             </div>
           )}
 
-          {/* Unit System & Personal Biometrics (Height / Weight) */}
-          <div className="bg-[#0D1017] border border-white/[0.08] rounded-2xl p-3 flex flex-col gap-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10.5px] font-black uppercase tracking-wider text-white">
-                {t("unitSystemLabel")}
+          {/* Optional Physical, Club & Bow Details Collapsible Disclosure */}
+          <details className="bg-[#0D1017] border border-white/[0.10] rounded-2xl p-3 group">
+            <summary className="list-none [&::-webkit-details-marker]:hidden flex items-center justify-between gap-2 cursor-pointer select-none min-h-[32px]">
+              <span className="text-[12px] font-extrabold text-white leading-snug break-words">
+                {tx(
+                  "Datos opcionales (puedes llenarlos luego)",
+                  "Optional details (you can fill these later)"
+                )}
               </span>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleManualUnitSwitch("metric")}
-                  className={`h-7 px-2.5 rounded-lg border text-[11px] font-black transition cursor-pointer ${
-                    unitSystem === "metric"
-                      ? "bg-cyan-neon text-black border-cyan-neon"
-                      : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
-                  }`}
-                >
-                  {tx("Métrico", "Metric")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleManualUnitSwitch("imperial")}
-                  className={`h-7 px-2.5 rounded-lg border text-[11px] font-black transition cursor-pointer ${
-                    unitSystem === "imperial"
-                      ? "bg-cyan-neon text-black border-cyan-neon"
-                      : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
-                  }`}
-                >
-                  {tx("Imperial", "Imperial")}
-                </button>
-              </div>
-            </div>
+              <ChevronDown
+                size={16}
+                aria-hidden="true"
+                className="text-cyan-neon shrink-0 transition-transform duration-200 group-open:rotate-180"
+              />
+            </summary>
 
-            {/* Height & Weight according to UnitSystem */}
-            {unitSystem === "imperial" ? (
-              <div className="grid grid-cols-3 gap-2">
-                <div className="flex flex-col gap-1">
-                  <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                    {t("heightImperialFeet")}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={heightFtRaw}
-                    onChange={(e) => setHeightFtRaw(e.target.value)}
-                    placeholder="5"
-                    className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                    {t("heightImperialInches")}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={heightInRaw}
-                    onChange={(e) => setHeightInRaw(e.target.value)}
-                    placeholder="9"
-                    className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                    {t("weightImperialLbs")}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={weightLbsRaw}
-                    onChange={(e) => setWeightLbsRaw(e.target.value)}
-                    placeholder="158"
-                    className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className={`grid grid-cols-2 gap-2${!isEs ? " items-end" : ""}`}>
+            <div className="flex flex-col gap-3 pt-3 mt-2.5 border-t border-white/[0.08]">
+              <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
                 <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-                  <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                    {t("height")}
+                  <label htmlFor={`${baseId}-nickname`} className="text-[11px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                    {t("nickname")}
                   </label>
                   <input
+                    id={`${baseId}-nickname`}
+                    name="nickname"
                     type="text"
-                    inputMode="decimal"
-                    value={heightCmRaw}
-                    onChange={(e) => setHeightCmRaw(e.target.value)}
-                    placeholder="175"
-                    className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                    autoComplete="nickname"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    maxLength={50}
+                    value={nickname}
+                    onChange={(e) => setNickname(e.target.value)}
+                    placeholder={tx("Opcional", "Optional")}
+                    className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
                   />
                 </div>
                 <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-                  <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                    {t("weight")}
+                  <label htmlFor={`${baseId}-club`} className="text-[11px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                    {tx("Club (Opcional)", "Club (Optional)")}
                   </label>
                   <input
+                    id={`${baseId}-club`}
+                    name="clubName"
                     type="text"
-                    inputMode="decimal"
-                    value={weightKgRaw}
-                    onChange={(e) => setWeightKgRaw(e.target.value)}
-                    placeholder={tx("70,5", "70.5")}
-                    className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                    autoComplete="organization"
+                    maxLength={100}
+                    value={clubName}
+                    onChange={(e) => setClubName(e.target.value)}
+                    placeholder={tx("Opcional", "Optional")}
+                    className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none transition-all duration-200 caret-cyan-neon"
                   />
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* Bow Configuration Only */}
-          <div className="bg-[#0D1017] border border-white/[0.08] rounded-2xl p-3 flex flex-col gap-2.5">
-            <span className="text-[10.5px] font-black uppercase tracking-wider text-white">
-              {t("bowConfig")}
-            </span>
-
-            {/* Bow Type & Default Distance */}
-            <div className="grid grid-cols-3 gap-1.5">
-              {(["Recurve", "Compound", "Barebow"] as const).map((bType) => {
-                const label =
-                  bType === "Recurve"
-                    ? t("bowRecurve")
-                    : bType === "Compound"
-                    ? t("bowCompound")
-                    : t("bowBarebow");
-                return (
-                  <button
-                    key={bType}
-                    type="button"
-                    onClick={() => handleBowTypeChange(bType)}
-                    className={`h-8 px-1 rounded-lg border text-[11px] font-black uppercase break-words leading-tight transition cursor-pointer ${
-                      bowType === bType
-                        ? "bg-cyan-neon text-black border-cyan-neon"
-                        : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-4 gap-1.5">
-              {distanceOptions.map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => {
-                    setManualDistanceOverride(true);
-                    setDefaultDistance(opt.meters);
-                  }}
-                  className={`h-8 rounded-lg border text-[11px] font-black tabular-nums transition cursor-pointer ${
-                    defaultDistance === opt.meters
-                      ? "bg-cyan-neon text-black border-cyan-neon"
-                      : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Poundage & Draw Length */}
-            <div className={`grid grid-cols-2 gap-2${!isEs ? " items-end" : ""}`}>
-              <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-                <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                  {t("poundage")}
+              <div className="flex flex-col gap-1 min-w-0">
+                <label htmlFor={`${baseId}-phone`} className="text-[11px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                  {t("phoneMessagingLabel")}
                 </label>
                 <input
-                  type="text"
-                  inputMode="decimal"
-                  value={poundageRaw}
-                  onChange={(e) => setPoundageRaw(e.target.value)}
-                  placeholder={tx("Ej. 38,5", "e.g. 38.5")}
-                  className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                  id={`${baseId}-phone`}
+                  name="phoneMessaging"
+                  type="tel"
+                  inputMode="tel"
+                  dir="ltr"
+                  value={phoneMessaging}
+                  onChange={(e) => setPhoneMessaging(e.target.value)}
+                  placeholder={`${COUNTRIES_MAP[country]?.dialCode || "+506"} 88888888`}
+                  className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-3 py-2.5 rounded-xl outline-none tabular-nums transition-all duration-200 caret-cyan-neon"
                 />
               </div>
-              <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
-                <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
-                  {tx("Apertura (in)", "Draw length (in)")}
-                </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={drawLengthRaw}
-                  onChange={(e) => setDrawLengthRaw(e.target.value)}
-                  placeholder={tx("Ej. 28,5", "e.g. 28.5")}
-                  className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
-                />
+
+              {/* Unit System & Personal Biometrics (Height / Weight) */}
+              <div className="bg-[#090C12] border border-white/[0.08] rounded-xl p-3 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-black uppercase tracking-wider text-white">
+                    {t("unitSystemLabel")}
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleManualUnitSwitch("metric")}
+                      className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-black transition cursor-pointer ${
+                        unitSystem === "metric"
+                          ? "bg-cyan-neon text-black border-cyan-neon"
+                          : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
+                      }`}
+                    >
+                      {tx("Métrico", "Metric")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleManualUnitSwitch("imperial")}
+                      className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-black transition cursor-pointer ${
+                        unitSystem === "imperial"
+                          ? "bg-cyan-neon text-black border-cyan-neon"
+                          : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
+                      }`}
+                    >
+                      {tx("Imperial", "Imperial")}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Height & Weight according to UnitSystem */}
+                {unitSystem === "imperial" ? (
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                        {t("heightImperialFeet")}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={heightFtRaw}
+                        onChange={(e) => setHeightFtRaw(e.target.value)}
+                        placeholder="5"
+                        className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                        {t("heightImperialInches")}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={heightInRaw}
+                        onChange={(e) => setHeightInRaw(e.target.value)}
+                        placeholder="9"
+                        className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                        {t("weightImperialLbs")}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={weightLbsRaw}
+                        onChange={(e) => setWeightLbsRaw(e.target.value)}
+                        placeholder="158"
+                        className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className={`grid grid-cols-2 gap-2${!isEs ? " items-end" : ""}`}>
+                    <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
+                      <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                        {t("height")}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={heightCmRaw}
+                        onChange={(e) => setHeightCmRaw(e.target.value)}
+                        placeholder="175"
+                        className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                      />
+                    </div>
+                    <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
+                      <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                        {t("weight")}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={weightKgRaw}
+                        onChange={(e) => setWeightKgRaw(e.target.value)}
+                        placeholder={tx("70,5", "70.5")}
+                        className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Bow Configuration */}
+              <div className="bg-[#090C12] border border-white/[0.08] rounded-xl p-3 flex flex-col gap-2.5">
+                <span className="text-[10.5px] font-black uppercase tracking-wider text-white">
+                  {t("bowConfig")}
+                </span>
+
+                {/* Bow Type & Default Distance */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(["Recurve", "Compound", "Barebow"] as const).map((bType) => {
+                    const label =
+                      bType === "Recurve"
+                        ? t("bowRecurve")
+                        : bType === "Compound"
+                        ? t("bowCompound")
+                        : t("bowBarebow");
+                    return (
+                      <button
+                        key={bType}
+                        type="button"
+                        onClick={() => handleBowTypeChange(bType)}
+                        className={`min-h-[34px] px-1 rounded-lg border text-[11px] font-black uppercase break-words leading-tight transition cursor-pointer ${
+                          bowType === bType
+                            ? "bg-cyan-neon text-black border-cyan-neon"
+                            : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {distanceOptions.map((opt) => (
+                    <button
+                      key={opt.meters}
+                      type="button"
+                      onClick={() => {
+                        setManualDistanceOverride(true);
+                        setDefaultDistance(opt.meters);
+                      }}
+                      className={`min-h-[34px] rounded-lg border text-[11px] font-black tabular-nums transition cursor-pointer ${
+                        defaultDistance === opt.meters
+                          ? "bg-cyan-neon text-black border-cyan-neon"
+                          : "bg-[#090B0F] text-white border-white/10 hover:border-white/25"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Poundage & Draw Length */}
+                <div className={`grid grid-cols-2 gap-2${!isEs ? " items-end" : ""}`}>
+                  <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
+                    <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                      {t("poundage")}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={poundageRaw}
+                      onChange={(e) => setPoundageRaw(e.target.value)}
+                      placeholder={tx("Ej. 38,5", "e.g. 38.5")}
+                      className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                    />
+                  </div>
+                  <div className={`flex flex-col gap-1${!isEs ? " min-w-0" : ""}`}>
+                    <label className="text-[10.5px] text-white uppercase font-bold tracking-wider break-words leading-tight">
+                      {tx("Apertura (in)", "Draw length (in)")}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={drawLengthRaw}
+                      onChange={(e) => setDrawLengthRaw(e.target.value)}
+                      placeholder={tx("Ej. 28,5", "e.g. 28.5")}
+                      className="w-full bg-[#090B0F] border border-white/10 focus:border-cyan-neon text-white placeholder-white/30 text-xs px-2.5 py-2 rounded-lg outline-none tabular-nums transition"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          </details>
 
           <button
             type="submit"

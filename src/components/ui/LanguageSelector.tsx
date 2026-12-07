@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Globe, Check, ChevronDown, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useLanguage, SUPPORTED_LANGUAGES } from "@/lib/contexts/LanguageContext";
+import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 
 interface LanguageSelectorProps {
   variant?: "pill" | "card";
@@ -13,6 +14,21 @@ export default function LanguageSelector({ variant = "pill" }: LanguageSelectorP
   const { language, setLanguage, t, tx } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   const isEs = language === "es";
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unregisterBack = registerModalDismiss(() => setIsOpen(false));
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      unregisterBack();
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isOpen]);
 
   const currentOption =
     SUPPORTED_LANGUAGES.find((l) => l.code.toLowerCase() === language.toLowerCase()) ||

@@ -1,13 +1,14 @@
 "use client";
 
 import React, { useEffect, useId, useRef, useState } from "react";
-import { Activity, RotateCcw, Watch, X } from "lucide-react";
+import { Activity, ChevronDown, RotateCcw, Unlink, Watch, X } from "lucide-react";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 import {
   CloudWatchPairingStatus,
   WatchConnectionStatus,
   approveWatchLinkCode,
+  disconnectWatchClientPairingCode,
   ensurePhoneWatchPairingReady,
   getOrCreatePhoneWatchPairingCode,
   refreshPhoneWatchPairingWindow,
@@ -50,11 +51,16 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
   const [status, setStatus] = useState<BleHeartRateStatus>(() => getBleHeartRateStatus());
   const [tappedUnsupported, setTappedUnsupported] = useState(false);
   const [isSyncingWatch, setIsSyncingWatch] = useState(false);
+  const [isUnlinkingWatch, setIsUnlinkingWatch] = useState(false);
   const [watchCodeInput, setWatchCodeInput] = useState("");
   const [isApprovingWatchCode, setIsApprovingWatchCode] = useState(false);
+  const approvingWatchCodeRef = useRef(false);
+  const lastAutoSubmittedCodeRef = useRef("");
+  const watchCodeInputRef = useRef<HTMLInputElement | null>(null);
   const [watchLinkFeedback, setWatchLinkFeedback] = useState<{
     kind: "idle" | "sent" | "error";
     text: string;
+    errorCode?: string;
   }>({ kind: "idle", text: "" });
   const [watchConnStatus, setWatchConnStatus] = useState<WatchConnectionStatus>({
     isNativeAndroid: false,
@@ -245,16 +251,49 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
       });
   };
 
-  const handleApproveWatchCodeSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const clean = watchCodeInput.replace(/\D/g, "").slice(0, 3);
-    if (clean.length !== 3 || isApprovingWatchCode) return;
+  const handleUnlinkWatchClick = async () => {
+    if (isUnlinkingWatch) return;
+    setIsUnlinkingWatch(true);
+    try {
+      disconnectBleHeartRateDevice(true);
+      const uid = userUid || auth.currentUser?.uid || "";
+      if (uid) {
+        await getOrCreatePhoneWatchPairingCode(uid, true).catch(() => {
+          try {
+            localStorage.removeItem(`archery_watch_pairing_code_${uid}`);
+            localStorage.removeItem(`archery_watch_session_token_${uid}`);
+          } catch {}
+        });
+      } else {
+        disconnectWatchClientPairingCode();
+      }
+      setWatchCodeInput("");
+      lastAutoSubmittedCodeRef.current = "";
+      setWatchLinkFeedback({
+        kind: "sent",
+        text: tx(
+          "Reloj desvinculado. Puedes vincular otro código cuando quieras.",
+          "Watch unlinked. You can link a new code anytime."
+        )
+      });
+      setEvalNowMs(Date.now());
+    } finally {
+      setIsUnlinkingWatch(false);
+    }
+  };
+
+  const submitWatchCode = async (rawDigits: string) => {
+    const clean = rawDigits.replace(/\D/g, "").slice(0, 3);
+    if (clean.length !== 3 || approvingWatchCodeRef.current) return;
+    approvingWatchCodeRef.current = true;
     setIsApprovingWatchCode(true);
     setWatchLinkFeedback({ kind: "idle", text: "" });
     const res = await approveWatchLinkCode(clean, userUid || auth.currentUser?.uid);
+    approvingWatchCodeRef.current = false;
     setIsApprovingWatchCode(false);
     if (res.ok) {
       setWatchCodeInput("");
+      lastAutoSubmittedCodeRef.current = "";
       setWatchLinkFeedback({
         kind: "sent",
         text: tx("¡Listo! Confirmando conexión con tu reloj", "Sent! Confirming connection with your watch")
@@ -263,19 +302,67 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
     } else if (res.errorCode === "AUTH_REQUIRED") {
       setWatchLinkFeedback({
         kind: "error",
+        errorCode: res.errorCode,
         text: tx("Inicia sesión para vincular tu reloj.", "Sign in to link your watch.")
       });
-    } else if (res.errorCode === "EXPIRED" || res.errorCode === "ALREADY_USED") {
+    } else if (res.errorCode === "EXPIRED") {
       setWatchLinkFeedback({
         kind: "error",
-        text: tx("Código expirado. Toca «Nuevo código» en tu reloj.", "Code expired. Tap «New code» on your watch.")
+        errorCode: res.errorCode,
+        text: tx(
+          "Código expirado. Toca «Nuevo código» en tu reloj y escríbelo de nuevo.",
+          "Code expired. Tap «New code» on your watch and enter it again."
+        )
+      });
+    } else if (res.errorCode === "ALREADY_USED") {
+      setWatchLinkFeedback({
+        kind: "error",
+        errorCode: res.errorCode,
+        text: tx(
+          "Este código ya fue usado. Genera uno nuevo en tu reloj.",
+          "This code was already used. Generate a new one on your watch."
+        )
+      });
+    } else if (res.errorCode === "NOT_FOUND") {
+      setWatchLinkFeedback({
+        kind: "error",
+        errorCode: res.errorCode,
+        text: tx(
+          "Código no encontrado. Verifica los 3 dígitos en tu reloj.",
+          "Code not found. Verify the 3 digits on your watch."
+        )
       });
     } else {
       setWatchLinkFeedback({
         kind: "error",
-        text: tx("Código no encontrado. Verifica los 3 dígitos en tu reloj.", "Code not found. Check the 3 digits on your watch.")
+        errorCode: res.errorCode || "NETWORK_ERROR",
+        text: tx(
+          "No se pudo conectar. Revisa tu conexión a internet y reintenta.",
+          "Could not connect. Check your internet connection and retry."
+        )
       });
     }
+  };
+
+  const handleApproveWatchCodeSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    await submitWatchCode(watchCodeInput);
+  };
+
+  const handleRetryWatchCode = () => {
+    if (
+      watchLinkFeedback.errorCode === "EXPIRED" ||
+      watchLinkFeedback.errorCode === "ALREADY_USED" ||
+      watchCodeInput.length !== 3
+    ) {
+      setWatchCodeInput("");
+      lastAutoSubmittedCodeRef.current = "";
+      setWatchLinkFeedback({ kind: "idle", text: "" });
+      watchCodeInputRef.current?.focus();
+      return;
+    }
+    lastAutoSubmittedCodeRef.current = watchCodeInput;
+    submitWatchCode(watchCodeInput);
   };
 
   const nowMs = evalNowMs;
@@ -343,6 +430,30 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
         text: tx("Midiendo pulso", "Measuring pulse")
       };
     }
+    if (status.errorCode === "WEAR_APP_REQUIRED") {
+      return {
+        dotColor: "bg-[#FFE500]",
+        text: tx("Abre la app en tu reloj", "Open app on your watch")
+      };
+    }
+    if (status.errorCode === "CONNECT_FAILED") {
+      return {
+        dotColor: "bg-[#FF1E1E]",
+        text: tx("Error al conectar sensor", "Sensor connection failed")
+      };
+    }
+    if (status.errorCode === "NATIVE_SCAN_FAILED") {
+      return {
+        dotColor: "bg-[#FF1E1E]",
+        text: tx("Error al buscar Bluetooth", "Bluetooth scan failed")
+      };
+    }
+    if (status.errorCode === "BLE_UNSUPPORTED") {
+      return {
+        dotColor: "bg-[#FFE500]",
+        text: tx("Bluetooth no disponible", "Bluetooth unavailable")
+      };
+    }
     if (status.errorCode === "WEAR_HR_PERMISSION_DENIED") {
       return {
         dotColor: "bg-[#FF1E1E]",
@@ -403,6 +514,73 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
       return;
     }
     startBleHeartRateScanOrRequest();
+  };
+
+  const actionableBleError: {
+    message: string;
+    retryLabel: string;
+    retryAction: "sync" | "connect" | "scan" | "focus_watch";
+  } | null = (() => {
+    if (isConnected) return null;
+    if (status.errorCode === "WEAR_APP_REQUIRED") {
+      return {
+        message: tx(
+          "Abre la app ARCHERY 101010 en tu reloj inteligente para recibir pulso en vivo.",
+          "Open the ARCHERY 101010 app on your smartwatch to receive live pulse."
+        ),
+        retryLabel: tx("Reintentar", "Retry"),
+        retryAction: "sync"
+      };
+    }
+    if (status.errorCode === "CONNECT_FAILED") {
+      return {
+        message: tx(
+          "No se pudo conectar al sensor. Acércalo al teléfono y reintenta.",
+          "Could not connect to the sensor. Bring it closer to your phone and retry."
+        ),
+        retryLabel: tx("Reintentar", "Retry"),
+        retryAction: "connect"
+      };
+    }
+    if (status.errorCode === "NATIVE_SCAN_FAILED") {
+      return {
+        message: tx(
+          "Error al buscar sensores Bluetooth. Enciende el Bluetooth y reintenta.",
+          "Bluetooth scan failed. Turn on Bluetooth and try again."
+        ),
+        retryLabel: tx("Reintentar", "Retry"),
+        retryAction: "scan"
+      };
+    }
+    if (status.errorCode === "BLE_UNSUPPORTED" || (!status.supported && tappedUnsupported)) {
+      return {
+        message: tx(
+          "Bluetooth directo no está disponible aquí. Usa la app de Android o vincula tu reloj con los 3 dígitos.",
+          "Direct Bluetooth is not available here. Use the Android app or link your watch with the 3-digit code."
+        ),
+        retryLabel: tx("Usar código", "Use code"),
+        retryAction: "focus_watch"
+      };
+    }
+    return null;
+  })();
+
+  const handleActionableBleRetry = () => {
+    if (!actionableBleError) return;
+    if (actionableBleError.retryAction === "sync") {
+      handleSyncWatchPulseClick();
+    } else if (actionableBleError.retryAction === "connect") {
+      if (status.deviceId && status.source === "ble") {
+        connectBleHeartRateDevice(status.deviceId, status.deviceName);
+      } else {
+        handleScanOrPairClick();
+      }
+    } else if (actionableBleError.retryAction === "scan") {
+      handleScanOrPairClick();
+    } else {
+      setTappedUnsupported(false);
+      watchCodeInputRef.current?.focus();
+    }
   };
 
   return (
@@ -594,6 +772,7 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
 
               <div className="flex items-center gap-2">
                 <input
+                  ref={watchCodeInputRef}
                   type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
@@ -605,9 +784,15 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
                     if (watchLinkFeedback.kind !== "idle") {
                       setWatchLinkFeedback({ kind: "idle", text: "" });
                     }
+                    if (next.length < 3) {
+                      lastAutoSubmittedCodeRef.current = "";
+                    } else if (next.length === 3 && next !== lastAutoSubmittedCodeRef.current) {
+                      lastAutoSubmittedCodeRef.current = next;
+                      submitWatchCode(next);
+                    }
                   }}
                   placeholder="000"
-                  aria-label={tx("Código de 3 dígitos de tu reloj", "3-digit code from your watch")}
+                  aria-label={tx("Escribe los 3 dígitos de tu reloj", "Enter the 3 digits from your watch")}
                   dir="ltr"
                   className="w-[108px] h-[44px] rounded-[13px] bg-[#0B0F17] border border-white/[0.16] focus:border-[#00A8F3] text-center font-sans text-[22px] font-extrabold tracking-[0.26em] text-[#FFE500] placeholder:text-white/25 tabular-nums outline-none transition shrink-0"
                 />
@@ -622,49 +807,107 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
                 </button>
               </div>
 
-              {watchLinkFeedback.kind !== "idle" && !isWatchReachable && (
+              {watchLinkFeedback.kind !== "idle" &&
+                (!isWatchReachable || watchLinkFeedback.kind === "error") && (
                 <div
-                  role="status"
-                  className={`text-[11.5px] font-semibold leading-snug flex items-center gap-1.5 ${
-                    watchLinkFeedback.kind === "sent" ? "text-[#00A8F3]" : "text-[#FF6B6B]"
+                  role={watchLinkFeedback.kind === "error" ? "alert" : "status"}
+                  className={`rounded-[12px] px-2.5 py-2 border flex items-center justify-between gap-2 text-[11.5px] font-semibold leading-snug ${
+                    watchLinkFeedback.kind === "sent"
+                      ? "bg-[#061522] border-[#00A8F3]/40 text-white"
+                      : "bg-[#151205] border-[#FFE500]/55 text-white"
                   }`}
                 >
-                  <span
-                    className={`w-[6px] h-[6px] rounded-full shrink-0 ${
-                      watchLinkFeedback.kind === "sent" ? "bg-[#00A8F3]" : "bg-[#FF1E1E]"
-                    }`}
-                  />
-                  <span>{watchLinkFeedback.text}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`w-[6px] h-[6px] rounded-full shrink-0 ${
+                        watchLinkFeedback.kind === "sent" ? "bg-[#00A8F3]" : "bg-[#FFE500]"
+                      }`}
+                    />
+                    <span className="break-words leading-snug">{watchLinkFeedback.text}</span>
+                  </div>
+                  {watchLinkFeedback.kind === "error" && (
+                    <button
+                      type="button"
+                      onClick={handleRetryWatchCode}
+                      className="min-h-[32px] px-2.5 rounded-[8px] bg-white text-black text-[10.5px] font-black uppercase tracking-[0.04em] shrink-0 cursor-pointer active:scale-95 transition"
+                    >
+                      {tx("Reintentar", "Retry")}
+                    </button>
+                  )}
                 </div>
               )}
 
               {cloudStatus.pairingCode && (
-                <div className="pt-2 border-t border-white/[0.07] flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-[10.5px] font-semibold text-[#94A3B8] leading-tight">
-                      {tx("Código del celular:", "Phone code:")}
-                    </span>
-                    <span
-                      dir="ltr"
-                      className="text-[13.5px] font-extrabold tracking-[0.16em] text-white tabular-nums leading-none"
+                <details className="pt-2 border-t border-white/[0.07] group">
+                  <summary className="list-none [&::-webkit-details-marker]:hidden flex items-center justify-between gap-2 text-[11.5px] font-bold text-[#CBD5E1] hover:text-white cursor-pointer select-none py-0.5">
+                    <span>{tx("¿Vincular desde el reloj?", "Linking from your watch?")}</span>
+                    <ChevronDown
+                      size={14}
+                      aria-hidden="true"
+                      className="shrink-0 text-white/80 transition-transform duration-200 group-open:rotate-180"
+                    />
+                  </summary>
+                  <div className="mt-2 bg-[#0B0F17] border border-white/[0.10] rounded-[12px] px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[11px] font-semibold text-[#CBD5E1] leading-tight">
+                        {tx("Código del celular:", "Phone code:")}
+                      </span>
+                      <span
+                        dir="ltr"
+                        className="text-[15px] font-extrabold tracking-[0.18em] text-white tabular-nums leading-none"
+                      >
+                        {cloudStatus.pairingCode}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isWatchSyncInFlight}
+                      onClick={handleRefreshPairingCodeClick}
+                      className="min-h-[34px] px-2.5 rounded-[9px] bg-[#141925] border border-white/[0.18] text-white text-[10.5px] font-bold uppercase tracking-[0.05em] inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-white/10 transition disabled:opacity-60"
                     >
-                      {cloudStatus.pairingCode}
-                    </span>
+                      <RotateCcw size={11} aria-hidden="true" />
+                      <span>{tx("Nuevo", "New")}</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={isWatchSyncInFlight}
-                    onClick={handleRefreshPairingCodeClick}
-                    className="min-h-[26px] px-2 rounded-[8px] bg-[#10141E] border border-white/[0.12] text-[#CBD5E1] text-[10px] font-bold uppercase tracking-[0.05em] inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-white/10 transition disabled:opacity-60"
-                  >
-                    <RotateCcw size={10} aria-hidden="true" />
-                    <span>{tx("Nuevo", "New")}</span>
-                  </button>
-                </div>
+                </details>
               )}
             </form>
           )}
+
+          {(isWatchReachable || cloudStatus.watchLinked || isWearConnected) && (
+            <button
+              type="button"
+              disabled={isUnlinkingWatch}
+              onClick={handleUnlinkWatchClick}
+              className="w-full min-h-[42px] px-3.5 rounded-[13px] bg-[#0E121B] hover:bg-[#171D2B] border border-white/50 text-white font-extrabold text-[12px] uppercase tracking-[0.05em] inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition disabled:opacity-55"
+            >
+              <Unlink size={14} aria-hidden="true" />
+              <span>
+                {isUnlinkingWatch
+                  ? tx("Desvinculando", "Unlinking")
+                  : tx("Desvincular reloj", "Unlink watch")}
+              </span>
+            </button>
+          )}
         </div>
+
+        {actionableBleError && (
+          <div
+            role="alert"
+            className="bg-[#151205] border border-[#FFE500]/60 rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+          >
+            <span className="text-[12px] font-bold text-white leading-snug break-words min-w-0">
+              {actionableBleError.message}
+            </span>
+            <button
+              type="button"
+              onClick={handleActionableBleRetry}
+              className="min-h-[36px] px-3 rounded-[10px] bg-white text-black text-[11px] font-black uppercase tracking-[0.05em] shrink-0 cursor-pointer active:scale-95 transition"
+            >
+              {actionableBleError.retryLabel}
+            </button>
+          </div>
+        )}
 
         {/* Option 2: Bluetooth Card */}
         <div className="bg-[#0A0D14] border border-white/[0.10] rounded-[22px] p-3.5 flex flex-col gap-2.5">
@@ -677,11 +920,15 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
                 <span className="text-[16px] font-bold text-white leading-tight break-words">
                   Bluetooth
                 </span>
-                {isBleStrapConnected && status.deviceName && (
-                  <span className="text-[12px] font-semibold text-[#00C853] leading-tight break-words mt-0.5">
-                    {status.deviceName}
-                  </span>
-                )}
+                <span
+                  className={`text-[12.5px] font-medium leading-tight break-words mt-0.5 ${
+                    isBleStrapConnected && status.deviceName ? "text-[#00C853]" : "text-[#CBD5E1]"
+                  }`}
+                >
+                  {isBleStrapConnected && status.deviceName
+                    ? status.deviceName
+                    : tx("Banda de pecho o brazalete", "Chest strap or armband")}
+                </span>
               </div>
             </div>
 

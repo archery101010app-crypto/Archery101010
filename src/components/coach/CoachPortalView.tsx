@@ -965,7 +965,7 @@ export default function CoachPortalView({ user, onNavigate, onUserUpdate }: Coac
         </div>
 
         {/* Slim Integrated Student Code Strip */}
-        <div className="flex items-center justify-between gap-2 bg-[#06080C] px-3 py-2 rounded-xl border border-white/[0.07]">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#06080C] px-3 py-2 rounded-xl border border-white/[0.07]">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[11px] text-white uppercase font-bold tracking-wider whitespace-nowrap">
               {tx("Código Alumnos", "Student Code")}
@@ -978,12 +978,13 @@ export default function CoachPortalView({ user, onNavigate, onUserUpdate }: Coac
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
+              type="button"
               onClick={async () => {
-                const codeToCopy =
+                const codeToShare =
                   user.clubInviteCode && /^\d{6}$/.test(user.clubInviteCode)
                     ? user.clubInviteCode
                     : "";
-                if (!codeToCopy) {
+                if (!codeToShare) {
                   await showOledAlert(
                     tx(
                       "Tu código se está generando. Espera unos segundos e inténtalo de nuevo.",
@@ -992,23 +993,45 @@ export default function CoachPortalView({ user, onNavigate, onUserUpdate }: Coac
                   );
                   return;
                 }
-                if (navigator.clipboard) {
-                  navigator.clipboard.writeText(codeToCopy);
-                  await showOledAlert(
-                    tx(
-                      `Código "${codeToCopy}" copiado al portapapeles. Compártelo con tus alumnos para que se vinculen contigo.`,
-                      `Code "${codeToCopy}" copied to clipboard. Share it with your athletes so they can link with you.`
-                    )
-                  );
+                const shareMessage = tx(
+                  `Únete a mi equipo en ARCHERY 101010 THE APP usando mi código de Coach de 6 dígitos: ${codeToShare}`,
+                  `Join my team on ARCHERY 101010 THE APP using my 6-digit Coach code: ${codeToShare}`
+                );
+                if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+                  try {
+                    await navigator.share({
+                      title: tx("Código de Coach · ARCHERY 101010", "Coach Invite Code · ARCHERY 101010"),
+                      text: shareMessage
+                    });
+                    return;
+                  } catch (err: any) {
+                    if (err?.name === "AbortError") return;
+                  }
+                }
+                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                  try {
+                    await navigator.clipboard.writeText(codeToShare);
+                    await showOledAlert(
+                      tx(
+                        `Código "${codeToShare}" copiado al portapapeles. Compártelo con tus alumnos para que se vinculen contigo.`,
+                        `Code "${codeToShare}" copied to clipboard. Share it with your athletes so they can link with you.`
+                      )
+                    );
+                  } catch {
+                    await showOledAlert(shareMessage);
+                  }
+                } else {
+                  await showOledAlert(shareMessage);
                 }
               }}
               className="h-8 px-2.5 bg-[#121620] hover:bg-white/[0.08] border border-white/10 rounded-lg text-cyan-neon text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-              title={tx("Copiar código para alumnos", "Copy student invite code")}
+              title={tx("Compartir o copiar código para alumnos", "Share or copy student invite code")}
             >
               <Share2 size={12} />
-              <span>{tx("Copiar", "Copy")}</span>
+              <span>{tx("Compartir", "Share")}</span>
             </button>
             <button
+              type="button"
               onClick={async () => {
                 const confirmed = await showOledConfirm(
                   tx(
@@ -1041,13 +1064,15 @@ export default function CoachPortalView({ user, onNavigate, onUserUpdate }: Coac
                   }
                 }
               }}
-              className="w-8 h-8 bg-[#121620] hover:bg-white/[0.08] border border-white/10 rounded-lg text-white hover:text-yellow-gold flex items-center justify-center transition cursor-pointer shrink-0"
+              aria-label={tx("Generar nuevo código de 6 dígitos", "Generate new 6-digit code")}
+              className="h-8 px-2 bg-[#121620] hover:bg-white/[0.08] border border-white/10 rounded-lg text-white hover:text-yellow-gold text-[10.5px] font-black uppercase tracking-wider flex items-center justify-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap"
               title={tx(
-                "Borrar y generar nuevo código de 6 dígitos",
-                "Generate a new 6-digit invite code"
+                "Cambiar y generar un nuevo código de 6 dígitos",
+                "Reset and generate a new 6-digit invite code"
               )}
             >
-              <RefreshCw size={13} />
+              <RefreshCw size={11} className="shrink-0" />
+              <span>{tx("Nuevo cód.", "New code")}</span>
             </button>
           </div>
         </div>
@@ -1211,6 +1236,7 @@ export default function CoachPortalView({ user, onNavigate, onUserUpdate }: Coac
             onViewAthlete={setSelectedAthlete}
             sessions={sessions}
             coachUid={user.uid}
+            coachCountry={user.country}
             activeClubId={activeClubId}
             onCreateAthlete={handleCreateAthlete}
             onOpenPlanImporter={handleOpenPlanImporter}

@@ -60,6 +60,7 @@ import { useWakeLock } from "@/lib/useWakeLock";
 import { playRealisticMechanicalClockClick } from "@/lib/soundUtils";
 import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 import { showOledAlert, showOledConfirm } from "@/lib/oledDialog";
+import { saveSightMark } from "@/lib/scoring/sightMarksStore";
 
 interface ScoringViewProps {
   user: UserProfile;
@@ -743,6 +744,33 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     const parsed = parseLocaleDecimal(sightMarkInput, NaN);
     return Number.isFinite(parsed) ? parsed : undefined;
   }, [sightMarkInput]);
+
+  // Auto-update the athlete's Sight Marks Notebook whenever a valid sight mark is entered
+  const syncSightMarkToNotebook = (rawMark: string) => {
+    const trimmed = rawMark.trim();
+    if (!trimmed || !user?.uid) return;
+    const parsed = parseLocaleDecimal(trimmed, NaN);
+    if (!Number.isFinite(parsed)) return;
+    saveSightMark(
+      user.uid,
+      Number(config.distance) || 18,
+      trimmed,
+      user?.bowConfig?.id || user?.bowConfig?.type || "default"
+    );
+  };
+
+  useEffect(() => {
+    if (normalizedSightMark === undefined || !sightMarkInput.trim() || !user?.uid) return;
+    const timer = setTimeout(() => {
+      saveSightMark(
+        user.uid,
+        Number(config.distance) || 18,
+        sightMarkInput.trim(),
+        user?.bowConfig?.id || user?.bowConfig?.type || "default"
+      );
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [normalizedSightMark, sightMarkInput, user?.uid, user?.bowConfig?.id, user?.bowConfig?.type, config.distance]);
 
   const activeKcal = useMemo(() => {
     return calculateActiveKcal({
@@ -1661,6 +1689,9 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     });
 
     try {
+      if (normalizedSightMark !== undefined && sightMarkInput.trim()) {
+        syncSightMarkToNotebook(sightMarkInput);
+      }
       await saveLocalSession(sessionId, draftObj);
       await addToSyncQueue({
         id: generateResilientId("TXN"),
@@ -1713,6 +1744,21 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   };
 
   const handleDiscard = handleConfirmAbandon;
+
+  const handleRequestDiscard = async () => {
+    const confirmed = await showOledConfirm(
+      tx(
+        "¿Seguro que quieres descartar este entrenamiento? Se perderán todas las flechas registradas.",
+        "Are you sure you want to discard this training session? All recorded arrows will be lost."
+      ),
+      {
+        confirmLabel: tx("Sí, Descartar", "Yes, Discard"),
+        cancelLabel: tx("Cancelar", "Cancel")
+      }
+    );
+    if (!confirmed) return;
+    await handleDiscard();
+  };
 
   const triggerSaveFlow = (type: "full" | "partial") => {
     const scoredArrowsCount = ends.reduce((sum, e) => sum + e.arrows.filter(a => a !== "").length, 0);
@@ -1828,6 +1874,9 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     });
 
     try {
+      if (normalizedSightMark !== undefined && sightMarkInput.trim()) {
+        syncSightMarkToNotebook(sightMarkInput);
+      }
       await saveLocalSession(sessionId, sessionObj);
       await addToSyncQueue({
         id: generateResilientId("TXN"),
@@ -1983,6 +2032,9 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     const sessionObj = sanitizeForFirestore(rawSessionObj);
 
     try {
+      if (normalizedSightMark !== undefined && sightMarkInput.trim()) {
+        syncSightMarkToNotebook(sightMarkInput);
+      }
       await saveLocalSession(sessionId, sessionObj);
 
       await addToSyncQueue({
@@ -2467,10 +2519,11 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   return (
     <div className="flex flex-col gap-2 py-1.5 min-h-full w-full max-w-full overflow-x-hidden">
       {/* Top Config info Header + Integrated Clock & Mode Switcher */}
-      <div className="flex items-center justify-between gap-2 px-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
         <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={() => setIsExitModalOpen(true)}
+            aria-label={t("back")}
             className="w-9 h-9 rounded-xl bg-[#0D1017] border border-white/[0.08] text-white hover:text-white flex items-center justify-center shrink-0 cursor-pointer transition"
           >
             <ArrowLeft size={16} className="rtl:rotate-180" />
@@ -2499,27 +2552,41 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
           </div>
         </div>
 
-        {/* Mode Switcher */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="flex bg-[#0D1017] p-0.5 rounded-xl border border-white/[0.08]">
-            <button
-              onClick={() => setMode("TARGET")}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition ${
-                mode === "TARGET" ? "bg-cyan-neon text-black" : "text-white hover:text-white"
-              }`}
-            >
-              <Target size={15} />
-            </button>
-            <button
-              onClick={() => setMode("KEYBOARD")}
-              className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition ${
-                mode === "KEYBOARD" ? "bg-cyan-neon text-black" : "text-white hover:text-white"
-              }`}
-            >
-              <Keyboard size={15} />
-            </button>
+        {/* Mode Switcher (hidden in Volumen mode) */}
+        {config.practiceType !== "Volumen" && (
+          <div
+            className="flex items-center gap-1.5 shrink-0"
+            role="group"
+            aria-label={tx("Modo de anotación", "Scoring input mode")}
+          >
+            <div className="flex bg-[#0D1017] p-0.5 rounded-xl border border-white/[0.10]">
+              <button
+                type="button"
+                onClick={() => setMode("TARGET")}
+                aria-label={tx("Modo Diana", "Target Mode")}
+                aria-pressed={mode === "TARGET"}
+                className={`min-h-[36px] px-2.5 py-1.5 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-black uppercase tracking-wide whitespace-nowrap cursor-pointer transition ${
+                  mode === "TARGET" ? "bg-cyan-neon text-black" : "text-white hover:text-white"
+                }`}
+              >
+                <Target size={14} className="shrink-0" aria-hidden="true" />
+                <span>{tx("Diana", "Target")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("KEYBOARD")}
+                aria-label={tx("Modo Teclado", "Keypad Mode")}
+                aria-pressed={mode === "KEYBOARD"}
+                className={`min-h-[36px] px-2.5 py-1.5 rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-black uppercase tracking-wide whitespace-nowrap cursor-pointer transition ${
+                  mode === "KEYBOARD" ? "bg-cyan-neon text-black" : "text-white hover:text-white"
+                }`}
+              >
+                <Keyboard size={14} className="shrink-0" aria-hidden="true" />
+                <span>{tx("Teclado", "Keypad")}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Floating clock controller integration (Full-screen overlay only) */}
@@ -2831,50 +2898,17 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
             {/* Quick action buttons */}
             <div className="flex gap-3 mt-1">
               <button
-                onClick={async () => {
-                  if (tallyCount > 0) {
-                    if (await showOledConfirm(tx("¿Deseas restar una flecha?", "Subtract one arrow?"))) {
-                      playTallyClickSound();
-                      const nextCount = tallyCount - 1;
-                      tallyCountRef.current = nextCount;
-                      setTallyCount(nextCount);
-
-                      const updatedEnds = [...ends];
-                      
-                      // Calculate previous indices
-                      let prevArrowIdx = currentArrowIdx - 1;
-                      let prevEndIdx = currentEndIdx;
-                      
-                      if (prevArrowIdx < 0) {
-                        prevEndIdx = Math.max(0, currentEndIdx - 1);
-                        prevArrowIdx = config.arrowsPerEnd - 1;
-                      }
-
-                      if (updatedEnds[prevEndIdx]) {
-                        const targetEnd = { ...updatedEnds[prevEndIdx] };
-                        const targetArrows = [...targetEnd.arrows];
-                        targetArrows[prevArrowIdx] = "";
-                        targetEnd.arrows = targetArrows;
-                        updatedEnds[prevEndIdx] = targetEnd;
-                        endsRef.current = updatedEnds;
-                        setEnds(updatedEnds);
-                      }
-
-                      currentArrowIdxRef.current = prevArrowIdx;
-                      currentEndIdxRef.current = prevEndIdx;
-                      setCurrentArrowIdx(prevArrowIdx);
-                      setCurrentEndIdx(prevEndIdx);
-                    }
-                  }
-                }}
+                type="button"
+                onClick={handleTallyDecrement}
                 disabled={tallyCount === 0}
-                className="px-4 py-2 bg-white hover:bg-neutral-200 border border-white disabled:opacity-30 disabled:hover:bg-white text-black text-[11.6px] font-black uppercase tracking-wider rounded-xl cursor-pointer transition"
+                className="px-4 py-2 bg-white hover:bg-neutral-200 border border-white disabled:opacity-30 disabled:hover:bg-white text-black text-[11.6px] font-black uppercase tracking-wider rounded-xl cursor-pointer active:scale-95 transition"
               >
                 {tx("Restar Flecha (-1)", "Subtract Arrow (-1)")}
               </button>
               <button
+                type="button"
                 onClick={() => setIsFinishing(true)}
-                className="px-4 py-2 bg-cyan-neon hover:bg-[#19c8ff] text-black font-extrabold text-[11.6px] uppercase tracking-wider rounded-xl cursor-pointer transition"
+                className="px-4 py-2 bg-cyan-neon hover:bg-[#19c8ff] text-black font-extrabold text-[11.6px] uppercase tracking-wider rounded-xl cursor-pointer active:scale-95 transition"
               >
                 {tx("Finalizar Práctica", "Finish Practice")}
               </button>
@@ -3057,6 +3091,26 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 </span>
               )}
             </button>
+
+            {/* End complete banner so full target never feels silently frozen */}
+            {isCurrentEndComplete && (
+              <div
+                role="status"
+                className="w-full rounded-xl bg-[#041B2D] border border-cyan-neon/50 px-3 py-2 flex items-center justify-between gap-2 z-10"
+              >
+                <span className="text-[12px] font-extrabold text-cyan-neon leading-tight break-words">
+                  {editingArrowSlot !== null
+                    ? tx(
+                        `Editando flecha ${editingArrowSlot + 1} · Toca la diana o Confirmar`,
+                        `Editing arrow ${editingArrowSlot + 1} · Tap target or Confirm`
+                      )
+                    : tx("✓ Tanda completa · Toca Confirmar", "✓ End complete · Tap Confirm")}
+                </span>
+                <span className="text-[11.5px] font-black text-white shrink-0 tabular-nums">
+                  {calculateEndTotal(currentEndIdx)} pts
+                </span>
+              </div>
+            )}
 
             {/* Puntuación por Ends Scrollable en Diana */}
             <div className="w-full flex flex-col gap-1 z-10">
@@ -3516,7 +3570,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               )}
 
               {/* Direct Volume Confirmation inside Finish Modal (1-click Save) */}
-              <div className="bg-neutral-950/70 p-3 rounded-2xl border border-white/10 flex items-center justify-between gap-2">
+              <div className="bg-neutral-950/70 p-3 rounded-2xl border border-white/10 flex flex-col gap-2.5">
                 <div className="flex flex-col min-w-0">
                   <span className="text-[10.5px] text-cyan-neon font-black uppercase tracking-wider">
                     {tx("Volumen Total de Flechas", "Total Arrow Volume")}
@@ -3525,24 +3579,42 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                     {tx("Para tu historial de volumen", "For your volume history")}
                   </span>
                 </div>
-                <div className="flex items-center bg-black border border-white/10 rounded-xl px-1.5 py-1 shrink-0 tabular-nums">
+                <div className="flex items-center justify-between bg-black border border-white/10 rounded-xl px-1.5 py-1.5 w-full tabular-nums gap-1">
                   <button
                     type="button"
                     onClick={() => setConfirmedVolume(Math.max(0, confirmedVolume - 3))}
-                    className="px-2 py-0.5 text-cyan-neon font-black text-sm cursor-pointer active:scale-95 tabular-nums"
+                    aria-label={tx("Restar 3 flechas", "Subtract 3 arrows")}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.10] text-cyan-neon font-black text-xs cursor-pointer active:scale-95 tabular-nums transition"
                   >
                     -3
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmedVolume(Math.max(0, confirmedVolume - 1))}
+                    aria-label={tx("Restar 1 flecha", "Subtract 1 arrow")}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.10] text-white font-black text-xs cursor-pointer active:scale-95 tabular-nums transition"
+                  >
+                    -1
                   </button>
                   <input
                     type="number"
                     value={confirmedVolume}
                     onChange={(e) => setConfirmedVolume(Math.max(0, Math.round(parseLocaleDecimal(e.target.value, 0))))}
-                    className="w-14 text-center font-black text-white text-base bg-transparent outline-none border-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-16 text-center font-black text-white text-lg bg-transparent outline-none border-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                   />
                   <button
                     type="button"
+                    onClick={() => setConfirmedVolume(confirmedVolume + 1)}
+                    aria-label={tx("Sumar 1 flecha", "Add 1 arrow")}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.10] text-white font-black text-xs cursor-pointer active:scale-95 tabular-nums transition"
+                  >
+                    +1
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setConfirmedVolume(confirmedVolume + 3)}
-                    className="px-2 py-0.5 text-cyan-neon font-black text-sm cursor-pointer active:scale-95 tabular-nums"
+                    aria-label={tx("Sumar 3 flechas", "Add 3 arrows")}
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.10] text-cyan-neon font-black text-xs cursor-pointer active:scale-95 tabular-nums transition"
                   >
                     +3
                   </button>
@@ -3571,8 +3643,15 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 </div>
               )}
 
-              {/* Action buttons */}
+              {/* Action buttons: Guardar Entrenamiento #1 primary on top */}
               <div className="flex flex-col gap-2.5 mt-2">
+                <button
+                  onClick={handleFinishAndSave}
+                  className="w-full min-h-[48px] py-2.5 px-3 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 transition"
+                >
+                  <Save size={15} />
+                  <span>{tx("Guardar Entrenamiento", "Save Training")}</span>
+                </button>
                 <button
                   onClick={handleShareShotChart}
                   disabled={isGeneratingImage}
@@ -3594,13 +3673,6 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                   </span>
                 </button>
                 <button
-                  onClick={handleFinishAndSave}
-                  className="w-full h-11 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 transition"
-                >
-                  <Save size={15} />
-                  <span>{tx("Guardar Entrenamiento", "Save Training")}</span>
-                </button>
-                <button
                   onClick={() => {
                     watchFinishedSessionRef.current = false;
                     setIsFinishing(false);
@@ -3619,7 +3691,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       {/* MODAL: Exit / Pause Session Dialog */}
       <AnimatePresence>
         {isExitModalOpen && (
-          <div className="fixed inset-0 z-[100000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="fixed inset-0 z-[9000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-6">
             <div className="bg-[#0D1017] border border-white/10 rounded-3xl p-6 w-full max-w-xs flex flex-col gap-4 text-center">
               <h3 className="text-white text-base font-black uppercase [text-wrap:balance]">
                 {tx("¿Finalizar o Pausar Sesión?", "Finish or Pause Session?")}
@@ -3658,7 +3730,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                   {tx("Pausar y Guardar Borrador", "Pause & Save Draft")}
                 </button>
                 <button
-                  onClick={handleDiscard}
+                  onClick={handleRequestDiscard}
                   className={
                     isEs
                       ? "w-full h-11 rounded-xl bg-white hover:bg-neutral-200 border border-white text-black font-black text-xs uppercase tracking-wider flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95 transition"
@@ -3686,7 +3758,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       {/* MODAL: Confirm Carga Total de Volumen */}
       <AnimatePresence>
         {isConfirmingVolume && (
-          <div className="fixed inset-0 z-[100000] bg-black/85 backdrop-blur-md flex items-center justify-center p-6">
+          <div className="fixed inset-0 z-[9000] bg-black/85 backdrop-blur-md flex items-center justify-center p-6">
             <div className="bg-neutral-900 border border-neutral-800 rounded-3xl p-6 w-full max-w-xs flex flex-col gap-4 text-center">
               <div>
                 <span className="text-[11.6px] text-cyan-neon font-black tracking-widest uppercase">
@@ -3710,24 +3782,42 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 }
               </p>
 
-              <div className="flex items-center justify-center bg-neutral-950 border border-neutral-800 rounded-2xl py-3 px-4 mt-2 tabular-nums">
+              <div className="flex items-center justify-between bg-neutral-950 border border-neutral-800 rounded-2xl py-2.5 px-2 mt-2 gap-1 tabular-nums">
                 <button
                   type="button"
                   onClick={() => setConfirmedVolume(Math.max(0, confirmedVolume - 3))}
-                  className="px-3.5 py-1.5 text-cyan-neon font-black text-lg cursor-pointer active:scale-95 hover:bg-neutral-900 rounded-lg tabular-nums"
+                  aria-label={tx("Restar 3 flechas", "Subtract 3 arrows")}
+                  className="px-2.5 py-1.5 text-cyan-neon font-black text-sm cursor-pointer active:scale-95 hover:bg-neutral-900 rounded-lg tabular-nums"
                 >
                   -3
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmedVolume(Math.max(0, confirmedVolume - 1))}
+                  aria-label={tx("Restar 1 flecha", "Subtract 1 arrow")}
+                  className="px-2.5 py-1.5 text-white font-black text-sm cursor-pointer active:scale-95 hover:bg-neutral-900 rounded-lg tabular-nums"
+                >
+                  -1
                 </button>
                 <input
                   type="number"
                   value={confirmedVolume}
                   onChange={(e) => setConfirmedVolume(Math.max(0, Math.round(parseLocaleDecimal(e.target.value, 0))))}
-                  className="w-20 text-center font-black text-white text-2xl bg-transparent outline-none border-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  className="w-16 text-center font-black text-white text-2xl bg-transparent outline-none border-none tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                 />
                 <button
                   type="button"
+                  onClick={() => setConfirmedVolume(confirmedVolume + 1)}
+                  aria-label={tx("Sumar 1 flecha", "Add 1 arrow")}
+                  className="px-2.5 py-1.5 text-white font-black text-sm cursor-pointer active:scale-95 hover:bg-neutral-900 rounded-lg tabular-nums"
+                >
+                  +1
+                </button>
+                <button
+                  type="button"
                   onClick={() => setConfirmedVolume(confirmedVolume + 3)}
-                  className="px-3.5 py-1.5 text-cyan-neon font-black text-lg cursor-pointer active:scale-95 hover:bg-neutral-900 rounded-lg tabular-nums"
+                  aria-label={tx("Sumar 3 flechas", "Add 3 arrows")}
+                  className="px-2.5 py-1.5 text-cyan-neon font-black text-sm cursor-pointer active:scale-95 hover:bg-neutral-900 rounded-lg tabular-nums"
                 >
                   +3
                 </button>
@@ -3938,6 +4028,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                   inputMode="decimal"
                   value={sightMarkInput}
                   onChange={(e) => setSightMarkInput(e.target.value)}
+                  onBlur={() => syncSightMarkToNotebook(sightMarkInput)}
                   placeholder="4.85 / 4,85"
                   className="w-28 h-9 bg-[#0B0F17] border border-white/15 focus:border-cyan-neon rounded-xl px-2.5 text-center text-xs font-black text-white tabular-nums outline-none transition shrink-0"
                 />
@@ -3946,7 +4037,10 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               {/* 5. Close Button */}
               <button
                 type="button"
-                onClick={() => setShowDispersionDrawer(false)}
+                onClick={() => {
+                  syncSightMarkToNotebook(sightMarkInput);
+                  setShowDispersionDrawer(false);
+                }}
                 className="w-full h-11 rounded-[14px] bg-[#1A202C] hover:bg-[#232B3A] border border-white/10 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center whitespace-nowrap cursor-pointer transition"
               >
                 {tx("Cerrar", "Close")}

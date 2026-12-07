@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { UserProfile } from "@/lib/authService";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
-import { formatRegionalDate } from "@/lib/i18n/regionalUtils";
+import { formatRegionalDate, formatShootingDistance } from "@/lib/i18n/regionalUtils";
 import { Trophy, Swords } from "lucide-react";
 
 interface CoachDuelsTabProps {
@@ -17,7 +17,7 @@ export default function CoachDuelsTab({
   sessions,
   activeDuels = []
 }: CoachDuelsTabProps) {
-  const { language, t, tx } = useLanguage();
+  const { language, unitSystem, t, tx } = useLanguage();
   const [filterMode, setFilterMode] = useState<"ALL" | "LIVE" | "FINISHED">("ALL");
 
   const completedDuels = (sessions || []).filter(
@@ -173,7 +173,14 @@ export default function CoachDuelsTab({
                       </div>
                       <span className="text-[10.5px] text-white/80 tabular-nums break-words leading-tight">
                         {formatBowLabel(match.bowType)}
-                        {match.distance ? ` · ${match.distance}m` : ""}
+                        {match.distance
+                          ? ` · ${formatShootingDistance(
+                              Number(match.distance),
+                              unitSystem,
+                              match.distanceUnit,
+                              match.distanceValue
+                            )}`
+                          : ""}
                         {currentSetNum ? ` · Set ${currentSetNum}` : ""}
                       </span>
                     </div>
@@ -288,7 +295,14 @@ export default function CoachDuelsTab({
                         <span className="text-cyan-neon font-extrabold">
                           {duel.opponent || tx("Rival", "Opponent")}
                         </span>
-                        {duel.distance ? ` · ${duel.distance}m` : ""} · {dateStr}
+                        {duel.distance
+                          ? ` · ${formatShootingDistance(
+                              Number(duel.distance),
+                              unitSystem,
+                              duel.distanceUnit,
+                              duel.distanceValue
+                            )}`
+                          : ""} · {dateStr}
                       </span>
                     </div>
 

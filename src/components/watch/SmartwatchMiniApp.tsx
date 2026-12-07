@@ -31,6 +31,7 @@ import {
 import BleHeartRateModal from "./BleHeartRateModal";
 import {
   BleHeartRateStatus,
+  disconnectBleHeartRateDevice,
   getBleHeartRateStatus,
   requestWatchAppHeartRate,
   subscribeBleHeartRate
@@ -413,7 +414,7 @@ const WatchFaceContent = React.memo(function WatchFaceContent({
                         isEs ? "whitespace-nowrap" : "break-words leading-tight"
                       }`}
                     >
-                      {tx("Preparatorio", "Preparatory")}
+                      {tx("Subida", "Raise")}
                     </span>
                   </div>
                   <span className="text-[19px] font-black text-white tracking-[-0.02em] leading-none tabular-nums">
@@ -860,9 +861,16 @@ export default function SmartwatchMiniApp({
   const [isRegeneratingCode, setIsRegeneratingCode] = useState<boolean>(false);
   const [phoneWatchCodeInput, setPhoneWatchCodeInput] = useState<string>("");
   const [isApprovingWatchLink, setIsApprovingWatchLink] = useState<boolean>(false);
+  const [isUnlinkingPhoneWatch, setIsUnlinkingPhoneWatch] = useState<boolean>(false);
+  const approvingWatchLinkRef = useRef<boolean>(false);
+  const lastAutoPhoneCodeRef = useRef<string>("");
+  const phoneWatchCodeInputRef = useRef<HTMLInputElement | null>(null);
+  const lastAutoStandaloneCodeRef = useRef<string>("");
+  const standaloneCodeInputRef = useRef<HTMLInputElement | null>(null);
   const [phoneWatchLinkMsg, setPhoneWatchLinkMsg] = useState<{
     kind: "idle" | "sent" | "error";
     text: string;
+    errorCode?: string;
   }>({ kind: "idle", text: "" });
   const [cloudStatus, setCloudStatus] = useState<CloudWatchPairingStatus>({
     pairingCode: "",
@@ -2048,27 +2056,143 @@ export default function SmartwatchMiniApp({
     }
   };
 
-  const handleStandaloneConnectSubmit = async (e?: React.FormEvent) => {
+  const submitPhoneWatchCode = async (rawDigits: string) => {
+    const clean = rawDigits.replace(/\D/g, "").slice(0, 3);
+    if (clean.length !== 3 || approvingWatchLinkRef.current) return;
+    approvingWatchLinkRef.current = true;
+    setIsApprovingWatchLink(true);
+    setPhoneWatchLinkMsg({ kind: "idle", text: "" });
+    const res = await approveWatchLinkCode(clean, auth.currentUser?.uid);
+    approvingWatchLinkRef.current = false;
+    setIsApprovingWatchLink(false);
+    if (res.ok) {
+      setPhoneWatchCodeInput("");
+      lastAutoPhoneCodeRef.current = "";
+      setPhoneWatchLinkMsg({
+        kind: "sent",
+        text: tx("Confirmando en reloj", "Confirming on watch")
+      });
+      requestWatchAppHeartRate({ force: true });
+    } else if (res.errorCode === "AUTH_REQUIRED") {
+      setPhoneWatchLinkMsg({
+        kind: "error",
+        errorCode: res.errorCode,
+        text: tx("Inicia sesión para vincular", "Sign in to link")
+      });
+    } else if (res.errorCode === "EXPIRED") {
+      setPhoneWatchLinkMsg({
+        kind: "error",
+        errorCode: res.errorCode,
+        text: tx("Código expirado · Genera otro en tu reloj", "Code expired · Generate a new one on watch")
+      });
+    } else if (res.errorCode === "ALREADY_USED") {
+      setPhoneWatchLinkMsg({
+        kind: "error",
+        errorCode: res.errorCode,
+        text: tx("Código ya usado · Genera otro en tu reloj", "Code already used · Generate new on watch")
+      });
+    } else if (res.errorCode === "NOT_FOUND") {
+      setPhoneWatchLinkMsg({
+        kind: "error",
+        errorCode: res.errorCode,
+        text: tx("Código no encontrado · Revisa los 3 dígitos", "Code not found · Check the 3 digits")
+      });
+    } else {
+      setPhoneWatchLinkMsg({
+        kind: "error",
+        errorCode: res.errorCode || "NETWORK_ERROR",
+        text: tx("Sin conexión · Reintenta en un momento", "Connection error · Try again")
+      });
+    }
+  };
+
+  const handleRetryPhoneWatchCode = () => {
+    if (
+      phoneWatchLinkMsg.errorCode === "EXPIRED" ||
+      phoneWatchLinkMsg.errorCode === "ALREADY_USED" ||
+      phoneWatchCodeInput.length !== 3
+    ) {
+      setPhoneWatchCodeInput("");
+      lastAutoPhoneCodeRef.current = "";
+      setPhoneWatchLinkMsg({ kind: "idle", text: "" });
+      phoneWatchCodeInputRef.current?.focus();
+      return;
+    }
+    lastAutoPhoneCodeRef.current = phoneWatchCodeInput;
+    submitPhoneWatchCode(phoneWatchCodeInput);
+  };
+
+  const handleUnlinkPhoneWatch = async () => {
+    if (isUnlinkingPhoneWatch) return;
+    setIsUnlinkingPhoneWatch(true);
+    try {
+      triggerHaptic(30);
+      disconnectBleHeartRateDevice(true);
+      const uid = auth.currentUser?.uid || "";
+      if (uid) {
+        const fresh = await getOrCreatePhoneWatchPairingCode(uid, true).catch(() => "");
+        if (fresh) setPairingCode(fresh);
+      } else {
+        disconnectWatchClientPairingCode();
+      }
+      setPhoneWatchCodeInput("");
+      lastAutoPhoneCodeRef.current = "";
+      setPhoneWatchLinkMsg({
+        kind: "sent",
+        text: tx("Reloj desvinculado", "Watch unlinked")
+      });
+      setConnEvalTs(Date.now());
+    } finally {
+      setIsUnlinkingPhoneWatch(false);
+    }
+  };
+
+  const formatStandalonePairingError = (rawErr?: string): string => {
+    const upper = String(rawErr || "").toUpperCase();
+    if (upper.includes("EXPIRED") || upper.includes("EXPIR")) {
+      return tx(
+        "Código expirado. Genera un nuevo código en tu teléfono.",
+        "Code expired. Generate a new code on your phone."
+      );
+    }
+    if (upper.includes("ALREADY_USED") || upper.includes("RECLAMADO") || upper.includes("OTRO RELOJ")) {
+      return tx(
+        "Este código ya fue usado. Genera uno nuevo en tu teléfono.",
+        "This code was already used. Generate a new one on your phone."
+      );
+    }
+    if (upper.includes("NOT_FOUND") || upper.includes("NO ENCONTRADO")) {
+      return tx(
+        "Código no encontrado. Verifica los 3 dígitos en tu teléfono.",
+        "Code not found. Check the 3 digits on your phone."
+      );
+    }
+    return rawErr || tx("No se pudo vincular. Verifica tu conexión.", "Could not link. Check your connection.");
+  };
+
+  const handleStandaloneConnectSubmit = async (e?: React.FormEvent, overrideDigits?: string) => {
     if (e) e.preventDefault();
     requestMotionPermissionFromUserGesture();
-    const clean = standaloneCodeInput.replace(/\D/g, "").slice(0, 3);
+    const clean = (overrideDigits ?? standaloneCodeInput).replace(/\D/g, "").slice(0, 3);
     if (clean.length !== 3) {
       setStandaloneLinkError(tx("Ingresa los 3 dígitos", "Enter all 3 digits"));
       return;
     }
+    if (standaloneLinking) return;
     setStandaloneLinking(true);
     setStandaloneLinkError("");
     const res = await connectWatchClientToPairingCode(clean);
     setStandaloneLinking(false);
     if (res.ok) {
       pausedStandaloneCodeRef.current = clean;
+      lastAutoStandaloneCodeRef.current = "";
       if (res.snapshot) {
         setInternalSnapshot(res.snapshot);
       }
       setShowStandaloneLinkPanel(false);
       triggerHaptic([40, 30, 50]);
     } else {
-      setStandaloneLinkError(res.error || tx("No se pudo vincular", "Could not link code"));
+      setStandaloneLinkError(formatStandalonePairingError(res.error));
     }
   };
 
@@ -2347,21 +2471,48 @@ export default function SmartwatchMiniApp({
               {tx("CÓDIGO NUBE · 3 DÍGITOS", "CLOUD CODE · 3 DIGITS")}
             </div>
             <input
+              ref={standaloneCodeInputRef}
               type="text"
               inputMode="numeric"
               pattern="[0-9]*"
               maxLength={3}
               value={standaloneCodeInput}
               onChange={(e) => {
+                const next = e.target.value.replace(/\D/g, "").slice(0, 3);
                 setStandaloneLinkError("");
-                setStandaloneCodeInput(e.target.value.replace(/\D/g, "").slice(0, 3));
+                setStandaloneCodeInput(next);
+                if (next.length < 3) {
+                  lastAutoStandaloneCodeRef.current = "";
+                } else if (next.length === 3 && next !== lastAutoStandaloneCodeRef.current) {
+                  lastAutoStandaloneCodeRef.current = next;
+                  handleStandaloneConnectSubmit(undefined, next);
+                }
               }}
               placeholder="000"
-              className="w-full bg-[#020305] border border-white/15 focus:border-[#00A8F3] rounded-[10px] py-2 px-3 text-center font-sans text-[22px] font-extrabold tracking-[0.32em] text-[#FFE500] placeholder:text-white/15 outline-none tabular-nums"
+              className="w-full min-h-[42px] bg-[#020305] border border-white/15 focus:border-[#00A8F3] rounded-[10px] py-2 px-3 text-center font-sans text-[22px] font-extrabold tracking-[0.32em] text-[#FFE500] placeholder:text-white/15 outline-none tabular-nums"
             />
             {standaloneLinkError && (
-              <div className="text-[8.5px] font-bold text-[#FF1E1E] text-center">
-                {standaloneLinkError}
+              <div
+                role="alert"
+                className="w-full bg-[#151205] border border-[#FFE500]/55 rounded-[10px] px-2.5 py-1.5 flex items-center justify-between gap-2"
+              >
+                <span className="text-[10px] font-bold text-white leading-snug break-words min-w-0">
+                  {standaloneLinkError}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    lastAutoStandaloneCodeRef.current = "";
+                    if (standaloneCodeInput.length === 3) {
+                      handleStandaloneConnectSubmit(undefined, standaloneCodeInput);
+                    } else {
+                      standaloneCodeInputRef.current?.focus();
+                    }
+                  }}
+                  className="min-h-[30px] px-2.5 rounded-[8px] bg-white text-black text-[9.5px] font-black uppercase shrink-0 cursor-pointer"
+                >
+                  {tx("Reintentar", "Retry")}
+                </button>
               </div>
             )}
             <div className="w-full flex items-center gap-2">
@@ -2370,33 +2521,34 @@ export default function SmartwatchMiniApp({
                   type="button"
                   onClick={() => {
                     pausedStandaloneCodeRef.current = "";
+                    lastAutoStandaloneCodeRef.current = "";
                     disconnectWatchClientPairingCode();
                     setStandaloneCodeInput("");
                   }}
-                  className="flex-1 py-1.5 rounded-full bg-[#180709] border border-[#FF1E1E]/55 text-white text-[8.5px] font-extrabold uppercase tracking-[0.08em] inline-flex items-center justify-center gap-1 cursor-pointer"
+                  className="flex-1 min-h-[40px] py-2 rounded-full bg-[#0E121B] border border-white/50 text-white text-[10px] font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-1 cursor-pointer"
                 >
-                  <Unlink size={10} aria-hidden="true" />
-                  <span>{tx("DESVINCULAR", "UNLINK")}</span>
+                  <Unlink size={11} aria-hidden="true" />
+                  <span>{tx("Desvincular", "Unlink")}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setShowStandaloneLinkPanel(false)}
-                  className="px-3 py-1.5 rounded-full bg-white/[0.04] border border-white/10 text-[#8E96A4] text-[8.5px] font-extrabold uppercase tracking-[0.08em] cursor-pointer"
+                  className="min-h-[40px] px-3.5 py-2 rounded-full bg-white/[0.06] border border-white/15 text-white text-[10px] font-extrabold uppercase tracking-[0.06em] cursor-pointer"
                 >
-                  {tx("CERRAR", "CLOSE")}
+                  {tx("Cerrar", "Close")}
                 </button>
               )}
               <button
                 type="submit"
                 disabled={standaloneLinking}
-                className="flex-1 py-1.5 rounded-full bg-[#061523] border border-[#00A8F3] text-white text-[8.5px] font-extrabold uppercase tracking-[0.08em] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                className="flex-1 min-h-[40px] py-2 rounded-full bg-[#061523] border border-[#00A8F3] text-white text-[10px] font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
               >
-                <Link2 size={10} aria-hidden="true" />
+                <Link2 size={11} aria-hidden="true" />
                 <span>
                   {standaloneLinking
-                    ? tx("VINCULANDO", "LINKING")
-                    : tx("VINCULAR", "LINK")}
+                    ? tx("Vinculando", "Linking")
+                    : tx("Vincular", "Link")}
                 </span>
               </button>
             </div>
@@ -2545,18 +2697,18 @@ export default function SmartwatchMiniApp({
                 }}
                 aria-label={tx("Sincronizar reloj", "Sync watch")}
                 title={tx("Sincronizar reloj", "Sync watch")}
-                className="w-[32px] h-[32px] rounded-full bg-[#12151C] border border-[#00BFFF]/35 text-[#00BFFF] flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition"
+                className="min-w-[40px] min-h-[40px] w-10 h-10 rounded-full bg-[#12151C] border border-[#00BFFF]/40 text-[#00BFFF] flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition"
               >
-                <RefreshCw size={14} aria-hidden="true" className={isSyncingWatch ? "animate-spin" : ""} />
+                <RefreshCw size={16} aria-hidden="true" className={isSyncingWatch ? "animate-spin" : ""} />
               </button>
               {onClose && (
                 <button
                   type="button"
                   onClick={onClose}
-                  className="w-[32px] h-[32px] rounded-full bg-[#12151C] border border-white/15 text-white flex items-center justify-center hover:bg-white/10 cursor-pointer shrink-0 transition"
+                  className="min-w-[40px] min-h-[40px] w-10 h-10 rounded-full bg-[#12151C] border border-white/18 text-white flex items-center justify-center hover:bg-white/10 cursor-pointer shrink-0 transition"
                   aria-label={tx("Cerrar vista previa del reloj", "Close watch preview")}
                 >
-                  <X size={15} aria-hidden="true" />
+                  <X size={17} aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -2566,34 +2718,11 @@ export default function SmartwatchMiniApp({
           <div className="w-full grid grid-cols-[1.28fr_0.72fr] gap-[10px]">
             {/* Left Bento Tile: Smart-TV-Style 3-Digit Watch Link Input */}
             <form
-              onSubmit={async (e) => {
+              onSubmit={(e) => {
                 e.preventDefault();
-                const clean = phoneWatchCodeInput.replace(/\D/g, "").slice(0, 3);
-                if (clean.length !== 3 || isApprovingWatchLink) return;
-                setIsApprovingWatchLink(true);
-                setPhoneWatchLinkMsg({ kind: "idle", text: "" });
-                const res = await approveWatchLinkCode(clean, auth.currentUser?.uid);
-                setIsApprovingWatchLink(false);
-                if (res.ok) {
-                  setPhoneWatchCodeInput("");
-                  setPhoneWatchLinkMsg({
-                    kind: "sent",
-                    text: tx("Confirmando en reloj", "Confirming on watch")
-                  });
-                  requestWatchAppHeartRate({ force: true });
-                } else if (res.errorCode === "AUTH_REQUIRED") {
-                  setPhoneWatchLinkMsg({
-                    kind: "error",
-                    text: tx("Inicia sesión primero", "Sign in first")
-                  });
-                } else {
-                  setPhoneWatchLinkMsg({
-                    kind: "error",
-                    text: tx("Revisa los 3 dígitos", "Check the 3 digits")
-                  });
-                }
+                submitPhoneWatchCode(phoneWatchCodeInput);
               }}
-              className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[12px] py-[11px] flex flex-col justify-between gap-[7px] min-w-0"
+              className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[12px] py-[11px] flex flex-col justify-between gap-[8px] min-w-0"
             >
               <div className="flex items-center justify-between gap-1.5">
                 <span className="text-[9.5px] font-extrabold tracking-[0.11em] text-white uppercase leading-none">
@@ -2606,6 +2735,7 @@ export default function SmartwatchMiniApp({
 
               <div className="flex items-center gap-1.5">
                 <input
+                  ref={phoneWatchCodeInputRef}
                   type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
@@ -2617,49 +2747,72 @@ export default function SmartwatchMiniApp({
                     if (phoneWatchLinkMsg.kind !== "idle") {
                       setPhoneWatchLinkMsg({ kind: "idle", text: "" });
                     }
+                    if (next.length < 3) {
+                      lastAutoPhoneCodeRef.current = "";
+                    } else if (next.length === 3 && next !== lastAutoPhoneCodeRef.current) {
+                      lastAutoPhoneCodeRef.current = next;
+                      submitPhoneWatchCode(next);
+                    }
                   }}
                   placeholder="000"
                   aria-label={tx("Código de 3 dígitos del reloj", "3-digit watch code")}
                   dir="ltr"
-                  className="w-[74px] h-[34px] rounded-[10px] bg-[#06080C] border border-white/16 focus:border-[#00A8F3] text-center font-sans text-[17px] font-black tracking-[0.2em] text-[#FFE500] placeholder:text-white/25 tabular-nums outline-none shrink-0"
+                  className="w-[78px] min-h-[40px] h-[42px] rounded-[11px] bg-[#06080C] border border-white/18 focus:border-[#00A8F3] text-center font-sans text-[18px] font-black tracking-[0.2em] text-[#FFE500] placeholder:text-white/25 tabular-nums outline-none shrink-0"
                 />
                 <button
                   type="submit"
                   disabled={phoneWatchCodeInput.length !== 3 || isApprovingWatchLink}
-                  className="flex-1 h-[34px] px-2 rounded-[10px] bg-[#00A8F3] hover:brightness-105 text-[#020305] text-[10.5px] font-extrabold uppercase tracking-[0.05em] cursor-pointer active:scale-95 transition disabled:opacity-45"
+                  className="flex-1 min-h-[40px] h-[42px] px-2.5 rounded-[11px] bg-[#00A8F3] hover:brightness-105 text-[#020305] text-[11px] font-extrabold uppercase tracking-[0.05em] cursor-pointer active:scale-95 transition disabled:opacity-45"
                 >
                   {isApprovingWatchLink ? tx("Enviando", "Linking") : tx("Vincular", "Link")}
                 </button>
               </div>
 
-              <span
-                className={`text-[10.5px] font-semibold leading-tight ${
-                  hasCloudWatchLinked
-                    ? "text-[#00C853]"
-                    : phoneWatchLinkMsg.kind === "error"
-                    ? "text-[#FF6B6B]"
-                    : phoneWatchLinkMsg.kind === "sent"
-                    ? "text-[#00A8F3]"
-                    : "text-[#CBD5E1]"
-                }`}
-              >
-                {hasCloudWatchLinked
-                  ? tx("● Reloj vinculado", "● Watch linked")
-                  : phoneWatchLinkMsg.kind !== "idle"
-                  ? phoneWatchLinkMsg.text
-                  : tx("Escribe el código del reloj", "Enter code from watch")}
-              </span>
+              {phoneWatchLinkMsg.kind === "error" ? (
+                <div role="alert" className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10.5px] font-bold leading-tight text-[#FFE500] break-words min-w-0">
+                    {phoneWatchLinkMsg.text}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRetryPhoneWatchCode}
+                    className="min-h-[30px] px-2 rounded-[8px] bg-white text-black text-[9.5px] font-black uppercase shrink-0 cursor-pointer active:scale-95 transition"
+                  >
+                    {tx("Reintentar", "Retry")}
+                  </button>
+                </div>
+              ) : (
+                <span
+                  className={`text-[10.5px] font-semibold leading-tight break-words ${
+                    hasCloudWatchLinked
+                      ? "text-[#00C853]"
+                      : phoneWatchLinkMsg.kind === "sent"
+                      ? "text-[#00A8F3]"
+                      : "text-[#CBD5E1]"
+                  }`}
+                >
+                  {hasCloudWatchLinked
+                    ? tx("● Reloj vinculado", "● Watch linked")
+                    : phoneWatchLinkMsg.kind !== "idle"
+                    ? phoneWatchLinkMsg.text
+                    : tx("Escribe el código del reloj", "Enter code from watch")}
+                </span>
+              )}
             </form>
 
             {/* Right Bento Tile: Live Heart Rate */}
-            <div className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[11px] py-[11px] flex flex-col justify-between gap-[7px] min-w-0">
+            <div className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[11px] py-[11px] flex flex-col justify-between gap-[8px] min-w-0">
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[9.5px] font-extrabold tracking-[0.12em] text-white uppercase leading-none">
                   {tx("PULSO", "PULSE")}
                 </span>
                 <span
                   className={`w-[7px] h-[7px] rounded-full shrink-0 ${
-                    bleHrStatus.state === "connected" ? "bg-[#00C853]" : "bg-[#00BFFF]"
+                    bleHrStatus.state === "connected"
+                      ? "bg-[#00C853]"
+                      : bleHrStatus.errorCode
+                      ? "bg-[#FFE500]"
+                      : "bg-[#00BFFF]"
                   }`}
                 />
               </div>
@@ -2667,24 +2820,52 @@ export default function SmartwatchMiniApp({
               <button
                 type="button"
                 onClick={() => setShowBleHrModal(true)}
-                className={`w-full py-[8px] px-[6px] rounded-[11px] text-[11px] font-extrabold uppercase tracking-[0.08em] text-center text-white tabular-nums cursor-pointer active:scale-95 transition ${
+                className={`w-full min-h-[40px] h-[42px] px-[6px] rounded-[11px] text-[11px] font-extrabold uppercase tracking-[0.06em] text-center text-white tabular-nums cursor-pointer active:scale-95 transition ${
                   bleHrStatus.state === "connected"
                     ? "bg-[#061A12] border border-[#00C853]/55"
+                    : bleHrStatus.errorCode
+                    ? "bg-[#151205] border border-[#FFE500]/60"
                     : "bg-[#101A24] border border-[#00BFFF]/45"
                 }`}
               >
                 {bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30
                   ? `${bleHrStatus.currentBpm} BPM`
+                  : bleHrStatus.errorCode
+                  ? tx("Reintentar", "Retry")
                   : t("bleHrConnect")}
               </button>
 
-              <span className="text-[10px] font-semibold text-white text-center leading-tight">
+              <span className="text-[10px] font-semibold text-white text-center leading-tight break-words">
                 {bleHrStatus.state === "connected"
                   ? bleHrStatus.deviceName || tx("Conectado", "Connected")
+                  : bleHrStatus.errorCode === "WEAR_APP_REQUIRED"
+                  ? tx("Abre app en reloj", "Open watch app")
+                  : bleHrStatus.errorCode === "CONNECT_FAILED"
+                  ? tx("Error de conexión", "Connect failed")
+                  : bleHrStatus.errorCode === "NATIVE_SCAN_FAILED"
+                  ? tx("Activa Bluetooth", "Turn on Bluetooth")
+                  : bleHrStatus.errorCode === "BLE_UNSUPPORTED"
+                  ? tx("BT no soportado", "BT unsupported")
                   : tx("Sensor / Reloj", "Sensor / Watch")}
               </span>
             </div>
           </div>
+
+          {hasCloudWatchLinked && (
+            <button
+              type="button"
+              disabled={isUnlinkingPhoneWatch}
+              onClick={handleUnlinkPhoneWatch}
+              className="w-full min-h-[40px] px-3.5 rounded-[13px] bg-[#0E121B] hover:bg-[#171D2B] border border-white/50 text-white text-[11.5px] font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition disabled:opacity-55"
+            >
+              <Unlink size={13} aria-hidden="true" />
+              <span>
+                {isUnlinkingPhoneWatch
+                  ? tx("Desvinculando", "Unlinking")
+                  : tx("Desvincular reloj", "Unlink watch")}
+              </span>
+            </button>
+          )}
 
           {/* 3. Hero Smartwatch Centerpiece + Discreet Round/Square Corner Toggle */}
           <div className="w-full relative flex items-center justify-center pt-[18px] pb-[4px]">

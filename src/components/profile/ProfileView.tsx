@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useId, useMemo } from "react";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import {
   UserProfile,
@@ -13,7 +13,7 @@ import {
   getExternalCoachUid,
   getCanonicalCoachClubId
 } from "@/lib/authService";
-import { saveLocalSetting, getLocalSetting } from "@/lib/db/indexedDB";
+import { saveLocalSetting, getLocalSetting, getLocalSessions } from "@/lib/db/indexedDB";
 import {
   ArrowLeft,
   LogOut,
@@ -27,7 +27,11 @@ import {
   AlertCircle,
   MessageCircle,
   Ruler,
-  Share2
+  Share2,
+  ChevronDown,
+  Crosshair,
+  Pencil,
+  X
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import LanguageSelector from "../ui/LanguageSelector";
@@ -39,6 +43,8 @@ import {
   UnitSystem,
   parseLocaleDecimal,
   getDefaultUnitSystemForCountry,
+  formatShootingDistance,
+  yardsToMeters,
   cmToFeetInches,
   feetInchesToCm,
   kgToLbs,
@@ -47,6 +53,13 @@ import {
   formatWeightRegional,
   formatRegionalDate
 } from "@/lib/i18n/regionalUtils";
+import {
+  SightMarkEntry,
+  loadSightMarks,
+  saveSightMark,
+  deleteSightMark,
+  mergeSightMarksFromSessions
+} from "@/lib/scoring/sightMarksStore";
 
 interface ProfileViewProps {
   user: UserProfile;
@@ -103,6 +116,14 @@ export default function ProfileView({
 }: ProfileViewProps) {
   const { language, unitSystem, setUnitSystem, t, tx } = useLanguage();
   const isEs = language === "es";
+  const profileTabsId = useId();
+  const [activeTab, setActiveTab] = useState<"EQUIPMENT" | "PERSONAL" | "SETTINGS">("EQUIPMENT");
+
+  const getLocalizedBowType = (bowType?: string) => {
+    if (bowType === "Compound") return t("bowCompound");
+    if (bowType === "Barebow") return t("bowBarebow");
+    return t("bowRecurve");
+  };
 
   // Section edit toggles
   const [editPersonal, setEditPersonal] = useState(false);
@@ -248,6 +269,177 @@ export default function ProfileView({
   };
 
   const [bowsList, setBowsList] = useState<EditableBowConfig[]>(parseInitialBows(user));
+
+  // Sight Marks Notebook state (per bow, hydrated from localStorage + local sessions)
+  const [selectedSightBowIdx, setSelectedSightBowIdx] = useState<number>(0);
+  const [localUserSessions, setLocalUserSessions] = useState<
+    Array<{
+      userId?: string;
+      userUid?: string;
+      deletedByArcher?: boolean;
+      bowId?: string;
+      bowType?: string;
+      distance?: number;
+      sightMark?: string | number;
+      timestamp?: number;
+    }>
+  >([]);
+  const [sightMarksRev, setSightMarksRev] = useState<number>(0);
+  const [dismissedSessionMarks, setDismissedSessionMarks] = useState<Record<string, number[]>>({});
+  const [sightFormOpen, setSightFormOpen] = useState<boolean>(false);
+  const [sightCustomMode, setSightCustomMode] = useState<boolean>(false);
+  const [sightEditDistM, setSightEditDistM] = useState<number | null>(null);
+  const [sightCustomDistInput, setSightCustomDistInput] = useState<string>("");
+  const [sightMarkInput, setSightMarkInput] = useState<string>("");
+  const [sightNoteInput, setSightNoteInput] = useState<string>("");
+  const [sightFormError, setSightFormError] = useState<string>("");
+
+  const safeSightBowIdx = Math.min(selectedSightBowIdx, Math.max(0, bowsList.length - 1));
+  const activeSightBow = bowsList[safeSightBowIdx] || bowsList[0];
+  const activeSightBowId = activeSightBow?.id || "BOW-1";
+  const activeSightBowType = activeSightBow?.type;
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSessionsForSightMarks = async () => {
+      try {
+        const all = await getLocalSessions();
+        if (cancelled) return;
+        const own = all.filter(
+          (s) =>
+            s &&
+            (s.userId === user.uid || s.userUid === user.uid) &&
+            s.deletedByArcher !== true &&
+            s.sightMark !== undefined &&
+            s.sightMark !== null &&
+            String(s.sightMark).trim().length > 0
+        );
+        setLocalUserSessions(own);
+      } catch {}
+    };
+    loadSessionsForSightMarks();
+    const onLocalDbChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ store?: string }>).detail;
+      if (!detail || detail.store === "sessions_local") {
+        loadSessionsForSightMarks();
+      }
+    };
+    window.addEventListener("local-db-change", onLocalDbChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("local-db-change", onLocalDbChange);
+    };
+  }, [user.uid]);
+
+  const matchingSightSessions = useMemo(() => {
+    if (localUserSessions.length === 0) return [];
+    if (bowsList.length <= 1) return localUserSessions;
+    return localUserSessions.filter((s) => {
+      if (s.bowId && s.bowId === activeSightBowId) return true;
+      if (!s.bowId) {
+        if (s.bowType && activeSightBowType) return s.bowType === activeSightBowType;
+        return safeSightBowIdx === 0;
+      }
+      return false;
+    });
+  }, [localUserSessions, bowsList.length, activeSightBowId, activeSightBowType, safeSightBowIdx]);
+
+  const sightMarks: SightMarkEntry[] = useMemo(() => {
+    void sightMarksRev;
+    const storedSet = new Set(
+      loadSightMarks(user.uid, activeSightBowId).map((e) => e.distanceM)
+    );
+    const dismissed = new Set(dismissedSessionMarks[activeSightBowId] || []);
+    return mergeSightMarksFromSessions(
+      user.uid,
+      matchingSightSessions,
+      activeSightBowId
+    ).filter((entry) => storedSet.has(entry.distanceM) || !dismissed.has(entry.distanceM));
+  }, [user.uid, activeSightBowId, matchingSightSessions, dismissedSessionMarks, sightMarksRev]);
+
+  const handleOpenSightPreset = (distM: number) => {
+    const existing = sightMarks.find((e) => e.distanceM === distM);
+    setSightCustomMode(false);
+    setSightEditDistM(distM);
+    setSightCustomDistInput("");
+    setSightMarkInput(existing?.mark || "");
+    setSightNoteInput(existing?.note || "");
+    setSightFormError("");
+    setSightFormOpen(true);
+  };
+
+  const handleOpenCustomSight = () => {
+    setSightCustomMode(true);
+    setSightEditDistM(null);
+    setSightCustomDistInput("");
+    setSightMarkInput("");
+    setSightNoteInput("");
+    setSightFormError("");
+    setSightFormOpen(true);
+  };
+
+  const handleEditSightEntry = (entry: SightMarkEntry) => {
+    setSightCustomMode(false);
+    setSightEditDistM(entry.distanceM);
+    setSightCustomDistInput("");
+    setSightMarkInput(entry.mark);
+    setSightNoteInput(entry.note || "");
+    setSightFormError("");
+    setSightFormOpen(true);
+  };
+
+  const handleSaveSightEntry = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    let targetDistM = sightEditDistM || 0;
+    if (sightCustomMode) {
+      const rawDist = parseLocaleDecimal(sightCustomDistInput, 0);
+      if (rawDist <= 0) {
+        setSightFormError(
+          tx("Ingresa una distancia válida.", "Please enter a valid distance.")
+        );
+        return;
+      }
+      targetDistM =
+        unitSystem === "imperial"
+          ? Math.max(1, Math.round(yardsToMeters(rawDist)))
+          : Math.round(rawDist);
+    }
+    if (targetDistM <= 0 || targetDistM > 300) {
+      setSightFormError(
+        tx("Ingresa una distancia entre 1 y 300 m.", "Enter a distance between 1 and 300 m.")
+      );
+      return;
+    }
+    const cleanMark = sightMarkInput.trim();
+    if (!cleanMark) {
+      setSightFormError(
+        tx("Escribe tu marca de mira (ej. 4.8 o 52 mm).", "Enter your sight mark (e.g. 4.8 or 52 mm).")
+      );
+      return;
+    }
+    saveSightMark(user.uid, targetDistM, cleanMark, activeSightBowId, sightNoteInput.trim());
+    setDismissedSessionMarks((prev) => ({
+      ...prev,
+      [activeSightBowId]: (prev[activeSightBowId] || []).filter((d) => d !== targetDistM)
+    }));
+    setSightMarksRev((r) => r + 1);
+    setSightFormOpen(false);
+    setSightFormError("");
+    triggerHaptic("confirm");
+  };
+
+  const handleDeleteSightEntry = (distM: number) => {
+    deleteSightMark(user.uid, distM, activeSightBowId);
+    setDismissedSessionMarks((prev) => ({
+      ...prev,
+      [activeSightBowId]: Array.from(new Set([...(prev[activeSightBowId] || []), distM]))
+    }));
+    setSightMarksRev((r) => r + 1);
+    if (sightFormOpen && !sightCustomMode && sightEditDistM === distM) {
+      setSightFormOpen(false);
+    }
+    triggerHaptic("tick");
+  };
 
   useEffect(() => {
     if (!editBow) {
@@ -723,6 +915,35 @@ export default function ProfileView({
     return { height: hCm, weight: wKg };
   };
 
+  const handleCancelPersonal = () => {
+    setFullName(user.fullName);
+    setNickname(user.nickname || "");
+    setClubName(
+      user.clubName &&
+        !["club archery 101010", "club olímpico", "club olimpico", "club deportivo", "arqueros"].includes(
+          user.clubName.trim().toLowerCase()
+        )
+        ? user.clubName
+        : ""
+    );
+    setBirthDate(user.birthDate);
+    setCountry(user.country || "CR");
+    setCity(user.city || "");
+    setGender(user.gender);
+    if (user.whatsappNumber && user.whatsappNumber.trim()) {
+      setClubWhatsApp(user.whatsappNumber);
+    } else {
+      const dial = COUNTRIES_MAP[user.country || "CR"]?.dialCode;
+      setClubWhatsApp(dial ? `${dial} ` : "");
+    }
+    setEditPersonal(false);
+  };
+
+  const handleCancelBow = () => {
+    setBowsList(parseInitialBows(user));
+    setEditBow(false);
+  };
+
   const handleSavePersonal = async () => {
     const trimmedFullName = fullName.trim().slice(0, 100);
     if (!trimmedFullName) {
@@ -1101,1029 +1322,1491 @@ export default function ProfileView({
         </div>
       </div>
 
-      {/* SECTION 1: Personal Data */}
-      <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 md:p-5 flex flex-col gap-3">
-        <div className="flex justify-between items-center border-b border-white/5 pb-3">
-          <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider">
-            {t("personalData")}
-          </h4>
-          <button
-            type="button"
-            onClick={() => {
-              if (editPersonal) handleSavePersonal();
-              else setEditPersonal(true);
-            }}
-            className="h-8 px-3.5 rounded-lg bg-cyan-neon/10 hover:bg-cyan-neon/20 border border-cyan-neon/30 text-cyan-neon text-[13.3px] font-black uppercase tracking-wider transition cursor-pointer flex items-center justify-center"
-          >
-            {editPersonal ? t("save") : tx("Editar", "Edit")}
-          </button>
-        </div>
-
-        {editPersonal ? (
-          <div className="flex flex-col gap-3 mt-1">
-            <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-              <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                  {t("fullName")}
-                </label>
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
-                  placeholder=""
-                />
-              </div>
-              <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                <label className="text-[13.3px] text-white uppercase font-black tracking-widest break-words leading-tight">
-                  {t("nickname")}
-                </label>
-                <input
-                  type="text"
-                  maxLength={50}
-                  value={nickname}
-                  onChange={(e) => setNickname(e.target.value)}
-                  className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
-                  placeholder=""
-                />
-              </div>
-            </div>
-            <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-              <div className="flex flex-col gap-1.5 min-w-0">
-                <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                  {t("birthDate")}
-                </label>
-                <input
-                  type="date"
-                  value={birthDate}
-                  onChange={(e) => setBirthDate(e.target.value)}
-                  className="h-11 min-w-0 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-xs sm:text-sm px-2.5 rounded-xl outline-none uppercase [color-scheme:dark] tabular-nums transition"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5 min-w-0">
-                <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                  {t("city")}
-                </label>
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="h-11 min-w-0 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
-                  placeholder={t("city")}
-                />
-              </div>
-            </div>
-            <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-              <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                  {t("country")}
-                </label>
-                <select
-                  value={country}
-                  onChange={(e) => handleCountryChangeInProfile(e.target.value)}
-                  className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none [color-scheme:dark] transition"
-                >
-                  {COUNTRIES.map((c) => (
-                    <option key={c.code} value={c.code} className="bg-black text-white">
-                      {c.flag} {getLocalizedCountryName(c.code, language)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                  {t("gender")}
-                </label>
-                <select
-                  value={gender}
-                  onChange={(e) => setGender(e.target.value)}
-                  className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none [color-scheme:dark] transition"
-                >
-                  <option value="M" className="bg-black text-white">
-                    {t("genderM")}
-                  </option>
-                  <option value="F" className="bg-black text-white">
-                    {t("genderF")}
-                  </option>
-                  <option value="O" className="bg-black text-white">
-                    {t("genderO")}
-                  </option>
-                </select>
-              </div>
-            </div>
-
-            {/* Regional Height / Weight Inputs */}
-            {renderBiometricEditInputs()}
-
-            <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-              <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                <label className="text-[12.5px] text-white uppercase font-black tracking-wider break-words leading-tight">
-                  {t("phoneMessagingLabel")}
-                </label>
-                <input
-                  type="tel"
-                  inputMode="tel"
-                  dir="ltr"
-                  value={clubWhatsApp}
-                  onChange={(e) => setClubWhatsApp(e.target.value)}
-                  className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none tabular-nums transition"
-                  placeholder={`${currentDialCode} 88888888`}
-                />
-              </div>
-              <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                <label className="text-[12.5px] text-white uppercase font-black tracking-wider break-words leading-tight">
-                  {tx("Club (Opcional)", "Club (Optional)")}
-                </label>
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={clubName}
-                  onChange={(e) => setClubName(e.target.value)}
-                  className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
-                  placeholder={tx("Club (Opcional)", "Club (Optional)")}
-                />
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2 mt-1">
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
-                {t("fullName")}:
-              </span>
-              <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>{user.fullName}</span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
-                {tx("Alias para Retos:", "Match Alias:")}
-              </span>
-              <span className={`text-cyan-neon text-[13.8px] tabular-nums font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>
-                @{user.nickname || "arquero"}
-              </span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
-                {tx("Club (Opcional):", "Club (Optional):")}
-              </span>
-              <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>{clubName.trim() || "—"}</span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " min-w-0 break-words leading-tight" : ""}`}>
-                {t("birthDate")}:
-              </span>
-              <span className={`text-white text-[13.8px] tabular-nums font-bold${!isEs ? " shrink-0 text-end" : ""}`}>
-                {user.birthDate ? formatRegionalDate(user.birthDate, language) : "—"}
-              </span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
-                {t("city")}:
-              </span>
-              <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>{user.city || "—"}</span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
-                {t("country")}:
-              </span>
-              <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>
-                {COUNTRIES_MAP[user.country]?.flag ||
-                  COUNTRIES.find((c) => c.code === user.country)?.flag}{" "}
-                {getLocalizedCountryName(user.country, language)}
-              </span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
-                {t("gender")}:
-              </span>
-              <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>
-                {user.gender === "M"
-                  ? t("genderM")
-                  : user.gender === "F"
-                  ? t("genderF")
-                  : t("genderO")}
-              </span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " min-w-0 break-words leading-tight" : ""}`}>
-                {unitSystem === "imperial"
-                  ? tx("Estatura (ft/in):", "Height (ft/in):")
-                  : `${t("height")}:`}
-              </span>
-              <span dir={!isEs ? "ltr" : undefined} className={`text-white text-[13.8px] tabular-nums font-bold${!isEs ? " shrink-0 text-end" : ""}`}>
-                {formatHeightRegional(user.physicalData?.height, unitSystem)}
-              </span>
-            </div>
-            <div className={`flex justify-between items-center py-1.5${!isEs ? " gap-2 min-w-0" : ""}`}>
-              <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " min-w-0 break-words leading-tight" : ""}`}>
-                {unitSystem === "imperial" ? `${t("weightImperialLbs")}:` : `${t("weight")}:`}
-              </span>
-              <span dir={!isEs ? "ltr" : undefined} className={`text-white text-[13.8px] tabular-nums font-bold${!isEs ? " shrink-0 text-end" : ""}`}>
-                {formatWeightRegional(user.physicalData?.weight, unitSystem)}
-              </span>
-            </div>
-          </div>
-        )}
+      {/* 3-Tab Profile Navigation Bar (Equipo y Mira | Datos | Ajustes) */}
+      <div
+        role="tablist"
+        aria-label={tx("Secciones de perfil", "Profile sections")}
+        className="bg-[#0B0E15] border border-white/[0.10] rounded-2xl p-1 grid grid-cols-3 gap-1"
+      >
+        {(
+          [
+            { id: "EQUIPMENT" as const, label: tx("Equipo y Mira", "Gear & Sight") },
+            { id: "PERSONAL" as const, label: tx("Datos", "Profile") },
+            { id: "SETTINGS" as const, label: tx("Ajustes", "Settings") }
+          ] as const
+        ).map((tab, idx, arr) => {
+          const isSelected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              id={`${profileTabsId}-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls={`${profileTabsId}-panel-${tab.id}`}
+              tabIndex={isSelected ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  const next = arr[(idx + 1) % arr.length];
+                  setActiveTab(next.id);
+                  document.getElementById(`${profileTabsId}-tab-${next.id}`)?.focus();
+                } else if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  const prev = arr[(idx - 1 + arr.length) % arr.length];
+                  setActiveTab(prev.id);
+                  document.getElementById(`${profileTabsId}-tab-${prev.id}`)?.focus();
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  setActiveTab(arr[0].id);
+                  document.getElementById(`${profileTabsId}-tab-${arr[0].id}`)?.focus();
+                } else if (e.key === "End") {
+                  e.preventDefault();
+                  const last = arr[arr.length - 1];
+                  setActiveTab(last.id);
+                  document.getElementById(`${profileTabsId}-tab-${last.id}`)?.focus();
+                }
+              }}
+              className={`min-h-[44px] px-2 py-1.5 rounded-xl text-[12.5px] sm:text-[13px] font-black uppercase tracking-wide flex items-center justify-center text-center leading-tight break-words transition cursor-pointer ${
+                isSelected
+                  ? "bg-cyan-neon text-black"
+                  : "bg-transparent text-white hover:bg-white/[0.06]"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
-      {/* SECTION 2: Bow configuration (Arco #1, Arco #2, Arco #3) */}
-      <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 md:p-5 flex flex-col gap-4">
-        {/* Header */}
-        <div className="flex justify-between items-center border-b border-white/5 pb-3">
-          <div className="flex items-center gap-2">
-            <Target size={18} className="text-cyan-neon" />
-            <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider">
-              {t("bowConfig")}
-            </h4>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (editBow) handleSaveBow();
-              else setEditBow(true);
-            }}
-            className="h-8 px-3.5 rounded-lg bg-cyan-neon/10 hover:bg-cyan-neon/20 border border-cyan-neon/30 text-cyan-neon text-[13.3px] font-black uppercase tracking-wider transition cursor-pointer flex items-center justify-center"
-          >
-            {editBow ? t("save") : tx("Editar", "Edit")}
-          </button>
-        </div>
+      {/* TAB 1: EQUIPO Y MIRA (Sight Marks Notebook + Bow Configuration) */}
+      {activeTab === "EQUIPMENT" && (
+        <div
+          id={`${profileTabsId}-panel-EQUIPMENT`}
+          role="tabpanel"
+          aria-labelledby={`${profileTabsId}-tab-EQUIPMENT`}
+          className="flex flex-col gap-5"
+        >
+          {/* SIGHT MARKS NOTEBOOK CARD */}
+          <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 md:p-5 flex flex-col gap-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-white/5 pb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Crosshair size={18} className="text-[#FFE500] shrink-0" aria-hidden="true" />
+                <div className="flex flex-col min-w-0">
+                  <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider leading-tight break-words">
+                    {tx("Marcas de Mira", "Sight Marks")}
+                  </h4>
+                  <span className="text-[11.5px] font-semibold text-white/80 leading-tight break-words">
+                    {tx(
+                      "Libreta rápida por arco y distancia",
+                      "Quick notebook by bow and distance"
+                    )}
+                  </span>
+                </div>
+              </div>
+              <span className="text-[11.5px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-[#141925] border border-white/[0.12] text-white shrink-0 tabular-nums">
+                {sightMarks.length} {tx("marcas", "marks")}
+              </span>
+            </div>
 
-        {editBow ? (
-          <div className="flex flex-col gap-4">
-            {bowsList.map((bow, idx) => {
-              const bowNumber = idx + 1;
-              const isPrimary = idx === 0;
+            {/* Per-Bow Selector Pills (when archer has multiple bows) */}
+            {bowsList.length > 1 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {bowsList.map((b, idx) => {
+                  const isSel = idx === safeSightBowIdx;
+                  return (
+                    <button
+                      key={b.id || idx}
+                      type="button"
+                      onClick={() => {
+                        setSelectedSightBowIdx(idx);
+                        setSightFormOpen(false);
+                        setSightFormError("");
+                      }}
+                      className={`min-h-[36px] px-3 rounded-xl border text-[12px] font-black uppercase tracking-wide transition cursor-pointer ${
+                        isSel
+                          ? "bg-white text-black border-white"
+                          : "bg-[#080A0F] text-white border-white/[0.12] hover:border-white/30"
+                      }`}
+                    >
+                      {tx(`Arco #${idx + 1}`, `Bow #${idx + 1}`)} · {getLocalizedBowType(b.type)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-              return (
-                <div
-                  key={bow.id || idx}
-                  className="bg-neutral-950/80 border border-white/10 rounded-2xl p-4 flex flex-col gap-3.5 shadow-md relative"
-                >
-                  {/* Bow Header */}
-                  <div className="flex justify-between items-center border-b border-white/5 pb-2">
-                    <h5 className="text-white text-[13.8px] font-black uppercase tracking-wider tabular-nums">
-                      {tx(`Arco #${bowNumber}`, `Bow #${bowNumber}`)}
-                    </h5>
+            {/* Quick Distance Chips (18 m | 30 m | 50 m | 70 m | + Distancia) */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {[18, 30, 50, 70].map((distM) => {
+                const hasSaved = sightMarks.some((e) => e.distanceM === distM);
+                const isEditingThis = sightFormOpen && !sightCustomMode && sightEditDistM === distM;
+                return (
+                  <button
+                    key={distM}
+                    type="button"
+                    onClick={() => handleOpenSightPreset(distM)}
+                    className={`min-h-[38px] px-3 rounded-xl border text-[12.5px] font-extrabold tabular-nums transition cursor-pointer active:scale-95 ${
+                      isEditingThis
+                        ? "bg-cyan-neon text-black border-cyan-neon font-black"
+                        : hasSaved
+                        ? "bg-[#121622] border-[#FFE500]/55 text-white hover:border-[#FFE500]"
+                        : "bg-[#080A0F] border-white/[0.12] text-white hover:border-cyan-neon/55"
+                    }`}
+                  >
+                    {formatShootingDistance(distM, unitSystem)}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={handleOpenCustomSight}
+                className={`min-h-[38px] px-3 rounded-xl border text-[12.5px] font-extrabold inline-flex items-center gap-1 transition cursor-pointer active:scale-95 ${
+                  sightFormOpen && sightCustomMode
+                    ? "bg-cyan-neon text-black border-cyan-neon font-black"
+                    : "bg-[#080A0F] border-dashed border-cyan-neon/45 text-cyan-neon hover:border-cyan-neon"
+                }`}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>{tx("Distancia", "Distance")}</span>
+              </button>
+            </div>
 
-                    {!isPrimary && (
+            {/* Inline Add / Edit Sight Mark Form */}
+            {sightFormOpen && (
+              <form
+                onSubmit={handleSaveSightEntry}
+                className="bg-[#080B11] border border-cyan-neon/35 rounded-2xl p-3.5 flex flex-col gap-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-black uppercase tracking-wider text-cyan-neon tabular-nums">
+                    {sightCustomMode
+                      ? tx("Nueva distancia", "Custom distance")
+                      : `${tx("Marca para", "Mark for")} ${formatShootingDistance(
+                          sightEditDistM || 18,
+                          unitSystem
+                        )}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSightFormOpen(false);
+                      setSightFormError("");
+                    }}
+                    aria-label={t("cancel")}
+                    className="w-8 h-8 rounded-lg bg-[#121621] border border-white/[0.14] text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+
+                {sightFormError && (
+                  <div
+                    role="alert"
+                    className="bg-white text-black rounded-xl px-3 py-2 text-[12px] font-bold leading-snug"
+                  >
+                    {sightFormError}
+                  </div>
+                )}
+
+                <div className={`grid ${sightCustomMode ? "grid-cols-2" : "grid-cols-1"} gap-2.5`}>
+                  {sightCustomMode && (
+                    <div className="flex flex-col gap-1 min-w-0">
+                      <label className="text-[11px] text-white uppercase font-black tracking-wider">
+                        {unitSystem === "imperial"
+                          ? tx("Distancia (yd)", "Distance (yd)")
+                          : tx("Distancia (m)", "Distance (m)")}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={sightCustomDistInput}
+                        onChange={(e) => {
+                          setSightCustomDistInput(e.target.value);
+                          if (sightFormError) setSightFormError("");
+                        }}
+                        placeholder={unitSystem === "imperial" ? "40" : "40"}
+                        className="h-11 w-full bg-neutral-900 border border-white/15 focus:border-cyan-neon text-white text-[14px] font-bold px-3 rounded-xl outline-none tabular-nums"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-1 min-w-0">
+                    <label className="text-[11px] text-white uppercase font-black tracking-wider">
+                      {tx("Marca de mira", "Sight mark")}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={sightMarkInput}
+                      onChange={(e) => {
+                        setSightMarkInput(e.target.value);
+                        if (sightFormError) setSightFormError("");
+                      }}
+                      placeholder={tx("Ej. 4.8 o 52 mm", "e.g. 4.8 or 52 mm")}
+                      className="h-11 w-full bg-neutral-900 border border-white/15 focus:border-cyan-neon text-[#FFE500] text-[16px] font-black px-3 rounded-xl outline-none tabular-nums placeholder:text-white/35 placeholder:font-semibold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1 min-w-0">
+                  <label className="text-[11px] text-white uppercase font-black tracking-wider">
+                    {tx("Nota (Opcional)", "Note (Optional)")}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={sightNoteInput}
+                    onChange={(e) => setSightNoteInput(e.target.value)}
+                    placeholder={tx("Ej. Flecha X10, luz solar, viento", "e.g. X10 arrow, sunlight, wind")}
+                    className="h-10 w-full bg-neutral-900 border border-white/15 focus:border-cyan-neon text-white text-[13px] px-3 rounded-xl outline-none placeholder:text-white/35"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSightFormOpen(false);
+                      setSightFormError("");
+                    }}
+                    className="min-h-[42px] rounded-xl bg-[#10141D] hover:bg-[#171D2B] border border-white/35 text-white font-black text-[12.5px] uppercase tracking-wider cursor-pointer transition"
+                  >
+                    {t("cancel")}
+                  </button>
+                  <button
+                    type="submit"
+                    className="min-h-[42px] rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-[12.5px] uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
+                  >
+                    <Check size={15} strokeWidth={3} aria-hidden="true" />
+                    <span>{t("save")}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Saved Sight Marks List */}
+            {sightMarks.length === 0 ? (
+              <div className="bg-[#080A0F] border border-white/[0.07] rounded-2xl px-3.5 py-4 text-center text-[13px] font-medium text-white/90 leading-snug">
+                {tx(
+                  "Toca una distancia arriba (18 m, 30 m, 50 m, 70 m) para anotar tu marca de mira. También se importan automáticamente de tus sesiones.",
+                  "Tap a distance above to record your sight mark. Marks logged in your sessions are also imported automatically."
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {sightMarks.map((entry) => (
+                  <div
+                    key={entry.distanceM}
+                    className="bg-[#080A0F] border border-white/[0.09] rounded-2xl px-3 py-2.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <span className="min-w-[56px] min-h-[36px] px-2 rounded-xl bg-[#121622] border border-white/[0.14] text-white text-[13.5px] font-black tabular-nums flex items-center justify-center shrink-0">
+                        {formatShootingDistance(entry.distanceM, unitSystem)}
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="text-[21px] font-black text-[#FFE500] tabular-nums leading-tight break-words">
+                          {entry.mark}
+                        </span>
+                        {entry.note && (
+                          <span className="text-[11.5px] font-semibold text-white/85 leading-snug break-words mt-0.5">
+                            {entry.note}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleRemoveBow(idx)}
-                        className="h-7 px-2.5 rounded-lg bg-white hover:bg-neutral-200 border border-white text-black text-[13.3px] font-black flex items-center gap-1.5 transition cursor-pointer"
-                        title={tx("Eliminar este arco", "Delete this bow")}
+                        onClick={() => handleEditSightEntry(entry)}
+                        aria-label={`${tx("Editar marca", "Edit mark")} ${formatShootingDistance(
+                          entry.distanceM,
+                          unitSystem
+                        )}`}
+                        className="min-w-[38px] min-h-[38px] w-[38px] h-[38px] rounded-xl bg-[#121622] border border-white/[0.18] hover:border-cyan-neon text-white flex items-center justify-center cursor-pointer active:scale-95 transition"
                       >
-                        <Trash2 size={12} />
-                        <span>{t("delete")}</span>
+                        <Pencil size={14} aria-hidden="true" />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSightEntry(entry.distanceM)}
+                        aria-label={`${t("delete")} ${formatShootingDistance(
+                          entry.distanceM,
+                          unitSystem
+                        )}`}
+                        className="min-w-[38px] min-h-[38px] w-[38px] h-[38px] rounded-xl bg-[#10141D] hover:bg-white hover:text-black border border-white/40 text-white flex items-center justify-center cursor-pointer active:scale-95 transition"
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-                  {/* Tipo de Arco Selector */}
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[13.3px] text-white uppercase font-black tracking-widest">
-                      {t("bowType")}
-                    </label>
-                    <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                      {(["Recurve", "Compound", "Barebow"] as const).map((typeOption) => {
-                        const isSelected = bow.type === typeOption;
-                        const label =
-                          typeOption === "Recurve"
-                            ? t("bowRecurve")
-                            : typeOption === "Compound"
-                            ? t("bowCompound")
-                            : t("bowBarebow");
-                        return (
+          {/* SECTION 2: Bow configuration (Arco #1, Arco #2, Arco #3) */}
+          <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 md:p-5 flex flex-col gap-4">
+            {/* Header */}
+            <div className="flex justify-between items-center gap-2 border-b border-white/5 pb-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Target size={18} className="text-cyan-neon shrink-0" />
+                <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider break-words leading-tight">
+                  {t("bowConfig")}
+                </h4>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {editBow && (
+                  <button
+                    type="button"
+                    onClick={handleCancelBow}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#10141D] hover:bg-[#171D2B] border border-white/35 text-white text-[12.5px] font-black uppercase tracking-wider transition cursor-pointer flex items-center justify-center"
+                  >
+                    {t("cancel")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editBow) handleSaveBow();
+                    else setEditBow(true);
+                  }}
+                  className="min-h-[36px] px-3.5 rounded-lg bg-cyan-neon/10 hover:bg-cyan-neon/20 border border-cyan-neon/35 text-cyan-neon text-[12.5px] font-black uppercase tracking-wider transition cursor-pointer flex items-center justify-center"
+                >
+                  {editBow ? t("save") : tx("Editar", "Edit")}
+                </button>
+              </div>
+            </div>
+
+            {editBow ? (
+              <div className="flex flex-col gap-4">
+                {bowsList.map((bow, idx) => {
+                  const bowNumber = idx + 1;
+                  const isPrimary = idx === 0;
+
+                  return (
+                    <div
+                      key={bow.id || idx}
+                      className="bg-neutral-950/80 border border-white/10 rounded-2xl p-4 flex flex-col gap-3.5 shadow-md relative"
+                    >
+                      {/* Bow Header */}
+                      <div className="flex justify-between items-center border-b border-white/5 pb-2">
+                        <h5 className="text-white text-[13.8px] font-black uppercase tracking-wider tabular-nums">
+                          {tx(`Arco #${bowNumber}`, `Bow #${bowNumber}`)}
+                        </h5>
+
+                        {!isPrimary && (
                           <button
-                            key={typeOption}
                             type="button"
-                            onClick={() => handleUpdateBow(idx, { type: typeOption })}
-                            className={`h-10 px-1 flex items-center justify-center rounded-xl text-[12.6px] sm:text-[15px] font-black uppercase tracking-tighter sm:tracking-tight leading-tight break-words transition border cursor-pointer ${
-                              isSelected
+                            onClick={() => handleRemoveBow(idx)}
+                            className="h-8 px-2.5 rounded-lg bg-white hover:bg-neutral-200 border border-white text-black text-[12.5px] font-black flex items-center gap-1.5 transition cursor-pointer"
+                            title={tx("Eliminar este arco", "Delete this bow")}
+                          >
+                            <Trash2 size={12} />
+                            <span>{t("delete")}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Tipo de Arco Selector */}
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-[13.3px] text-white uppercase font-black tracking-widest">
+                          {t("bowType")}
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                          {(["Recurve", "Compound", "Barebow"] as const).map((typeOption) => {
+                            const isSelected = bow.type === typeOption;
+                            const label = getLocalizedBowType(typeOption);
+                            return (
+                              <button
+                                key={typeOption}
+                                type="button"
+                                onClick={() => handleUpdateBow(idx, { type: typeOption })}
+                                className={`h-10 px-1 flex items-center justify-center rounded-xl text-[12.6px] sm:text-[15px] font-black uppercase tracking-tighter sm:tracking-tight leading-tight break-words transition border cursor-pointer ${
+                                  isSelected
+                                    ? "bg-cyan-neon text-black border-cyan-neon"
+                                    : "bg-neutral-900 text-white border-white/5 hover:border-white/15 hover:text-white"
+                                }`}
+                              >
+                                {isEs ? (
+                                  label
+                                ) : (
+                                  <span className="block break-words leading-tight max-w-full text-center">{label}</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Fila: Marca y Modelo */}
+                      <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
+                        <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                          <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                            {t("bowBrand")}
+                          </label>
+                          <input
+                            type="text"
+                            value={bow.brand}
+                            onChange={(e) => handleUpdateBow(idx, { brand: e.target.value })}
+                            placeholder={tx("Ej. Olímpico, Pro", "e.g. Olympic, Pro")}
+                            className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition placeholder:text-white/40"
+                          />
+                        </div>
+                        <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                          <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                            {t("bowModel")}
+                          </label>
+                          <input
+                            type="text"
+                            value={bow.model}
+                            onChange={(e) => handleUpdateBow(idx, { model: e.target.value })}
+                            placeholder={tx("Ej. Competición", "e.g. Competition")}
+                            className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition placeholder:text-white/40"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Fila: Potencia y Apertura (Decimal comma friendly) */}
+                      <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
+                        <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                          <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                            {t("poundage")}
+                          </label>
+                          <div dir="ltr" className="relative flex items-center">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              dir="ltr"
+                              value={bow.poundageInput}
+                              onChange={(e) => handleUpdateBow(idx, { poundageInput: e.target.value })}
+                              placeholder={tx("Ej. 38,5", "e.g. 38.5")}
+                              className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] pl-3.5 pr-12 rounded-xl outline-none tabular-nums transition placeholder:text-white/40"
+                            />
+                            <span className="absolute right-3 text-[14.7px] text-cyan-neon font-black pointer-events-none uppercase">
+                              lbs
+                            </span>
+                          </div>
+                        </div>
+                        <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                          <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                            {tx("Apertura", "Draw Length")}
+                          </label>
+                          <div dir="ltr" className="relative flex items-center">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              dir="ltr"
+                              value={bow.drawLengthInput}
+                              onChange={(e) =>
+                                handleUpdateBow(idx, { drawLengthInput: e.target.value })
+                              }
+                              placeholder={tx("Ej. 28,5", "e.g. 28.5")}
+                              className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] pl-3.5 pr-10 rounded-xl outline-none tabular-nums transition placeholder:text-white/40"
+                            />
+                            <span className="absolute right-3.5 text-[16.1px] text-cyan-neon font-black pointer-events-none">
+                              &quot;
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Fila: Lateralidad / Orientación */}
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-[13.3px] text-white uppercase font-black tracking-widest">
+                          {t("dominantHand")}
+                        </label>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateBow(idx, { hand: "RH" })}
+                            className={`h-11 flex items-center justify-center rounded-xl ${
+                              isEs
+                                ? "text-[13.8px] font-black uppercase tracking-wider whitespace-nowrap"
+                                : "px-2 text-[11.8px] min-[390px]:text-[12.6px] sm:text-[13.8px] font-black uppercase leading-tight break-words min-w-0"
+                            } transition border cursor-pointer ${
+                              (bow.hand || "RH") === "RH"
                                 ? "bg-cyan-neon text-black border-cyan-neon"
                                 : "bg-neutral-900 text-white border-white/5 hover:border-white/15 hover:text-white"
                             }`}
                           >
                             {isEs ? (
-                              label
+                              tx("Diestro (RH)", "Right-Handed (RH)")
                             ) : (
-                              <span className="block break-words leading-tight max-w-full text-center">{label}</span>
+                              <span className="block break-words leading-tight max-w-full text-center">
+                                {tx("Diestro (RH)", "Right-Handed (RH)")}
+                              </span>
                             )}
                           </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Fila: Marca y Modelo */}
-                  <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-                    <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                      <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                        {t("bowBrand")}
-                      </label>
-                      <input
-                        type="text"
-                        value={bow.brand}
-                        onChange={(e) => handleUpdateBow(idx, { brand: e.target.value })}
-                        placeholder={tx("Ej. Olímpico, Pro", "e.g. Olympic, Pro")}
-                        className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition placeholder:text-white/40"
-                      />
-                    </div>
-                    <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                      <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                        {t("bowModel")}
-                      </label>
-                      <input
-                        type="text"
-                        value={bow.model}
-                        onChange={(e) => handleUpdateBow(idx, { model: e.target.value })}
-                        placeholder={tx("Ej. Competición", "e.g. Competition")}
-                        className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition placeholder:text-white/40"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Fila: Potencia y Apertura (Decimal comma friendly) */}
-                  <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
-                    <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                      <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                        {t("poundage")}
-                      </label>
-                      <div dir="ltr" className="relative flex items-center">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          dir="ltr"
-                          value={bow.poundageInput}
-                          onChange={(e) => handleUpdateBow(idx, { poundageInput: e.target.value })}
-                          placeholder={tx("Ej. 38,5", "e.g. 38.5")}
-                          className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] pl-3.5 pr-12 rounded-xl outline-none tabular-nums transition placeholder:text-white/40"
-                        />
-                        <span className="absolute right-3 text-[14.7px] text-cyan-neon font-black pointer-events-none uppercase">
-                          lbs
-                        </span>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateBow(idx, { hand: "LH" })}
+                            className={`h-11 flex items-center justify-center rounded-xl ${
+                              isEs
+                                ? "text-[13.8px] font-black uppercase tracking-wider whitespace-nowrap"
+                                : "px-2 text-[11.8px] min-[390px]:text-[12.6px] sm:text-[13.8px] font-black uppercase leading-tight break-words min-w-0"
+                            } transition border cursor-pointer ${
+                              bow.hand === "LH"
+                                ? "bg-cyan-neon text-black border-cyan-neon"
+                                : "bg-neutral-900 text-white border-white/5 hover:border-white/15 hover:text-white"
+                            }`}
+                          >
+                            {isEs ? (
+                              tx("Zurdo (LH)", "Left-Handed (LH)")
+                            ) : (
+                              <span className="block break-words leading-tight max-w-full text-center">
+                                {tx("Zurdo (LH)", "Left-Handed (LH)")}
+                              </span>
+                            )}
+                          </button>
+                        </div>
                       </div>
                     </div>
-                    <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
-                      <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
-                        {tx("Apertura", "Draw Length")}
-                      </label>
-                      <div dir="ltr" className="relative flex items-center">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          dir="ltr"
-                          value={bow.drawLengthInput}
-                          onChange={(e) =>
-                            handleUpdateBow(idx, { drawLengthInput: e.target.value })
-                          }
-                          placeholder={tx("Ej. 28,5", "e.g. 28.5")}
-                          className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] pl-3.5 pr-10 rounded-xl outline-none tabular-nums transition placeholder:text-white/40"
-                        />
-                        <span className="absolute right-3.5 text-[16.1px] text-cyan-neon font-black pointer-events-none">
-                          &quot;
+                  );
+                })}
+
+                {bowsList.length === 1 && (
+                  <button
+                    type="button"
+                    onClick={handleAddBow}
+                    className="h-12 w-full rounded-xl border border-dashed border-cyan-neon/30 hover:border-cyan-neon bg-cyan-neon/5 hover:bg-cyan-neon/10 text-cyan-neon font-black text-[13.8px] uppercase tracking-widest flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
+                  >
+                    <Plus size={15} />
+                    <span>{tx("+ Agregar Arco #2", "+ Add Bow #2")}</span>
+                  </button>
+                )}
+
+                {bowsList.length === 2 && (
+                  <button
+                    type="button"
+                    onClick={handleAddBow}
+                    className="h-12 w-full rounded-xl border border-dashed border-cyan-neon/30 hover:border-cyan-neon bg-cyan-neon/5 hover:bg-cyan-neon/10 text-cyan-neon font-black text-[13.8px] uppercase tracking-widest flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
+                  >
+                    <Plus size={15} />
+                    <span>{tx("+ Agregar Arco #3", "+ Add Bow #3")}</span>
+                  </button>
+                )}
+
+                {/* Bottom Action Bar (Cancel + Save) */}
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCancelBow}
+                    className="h-12 rounded-xl bg-[#10141D] hover:bg-[#171D2B] border border-white/35 text-white font-black text-[13.5px] uppercase tracking-wider flex items-center justify-center transition cursor-pointer active:scale-[0.99]"
+                  >
+                    {t("cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveBow}
+                    className="h-12 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-[13.5px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.99]"
+                  >
+                    <Check size={16} strokeWidth={3} />
+                    <span>{tx("Guardar Arcos", "Save Bows")}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {bowsList.map((bow, idx) => {
+                  const bowNumber = idx + 1;
+                  const isPrimary = idx === 0;
+                  const typeName = getLocalizedBowType(bow.type);
+
+                  return (
+                    <div
+                      key={bow.id || idx}
+                      className="bg-neutral-950/70 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 shadow-md"
+                    >
+                      <div className="border-b border-white/5 pb-2 flex items-center justify-between gap-2">
+                        <span className="text-white text-[13.8px] font-black uppercase tracking-wider tabular-nums">
+                          {tx(`Arco #${bowNumber}`, `Bow #${bowNumber}`)}{" "}
+                          {isPrimary && (
+                            <span className="text-white font-bold text-[13.3px]">
+                              ({tx("Principal", "Primary")})
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[13.3px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-cyan-neon/10 border border-cyan-neon/25 text-cyan-neon">
+                          {typeName}
                         </span>
                       </div>
-                    </div>
-                  </div>
 
-                  {/* Fila: Lateralidad / Orientación */}
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-[13.3px] text-white uppercase font-black tracking-widest">
-                      {t("dominantHand")}
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="min-h-[48px] bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 py-2 flex flex-col justify-center min-w-0">
+                          <span className="text-[12.1px] text-white uppercase font-black tracking-widest">
+                            {t("bowBrand")}
+                          </span>
+                          <span className="text-white text-[13.8px] font-bold break-words leading-tight">
+                            {bow.brand || tx("Sin especificar", "Unspecified")}
+                          </span>
+                        </div>
+                        <div className="min-h-[48px] bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 py-2 flex flex-col justify-center min-w-0">
+                          <span className="text-[12.1px] text-white uppercase font-black tracking-widest">
+                            {t("bowModel")}
+                          </span>
+                          <span className="text-white text-[13.8px] font-bold break-words leading-tight">
+                            {bow.model || tx("Sin especificar", "Unspecified")}
+                          </span>
+                        </div>
+                        <div className="min-h-[48px] h-auto py-2 bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 flex flex-col justify-center min-w-0">
+                          <span className="text-[12.1px] text-white uppercase font-black tracking-wider leading-tight">
+                            {tx("Potencia / Apertura", "Draw Weight / Length")}
+                          </span>
+                          <span className="text-white text-[13.8px] font-bold tabular-nums">
+                            {bow.poundage ? `${bow.poundage} lbs` : "-"}
+                            {bow.drawLength ? ` • ${bow.drawLength}"` : ""}
+                          </span>
+                        </div>
+                        <div className="min-h-[48px] bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 py-2 flex flex-col justify-center min-w-0">
+                          <span className="text-[12.1px] text-white uppercase font-black tracking-widest">
+                            {tx("Orientación", "Handedness")}
+                          </span>
+                          <span className="text-cyan-neon text-[13.8px] font-black uppercase break-words leading-tight">
+                            {(bow.hand || "RH") === "RH"
+                              ? tx("Diestro (RH)", "Right (RH)")
+                              : tx("Zurdo (LH)", "Left (LH)")}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {bowsList.length < 3 && (
+                  <p className="text-[13.3px] text-white text-center pt-0.5 italic">
+                    {bowsList.length === 1
+                      ? tx(
+                          '¿Tienes otro arco? Toca "Editar" para registrar tu Arco #2.',
+                          'Have another bow? Tap "Edit" to register Bow #2.'
+                        )
+                      : tx(
+                          '¿Tienes un tercer arco? Toca "Editar" para registrar tu Arco #3.',
+                          'Have a third bow? Tap "Edit" to register Bow #3.'
+                        )}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: DATOS (Personal Data, Coach Settings, My Coach) */}
+      {activeTab === "PERSONAL" && (
+        <div
+          id={`${profileTabsId}-panel-PERSONAL`}
+          role="tabpanel"
+          aria-labelledby={`${profileTabsId}-tab-PERSONAL`}
+          className="flex flex-col gap-5"
+        >
+          {/* SECTION 1: Personal Data */}
+          <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 md:p-5 flex flex-col gap-3">
+            <div className="flex justify-between items-center gap-2 border-b border-white/5 pb-3">
+              <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider break-words leading-tight">
+                {t("personalData")}
+              </h4>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {editPersonal && (
+                  <button
+                    type="button"
+                    onClick={handleCancelPersonal}
+                    className="min-h-[36px] px-3 rounded-lg bg-[#10141D] hover:bg-[#171D2B] border border-white/35 text-white text-[12.5px] font-black uppercase tracking-wider transition cursor-pointer flex items-center justify-center"
+                  >
+                    {t("cancel")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editPersonal) handleSavePersonal();
+                    else setEditPersonal(true);
+                  }}
+                  className="min-h-[36px] px-3.5 rounded-lg bg-cyan-neon/10 hover:bg-cyan-neon/20 border border-cyan-neon/35 text-cyan-neon text-[12.5px] font-black uppercase tracking-wider transition cursor-pointer flex items-center justify-center"
+                >
+                  {editPersonal ? t("save") : tx("Editar", "Edit")}
+                </button>
+              </div>
+            </div>
+
+            {editPersonal ? (
+              <div className="flex flex-col gap-3 mt-1">
+                <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
+                  <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                    <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                      {t("fullName")}
                     </label>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateBow(idx, { hand: "RH" })}
-                        className={`h-11 flex items-center justify-center rounded-xl ${
-                          isEs
-                            ? "text-[13.8px] font-black uppercase tracking-wider whitespace-nowrap"
-                            : "px-2 text-[11.8px] min-[390px]:text-[12.6px] sm:text-[13.8px] font-black uppercase leading-tight break-words min-w-0"
-                        } transition border cursor-pointer ${
-                          (bow.hand || "RH") === "RH"
-                            ? "bg-cyan-neon text-black border-cyan-neon"
-                            : "bg-neutral-900 text-white border-white/5 hover:border-white/15 hover:text-white"
-                        }`}
-                      >
-                        {isEs ? (
-                          tx("Diestro (RH)", "Right-Handed (RH)")
-                        ) : (
-                          <span className="block break-words leading-tight max-w-full text-center">
-                            {tx("Diestro (RH)", "Right-Handed (RH)")}
-                          </span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateBow(idx, { hand: "LH" })}
-                        className={`h-11 flex items-center justify-center rounded-xl ${
-                          isEs
-                            ? "text-[13.8px] font-black uppercase tracking-wider whitespace-nowrap"
-                            : "px-2 text-[11.8px] min-[390px]:text-[12.6px] sm:text-[13.8px] font-black uppercase leading-tight break-words min-w-0"
-                        } transition border cursor-pointer ${
-                          bow.hand === "LH"
-                            ? "bg-cyan-neon text-black border-cyan-neon"
-                            : "bg-neutral-900 text-white border-white/5 hover:border-white/15 hover:text-white"
-                        }`}
-                      >
-                        {isEs ? (
-                          tx("Zurdo (LH)", "Left-Handed (LH)")
-                        ) : (
-                          <span className="block break-words leading-tight max-w-full text-center">
-                            {tx("Zurdo (LH)", "Left-Handed (LH)")}
-                          </span>
-                        )}
-                      </button>
-                    </div>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
+                      placeholder=""
+                    />
+                  </div>
+                  <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                    <label className="text-[13.3px] text-white uppercase font-black tracking-widest break-words leading-tight">
+                      {t("nickname")}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={50}
+                      value={nickname}
+                      onChange={(e) => setNickname(e.target.value)}
+                      className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
+                      placeholder=""
+                    />
                   </div>
                 </div>
-              );
-            })}
+                <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
+                  <div className="flex flex-col gap-1.5 min-w-0">
+                    <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                      {t("birthDate")}
+                    </label>
+                    <input
+                      type="date"
+                      value={birthDate}
+                      onChange={(e) => setBirthDate(e.target.value)}
+                      className="h-11 min-w-0 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-xs sm:text-sm px-2.5 rounded-xl outline-none uppercase [color-scheme:dark] tabular-nums transition"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5 min-w-0">
+                    <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                      {t("city")}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      className="h-11 min-w-0 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
+                      placeholder={t("city")}
+                    />
+                  </div>
+                </div>
+                <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
+                  <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                    <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                      {t("country")}
+                    </label>
+                    <select
+                      value={country}
+                      onChange={(e) => handleCountryChangeInProfile(e.target.value)}
+                      className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none [color-scheme:dark] transition"
+                    >
+                      {COUNTRIES.map((c) => (
+                        <option key={c.code} value={c.code} className="bg-black text-white">
+                          {c.flag} {getLocalizedCountryName(c.code, language)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                    <label className={`text-[13.3px] text-white uppercase font-black tracking-widest${!isEs ? " break-words leading-tight" : ""}`}>
+                      {t("gender")}
+                    </label>
+                    <select
+                      value={gender}
+                      onChange={(e) => setGender(e.target.value)}
+                      className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none [color-scheme:dark] transition"
+                    >
+                      <option value="M" className="bg-black text-white">
+                        {t("genderM")}
+                      </option>
+                      <option value="F" className="bg-black text-white">
+                        {t("genderF")}
+                      </option>
+                      <option value="O" className="bg-black text-white">
+                        {t("genderO")}
+                      </option>
+                    </select>
+                  </div>
+                </div>
 
-            {bowsList.length === 1 && (
-              <button
-                type="button"
-                onClick={handleAddBow}
-                className="h-12 w-full rounded-xl border border-dashed border-cyan-neon/30 hover:border-cyan-neon bg-cyan-neon/5 hover:bg-cyan-neon/10 text-cyan-neon font-black text-[13.8px] uppercase tracking-widest flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
-              >
-                <Plus size={15} />
-                <span>{tx("+ Agregar Arco #2", "+ Add Bow #2")}</span>
-              </button>
+                {/* Regional Height / Weight Inputs */}
+                {renderBiometricEditInputs()}
+
+                <div className={`grid grid-cols-2 gap-2.5${!isEs ? " items-end" : ""}`}>
+                  <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                    <label className="text-[12.5px] text-white uppercase font-black tracking-wider break-words leading-tight">
+                      {t("phoneMessagingLabel")}
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      dir="ltr"
+                      value={clubWhatsApp}
+                      onChange={(e) => setClubWhatsApp(e.target.value)}
+                      className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none tabular-nums transition"
+                      placeholder={`${currentDialCode} 88888888`}
+                    />
+                  </div>
+                  <div className={`flex flex-col gap-1.5${!isEs ? " min-w-0" : ""}`}>
+                    <label className="text-[12.5px] text-white uppercase font-black tracking-wider break-words leading-tight">
+                      {tx("Club (Opcional)", "Club (Optional)")}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={clubName}
+                      onChange={(e) => setClubName(e.target.value)}
+                      className="h-11 w-full bg-neutral-900 border border-white/10 focus:border-cyan-neon text-white text-[13.8px] px-3.5 rounded-xl outline-none transition"
+                      placeholder={tx("Club (Opcional)", "Club (Optional)")}
+                    />
+                  </div>
+                </div>
+
+                {/* Bottom Action Bar (Cancel + Save) so user never scrolls back up */}
+                <div className="grid grid-cols-2 gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={handleCancelPersonal}
+                    className="h-12 rounded-xl bg-[#10141D] hover:bg-[#171D2B] border border-white/35 text-white font-black text-[13.5px] uppercase tracking-wider flex items-center justify-center transition cursor-pointer active:scale-[0.99]"
+                  >
+                    {t("cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSavePersonal}
+                    className="h-12 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-[13.5px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.99]"
+                  >
+                    <Check size={16} strokeWidth={3} />
+                    <span>{t("save")}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2 mt-1">
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
+                    {t("fullName")}:
+                  </span>
+                  <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>{user.fullName}</span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
+                    {tx("Alias para Retos:", "Match Alias:")}
+                  </span>
+                  <span className={`text-cyan-neon text-[13.8px] tabular-nums font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>
+                    @{user.nickname || "arquero"}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center gap-2 py-1.5 border-b border-gray-border/20 min-w-0">
+                  <span className="text-[12.1px] text-white uppercase font-black tracking-widest shrink-0 max-w-[55%] break-words leading-tight">
+                    {t("phoneMessagingLabel")}:
+                  </span>
+                  <span dir="ltr" className="text-white text-[13.8px] tabular-nums font-bold min-w-0 break-words leading-tight text-end">
+                    {user.whatsappNumber && user.whatsappNumber.trim() ? user.whatsappNumber : "—"}
+                  </span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
+                    {tx("Club (Opcional):", "Club (Optional):")}
+                  </span>
+                  <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>{clubName.trim() || "—"}</span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " min-w-0 break-words leading-tight" : ""}`}>
+                    {t("birthDate")}:
+                  </span>
+                  <span className={`text-white text-[13.8px] tabular-nums font-bold${!isEs ? " shrink-0 text-end" : ""}`}>
+                    {user.birthDate ? formatRegionalDate(user.birthDate, language) : "—"}
+                  </span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
+                    {t("city")}:
+                  </span>
+                  <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>{user.city || "—"}</span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
+                    {t("country")}:
+                  </span>
+                  <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>
+                    {COUNTRIES_MAP[user.country]?.flag ||
+                      COUNTRIES.find((c) => c.code === user.country)?.flag}{" "}
+                    {getLocalizedCountryName(user.country, language)}
+                  </span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " shrink-0 max-w-[55%] break-words leading-tight" : ""}`}>
+                    {t("gender")}:
+                  </span>
+                  <span className={`text-white text-[13.8px] font-bold${!isEs ? " min-w-0 break-words leading-tight text-end" : ""}`}>
+                    {user.gender === "M"
+                      ? t("genderM")
+                      : user.gender === "F"
+                      ? t("genderF")
+                      : t("genderO")}
+                  </span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5 border-b border-gray-border/20${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " min-w-0 break-words leading-tight" : ""}`}>
+                    {unitSystem === "imperial"
+                      ? tx("Estatura (ft/in):", "Height (ft/in):")
+                      : `${t("height")}:`}
+                  </span>
+                  <span dir={!isEs ? "ltr" : undefined} className={`text-white text-[13.8px] tabular-nums font-bold${!isEs ? " shrink-0 text-end" : ""}`}>
+                    {formatHeightRegional(user.physicalData?.height, unitSystem)}
+                  </span>
+                </div>
+                <div className={`flex justify-between items-center py-1.5${!isEs ? " gap-2 min-w-0" : ""}`}>
+                  <span className={`text-[12.1px] text-white uppercase font-black tracking-widest${!isEs ? " min-w-0 break-words leading-tight" : ""}`}>
+                    {unitSystem === "imperial" ? `${t("weightImperialLbs")}:` : `${t("weight")}:`}
+                  </span>
+                  <span dir={!isEs ? "ltr" : undefined} className={`text-white text-[13.8px] tabular-nums font-bold${!isEs ? " shrink-0 text-end" : ""}`}>
+                    {formatWeightRegional(user.physicalData?.weight, unitSystem)}
+                  </span>
+                </div>
+              </div>
             )}
-
-            {bowsList.length === 2 && (
-              <button
-                type="button"
-                onClick={handleAddBow}
-                className="h-12 w-full rounded-xl border border-dashed border-cyan-neon/30 hover:border-cyan-neon bg-cyan-neon/5 hover:bg-cyan-neon/10 text-cyan-neon font-black text-[13.8px] uppercase tracking-widest flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
-              >
-                <Plus size={15} />
-                <span>{tx("+ Agregar Arco #3", "+ Add Bow #3")}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleSaveBow}
-              className="h-12 w-full rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-[13.8px] uppercase tracking-widest flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.99]"
-            >
-              <Check size={16} strokeWidth={3} />
-              <span>{tx("Guardar Arcos", "Save Bows")}</span>
-            </button>
           </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {bowsList.map((bow, idx) => {
-              const bowNumber = idx + 1;
-              const isPrimary = idx === 0;
-              const typeName =
-                bow.type === "Recurve"
-                  ? t("bowRecurve")
-                  : bow.type === "Compound"
-                  ? t("bowCompound")
-                  : t("bowBarebow");
 
-              return (
-                <div
-                  key={bow.id || idx}
-                  className="bg-neutral-950/70 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 shadow-md"
-                >
-                  <div className="border-b border-white/5 pb-2 flex items-center justify-between">
-                    <span className="text-white text-[13.8px] font-black uppercase tracking-wider tabular-nums">
-                      {tx(`Arco #${bowNumber}`, `Bow #${bowNumber}`)}{" "}
-                      {isPrimary && (
-                        <span className="text-white font-bold text-[13.3px]">
-                          ({tx("Principal", "Primary")})
-                        </span>
+          {/* SECTION 5: Coach settings (when active Coach) */}
+          {isCoachProfile && (
+            <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
+              <div className="flex justify-between items-center gap-2 min-w-0">
+                <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider break-words leading-tight">
+                  {tx("Configuración de Coach", "Coach Settings")}
+                </h4>
+                {user.role !== "superadmin" && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (
+                        await showOledConfirm(
+                          tx(
+                            "¿Deseas desactivar el modo Coach en tu cuenta y volver a perfil exclusivo de Atleta?",
+                            "Switch off Coach mode and return to Athlete-only profile?"
+                          )
+                        )
+                      ) {
+                        const res = await leaveCurrentClub(user.uid);
+                        if (res.success && res.user) {
+                          setCoachProfile(null);
+                          setCoachStudents([]);
+                          onProfileUpdated(res.user);
+                          window.dispatchEvent(
+                            new CustomEvent("current-user-updated", { detail: { user: res.user } })
+                          );
+                        }
+                      }
+                    }}
+                    className="text-[12.1px] text-white hover:text-white underline font-bold cursor-pointer shrink-0"
+                  >
+                    {tx("Volver a modo Atleta", "Switch to Athlete Mode")}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-3 mt-1">
+                {/* Invite code (6 dígitos) + Universal Share */}
+                <div className="flex flex-col gap-1">
+                  <span className="text-[12.1px] text-white font-bold uppercase tracking-wider">
+                    {t("inviteCode")}
+                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      dir={!isEs ? "ltr" : undefined}
+                      className={`flex-1 ${
+                        !isEs ? "shrink-0 min-w-[96px] " : "min-w-0 "
+                      }text-[16.1px] tabular-nums font-black text-cyan-neon tracking-widest bg-neutral-950 p-2.5 rounded-xl border border-white/5 text-center select-all break-words leading-tight`}
+                    >
+                      {user.clubInviteCode && /^\d{6}$/.test(user.clubInviteCode)
+                        ? user.clubInviteCode
+                        : "······"}
+                    </span>
+                    {user.clubInviteCode && /^\d{6}$/.test(user.clubInviteCode) && (
+                      <button
+                        type="button"
+                        onClick={handleShareInviteCode}
+                        className={`shrink-0 ${
+                          !isEs ? "px-2.5 " : "px-3 "
+                        }py-2.5 bg-cyan-neon/15 border border-cyan-neon/25 rounded-xl text-cyan-neon hover:text-white text-[13.8px] font-bold flex items-center gap-1.5 transition cursor-pointer active:scale-95`}
+                        title={t("share")}
+                      >
+                        <Share2 size={14} aria-hidden="true" className="shrink-0" />
+                        <span className={!isEs ? "break-words leading-tight max-w-[115px]" : undefined}>{t("share")}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (
+                          await showOledConfirm(
+                            tx(
+                              "¿Deseas generar un código de 6 dígitos para tus alumnos?",
+                              "Generate a new 6-digit invite code for your athletes?"
+                            )
+                          )
+                        ) {
+                          try {
+                            const { rotateCoachClubInviteCode } = await import("@/lib/authService");
+                            const { clubInviteCode: freshCode, updatedUser } =
+                              await rotateCoachClubInviteCode(user);
+                            onProfileUpdated(updatedUser);
+                            await showOledAlert(
+                              tx(
+                                `Nuevo código de 6 dígitos generado: ${freshCode}`,
+                                `New 6-digit code generated: ${freshCode}`
+                              )
+                            );
+                          } catch (rotateErr: unknown) {
+                            const msg =
+                              rotateErr instanceof Error && rotateErr.message
+                                ? rotateErr.message
+                                : tx(
+                                    "No se pudo generar el nuevo código en este momento.",
+                                    "Could not generate a new code right now."
+                                  );
+                            await showOledAlert(msg);
+                          }
+                        }
+                      }}
+                      className="shrink-0 px-3 py-2.5 bg-neutral-900 border border-white/10 rounded-xl text-cyan-neon hover:text-white text-[13.8px] font-bold transition cursor-pointer active:scale-95"
+                      title={tx("Generar nuevo código de 6 dígitos", "Generate new 6-digit code")}
+                    >
+                      {tx("Nuevo", "New")}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Coach personal messaging phone with dialCode suggestion */}
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.1px] text-white font-bold uppercase tracking-wider">
+                      {t("clubWhatsApp")}
+                    </span>
+                    <span className="text-[11px] text-cyan-neon font-bold tabular-nums">
+                      {COUNTRIES_MAP[country]?.emoji} {currentDialCode}
+                    </span>
+                  </div>
+                  <div className="flex gap-2 min-w-0">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      dir="ltr"
+                      value={clubWhatsApp}
+                      onChange={(e) => setClubWhatsApp(e.target.value)}
+                      className="flex-1 min-w-0 bg-neutral-950 border border-gray-border text-white text-[13.8px] p-2.5 rounded-xl outline-none tabular-nums"
+                      placeholder={`${currentDialCode} 88888888`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveClubWhatsApp}
+                      className="shrink-0 px-4 py-2.5 rounded-xl bg-cyan-neon/15 border border-cyan-neon/20 text-cyan-neon font-black text-[13.8px] cursor-pointer active:scale-95 transition"
+                    >
+                      {t("save")}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Linked students roster directly in Coach Profile */}
+                <div className="flex flex-col gap-2 pt-2 border-t border-white/[0.06]">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-[12.1px] text-white font-bold uppercase tracking-wider tabular-nums break-words leading-tight">
+                      {tx(
+                        `Mis Alumnos Vinculados (${coachStudents.length})`,
+                        `My Linked Athletes (${coachStudents.length})`
                       )}
                     </span>
-                    <span className="text-[13.3px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-cyan-neon/10 border border-cyan-neon/25 text-cyan-neon">
-                      {typeName}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="min-h-[48px] bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 py-2 flex flex-col justify-center min-w-0">
-                      <span className="text-[12.1px] text-white uppercase font-black tracking-widest">
-                        {t("bowBrand")}
-                      </span>
-                      <span className="text-white text-[13.8px] font-bold break-words leading-tight">
-                        {bow.brand || tx("Sin especificar", "Unspecified")}
-                      </span>
-                    </div>
-                    <div className="min-h-[48px] bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 py-2 flex flex-col justify-center min-w-0">
-                      <span className="text-[12.1px] text-white uppercase font-black tracking-widest">
-                        {t("bowModel")}
-                      </span>
-                      <span className="text-white text-[13.8px] font-bold break-words leading-tight">
-                        {bow.model || tx("Sin especificar", "Unspecified")}
-                      </span>
-                    </div>
-                    <div className="min-h-[48px] h-auto py-2 bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 flex flex-col justify-center min-w-0">
-                      <span className="text-[12.1px] text-white uppercase font-black tracking-wider leading-tight">
-                        {tx("Potencia / Apertura", "Draw Weight / Length")}
-                      </span>
-                      <span className="text-white text-[13.8px] font-bold tabular-nums">
-                        {bow.poundage ? `${bow.poundage} lbs` : "-"}
-                        {bow.drawLength ? ` • ${bow.drawLength}"` : ""}
-                      </span>
-                    </div>
-                    <div className="min-h-[48px] bg-neutral-900/60 border border-white/5 rounded-xl px-3.5 py-2 flex flex-col justify-center min-w-0">
-                      <span className="text-[12.1px] text-white uppercase font-black tracking-widest">
-                        {tx("Orientación", "Handedness")}
-                      </span>
-                      <span className="text-cyan-neon text-[13.8px] font-black uppercase break-words leading-tight">
-                        {(bow.hand || "RH") === "RH"
-                          ? tx("Diestro (RH)", "Right (RH)")
-                          : tx("Zurdo (LH)", "Left (LH)")}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-
-            {bowsList.length < 3 && (
-              <p className="text-[13.3px] text-white text-center pt-0.5 italic">
-                {bowsList.length === 1
-                  ? tx(
-                      '¿Tienes otro arco? Toca "Editar" para registrar tu Arco #2.',
-                      'Have another bow? Tap "Edit" to register Bow #2.'
-                    )
-                  : tx(
-                      '¿Tienes un tercer arco? Toca "Editar" para registrar tu Arco #3.',
-                      'Have a third bow? Tap "Edit" to register Bow #3.'
+                    {(onOpenCoachPortal || onNavigate) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onOpenCoachPortal) onOpenCoachPortal();
+                          else if (onNavigate) onNavigate("HOME");
+                        }}
+                        className="text-[12.1px] text-cyan-neon font-black uppercase tracking-wider hover:underline cursor-pointer"
+                      >
+                        {tx("Abrir Portal Coach →", "Open Coach Portal →")}
+                      </button>
                     )}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
+                  </div>
 
-      {/* SECTION 4: Preferences Notifications */}
-      <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex items-center justify-between gap-3">
-        <div className="flex flex-col min-w-0">
-          <span className="text-white text-[13.8px] font-black uppercase tracking-wider">
-            {t("pushNotif")}
-          </span>
-          <span className="text-[13.3px] text-white leading-snug">
-            {tx(
-              "Alertas de retos, duelos 1v1 y recordatorios",
-              "Match challenges, 1v1 duels, and training reminders"
-            )}
-          </span>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          dir="ltr"
-          aria-checked={pushNotif}
-          aria-label={t("pushNotif")}
-          onClick={() => handleNotifToggle("notif_push", pushNotif, setPushNotif)}
-          className={`w-10 h-6 rounded-full relative transition-colors cursor-pointer shrink-0 ${
-            pushNotif ? "bg-cyan-neon" : "bg-neutral-800 border border-white/10"
-          }`}
-        >
-          <div
-            className="w-4.5 h-4.5 bg-white rounded-full absolute top-[3px] transition-all shadow-md"
-            style={{ left: pushNotif ? "19px" : "3px" }}
-          />
-        </button>
-      </div>
-
-      {/* SECTION 4.5: Mi Entrenador (Coach) */}
-      <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
-        <div className="flex justify-between items-center">
-          <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider flex items-center gap-1.5">
-            <Users className="w-4 h-4 text-cyan-neon" />
-            {tx("Mi Entrenador (Coach)", "My Coach")}
-          </h4>
-          {linkedToCoach && (
-            <span className="text-[14.5px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-cyan-neon/15 text-white border border-cyan-neon/35 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5 text-cyan-neon" />{" "}
-              {tx("Vinculado", "Linked")}
-            </span>
+                  {coachStudents.length === 0 ? (
+                    <p className="text-[12.7px] text-white bg-neutral-950/60 border border-white/5 rounded-xl p-3">
+                      {tx(
+                        "Aún no tienes arqueros vinculados. Comparte tu código de 6 dígitos para que tus alumnos lo ingresen en su Perfil.",
+                        "No linked athletes yet. Share your 6-digit code so your athletes can enter it in their Profile."
+                      )}
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {coachStudents.map((student) => (
+                        <div
+                          key={student.uid}
+                          className="flex items-center justify-between gap-2 bg-neutral-950 border border-white/[0.06] rounded-xl px-3 py-2"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-7 h-7 rounded-full bg-cyan-neon/15 border border-cyan-neon/30 flex items-center justify-center text-cyan-neon font-black text-[13.8px] shrink-0">
+                              {(student.fullName || "A").charAt(0).toUpperCase()}
+                            </div>
+                            <div className="flex flex-col min-w-0">
+                              <span className="text-[13.8px] font-bold text-white break-words leading-tight">
+                                {student.fullName || tx("Arquero", "Archer")}
+                              </span>
+                              <span className="text-[11.5px] text-white break-words leading-tight">
+                                {student.email}
+                                {student.clubName ? ` • ${student.clubName}` : ""}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="text-[11.5px] font-black uppercase tracking-wider text-cyan-neon bg-cyan-neon/10 border border-cyan-neon/20 px-2 py-0.5 rounded-lg shrink-0">
+                            {getLocalizedBowType(student.bowConfig?.type)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           )}
-        </div>
 
-        {clubJoinFeedback && (
-          <div
-            className={`p-3.5 rounded-2xl text-[16.6px] font-bold flex items-center justify-center text-center gap-2.5 border ${
-              clubJoinFeedback.type === "success"
-                ? "bg-cyan-neon/10 border-cyan-neon/35 text-white"
-                : "bg-white border-white text-black"
-            }`}
-          >
-            {clubJoinFeedback.type === "success" ? (
-              <CheckCircle2 className="w-5 h-5 shrink-0 text-cyan-neon" />
-            ) : (
-              <AlertCircle className="w-5 h-5 shrink-0 text-black" />
-            )}
-            <span className="leading-snug">{clubJoinFeedback.message}</span>
-          </div>
-        )}
-
-        {linkedToCoach ? (
-          <div className="flex flex-col gap-3">
-            <div className="bg-neutral-950/30 p-3 rounded-2xl border border-white/5 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[12.1px] text-white uppercase font-black tracking-wider flex items-center gap-1">
-                  <Users className="w-3 h-3 text-cyan-neon" />{" "}
-                  {tx("Tu Entrenador", "Your Coach")}
+          {/* SECTION 4.5: Mi Entrenador (Coach) — tucked behind disclosure when user is already an active Coach */}
+          {isCoachProfile && !linkedToCoach ? (
+            <details className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 group">
+              <summary className="list-none [&::-webkit-details-marker]:hidden flex items-center justify-between gap-2 cursor-pointer select-none min-h-[34px]">
+                <span className="text-white text-[13px] font-black uppercase tracking-wider flex items-center gap-2 leading-tight break-words">
+                  <Users className="w-4 h-4 text-cyan-neon shrink-0" aria-hidden="true" />
+                  <span>
+                    {tx("¿También entrenas con un Coach?", "Also training under a Coach?")}
+                  </span>
                 </span>
-                {coachE164 && (
-                  <a
-                    href={`https://wa.me/${coachE164}?text=${encodeURIComponent(
-                      tx(
-                        `Hola Coach ${coachProfile?.fullName || ""}, soy ${user.fullName}. Te escribo desde ARCHERY 101010.`,
-                        `Hi Coach ${coachProfile?.fullName || ""}, this is ${user.fullName} reaching out from ARCHERY 101010.`
-                      )
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-[13.3px] font-black uppercase tracking-wider inline-flex items-center gap-1.5 transition-all"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />{" "}
-                    {t("messagingLabel")}
-                  </a>
-                )}
-              </div>
-              <div className="flex items-center justify-between gap-2 min-w-0 text-[13.8px]">
-                <span className="text-white font-bold break-words leading-tight min-w-0">
-                  {coachProfile?.fullName || user.coachName || tx("Entrenador Asignado", "Assigned Coach")}
-                </span>
-                <span className="text-[13.3px] text-white break-words leading-tight min-w-0">
-                  {coachProfile?.email || user.coachEmail || tx("En línea", "Online")}
-                </span>
-              </div>
-              <div className="bg-cyan-brand/10 border border-cyan-neon/15 rounded-xl p-2 text-[13.3px] text-cyan-300 leading-snug flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-cyan-neon shrink-0" />
-                <span>
-                  {tx(
-                    "Tus planillas y series se sincronizan en tiempo real con el panel de tu coach.",
-                    "Your scorecards and ends sync in real time with your Coach's dashboard."
-                  )}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={handleLeaveClub}
-                className="text-[13.8px] bg-white hover:bg-neutral-200 text-black font-black uppercase tracking-wider rounded-xl transition-colors cursor-pointer py-1.5 px-3"
-              >
-                {tx("Desvincularme del Coach", "Unlink from Coach")}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            <p className="text-[14.7px] text-white leading-snug">
-              {tx(
-                "Pídele a tu entrenador su código de 6 dígitos para vincularte como su alumno. Al vincularte, tu entrenador podrá ver tus planillas de tiro, puntuaciones y darte retroalimentación al instante.",
-                "Ask your Coach for their 6-digit invite code to link your account. Once linked, your Coach can follow your scorecards, arrow plots, and progress in real time."
-              )}
-            </p>
-
-            <div className="flex gap-2 min-w-0">
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                value={athleteInviteCode}
-                onChange={(e) =>
-                  setAthleteInviteCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
-                }
-                placeholder={tx("Código de 6 dígitos", "6-digit code")}
-                className="flex-1 min-w-0 bg-neutral-950 border border-white/10 rounded-2xl px-3.5 py-2.5 text-[13.8px] text-white uppercase tabular-nums tracking-wider placeholder:text-white/50 outline-none focus:border-cyan-neon transition-colors"
-              />
-              <button
-                type="button"
-                onClick={handleJoinClub}
-                disabled={!athleteInviteCode.trim() || isJoiningClub}
-                className="shrink-0 px-4 py-2.5 bg-cyan-neon text-black font-black text-[13.8px] uppercase tracking-wider rounded-2xl hover:bg-[#19c8ff] disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 cursor-pointer"
-              >
-                {isJoiningClub ? tx("Vinculando", "Linking") : tx("Vincular", "Link")}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* SECTION 5: Coach settings */}
-      {isCoachProfile && (
-        <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
-          <div className="flex justify-between items-center gap-2 min-w-0">
-            <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider break-words leading-tight">
-              {tx("Configuración de Coach", "Coach Settings")}
-            </h4>
-            {user.role !== "superadmin" && (
-              <button
-                type="button"
-                onClick={async () => {
-                  if (
-                    await showOledConfirm(
-                      tx(
-                        "¿Deseas desactivar el modo Coach en tu cuenta y volver a perfil exclusivo de Atleta?",
-                        "Switch off Coach mode and return to Athlete-only profile?"
-                      )
-                    )
-                  ) {
-                    const res = await leaveCurrentClub(user.uid);
-                    if (res.success && res.user) {
-                      setCoachProfile(null);
-                      setCoachStudents([]);
-                      onProfileUpdated(res.user);
-                      window.dispatchEvent(
-                        new CustomEvent("current-user-updated", { detail: { user: res.user } })
-                      );
-                    }
-                  }
-                }}
-                className="text-[12.1px] text-white hover:text-white underline font-bold cursor-pointer shrink-0"
-              >
-                {tx("Volver a modo Atleta", "Switch to Athlete Mode")}
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-3 mt-1">
-            {/* Invite code (6 dígitos) + Universal Share */}
-            <div className="flex flex-col gap-1">
-              <span className="text-[12.1px] text-white font-bold uppercase tracking-wider">
-                {t("inviteCode")}
-              </span>
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  dir={!isEs ? "ltr" : undefined}
-                  className={`flex-1 ${
-                    !isEs ? "shrink-0 min-w-[96px] " : "min-w-0 "
-                  }text-[16.1px] tabular-nums font-black text-cyan-neon tracking-widest bg-neutral-950 p-2.5 rounded-xl border border-white/5 text-center select-all break-words leading-tight`}
-                >
-                  {user.clubInviteCode && /^\d{6}$/.test(user.clubInviteCode)
-                    ? user.clubInviteCode
-                    : "······"}
-                </span>
-                {user.clubInviteCode && /^\d{6}$/.test(user.clubInviteCode) && (
-                  <button
-                    type="button"
-                    onClick={handleShareInviteCode}
-                    className={`shrink-0 ${
-                      !isEs ? "px-2.5 " : "px-3 "
-                    }py-2.5 bg-cyan-neon/15 border border-cyan-neon/25 rounded-xl text-cyan-neon hover:text-white text-[13.8px] font-bold flex items-center gap-1.5 transition cursor-pointer active:scale-95`}
-                    title={t("share")}
-                  >
-                    <Share2 size={14} aria-hidden="true" className="shrink-0" />
-                    <span className={!isEs ? "break-words leading-tight max-w-[115px]" : undefined}>{t("share")}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (
-                      await showOledConfirm(
-                        tx(
-                          "¿Deseas generar un código de 6 dígitos para tus alumnos?",
-                          "Generate a new 6-digit invite code for your athletes?"
-                        )
-                      )
-                    ) {
-                      try {
-                        const { rotateCoachClubInviteCode } = await import("@/lib/authService");
-                        const { clubInviteCode: freshCode, updatedUser } =
-                          await rotateCoachClubInviteCode(user);
-                        onProfileUpdated(updatedUser);
-                        await showOledAlert(
-                          tx(
-                            `Nuevo código de 6 dígitos generado: ${freshCode}`,
-                            `New 6-digit code generated: ${freshCode}`
-                          )
-                        );
-                      } catch (rotateErr: unknown) {
-                        const msg =
-                          rotateErr instanceof Error && rotateErr.message
-                            ? rotateErr.message
-                            : tx(
-                                "No se pudo generar el nuevo código en este momento.",
-                                "Could not generate a new code right now."
-                              );
-                        await showOledAlert(msg);
-                      }
-                    }
-                  }}
-                  className="shrink-0 px-3 py-2.5 bg-neutral-900 border border-white/10 rounded-xl text-cyan-neon hover:text-white text-[13.8px] font-bold transition cursor-pointer active:scale-95"
-                  title={tx("Generar nuevo código de 6 dígitos", "Generate new 6-digit code")}
-                >
-                  {tx("Nuevo", "New")}
-                </button>
-              </div>
-            </div>
-
-            {/* Coach personal messaging phone with dialCode suggestion */}
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.1px] text-white font-bold uppercase tracking-wider">
-                  {t("clubWhatsApp")}
-                </span>
-                <span className="text-[11px] text-cyan-neon font-bold tabular-nums">
-                  {COUNTRIES_MAP[country]?.emoji} {currentDialCode}
-                </span>
-              </div>
-              <div className="flex gap-2 min-w-0">
-                <input
-                  type="tel"
-                  inputMode="tel"
-                  dir="ltr"
-                  value={clubWhatsApp}
-                  onChange={(e) => setClubWhatsApp(e.target.value)}
-                  className="flex-1 min-w-0 bg-neutral-950 border border-gray-border text-white text-[13.8px] p-2.5 rounded-xl outline-none tabular-nums"
-                  placeholder={`${currentDialCode} 88888888`}
+                <ChevronDown
+                  size={16}
+                  aria-hidden="true"
+                  className="text-white/80 shrink-0 transition-transform duration-200 group-open:rotate-180"
                 />
-                <button
-                  type="button"
-                  onClick={handleSaveClubWhatsApp}
-                  className="shrink-0 px-4 py-2.5 rounded-xl bg-cyan-neon/15 border border-cyan-neon/20 text-cyan-neon font-black text-[13.8px] cursor-pointer active:scale-95 transition"
-                >
-                  {t("save")}
-                </button>
-              </div>
-            </div>
+              </summary>
 
-            {/* Linked students roster directly in Coach Profile */}
-            <div className="flex flex-col gap-2 pt-2 border-t border-white/[0.06]">
-              <div className="flex items-center justify-between gap-2 min-w-0">
-                <span className="text-[12.1px] text-white font-bold uppercase tracking-wider tabular-nums break-words leading-tight">
-                  {tx(
-                    `Mis Alumnos Vinculados (${coachStudents.length})`,
-                    `My Linked Athletes (${coachStudents.length})`
-                  )}
-                </span>
-                {(onOpenCoachPortal || onNavigate) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onOpenCoachPortal) onOpenCoachPortal();
-                      else if (onNavigate) onNavigate("HOME");
-                    }}
-                    className="text-[12.1px] text-cyan-neon font-black uppercase tracking-wider hover:underline cursor-pointer"
+              <div className="flex flex-col gap-3 pt-3 mt-3 border-t border-white/[0.06]">
+                {clubJoinFeedback && (
+                  <div
+                    className={`p-3.5 rounded-2xl text-[14.5px] font-bold flex items-center justify-center text-center gap-2.5 border ${
+                      clubJoinFeedback.type === "success"
+                        ? "bg-cyan-neon/10 border-cyan-neon/35 text-white"
+                        : "bg-white border-white text-black"
+                    }`}
                   >
-                    {tx("Abrir Portal Coach →", "Open Coach Portal →")}
-                  </button>
+                    {clubJoinFeedback.type === "success" ? (
+                      <CheckCircle2 className="w-5 h-5 shrink-0 text-cyan-neon" />
+                    ) : (
+                      <AlertCircle className="w-5 h-5 shrink-0 text-black" />
+                    )}
+                    <span className="leading-snug">{clubJoinFeedback.message}</span>
+                  </div>
                 )}
-              </div>
 
-              {coachStudents.length === 0 ? (
-                <p className="text-[12.7px] text-white bg-neutral-950/60 border border-white/5 rounded-xl p-3">
+                <p className="text-[13.8px] text-white leading-snug">
                   {tx(
-                    "Aún no tienes arqueros vinculados. Comparte tu código de 6 dígitos para que tus alumnos lo ingresen en su Perfil.",
-                    "No linked athletes yet. Share your 6-digit code so your athletes can enter it in their Profile."
+                    "Si además eres alumno de otro entrenador, ingresa aquí su código de 6 dígitos para vincularte.",
+                    "If you also train under another Coach, enter their 6-digit invite code here to link your account."
                   )}
                 </p>
-              ) : (
-                <div className="flex flex-col gap-1.5">
-                  {coachStudents.map((student) => (
-                    <div
-                      key={student.uid}
-                      className="flex items-center justify-between gap-2 bg-neutral-950 border border-white/[0.06] rounded-xl px-3 py-2"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-7 h-7 rounded-full bg-cyan-neon/15 border border-cyan-neon/30 flex items-center justify-center text-cyan-neon font-black text-[13.8px] shrink-0">
-                          {(student.fullName || "A").charAt(0).toUpperCase()}
-                        </div>
-                        <div className="flex flex-col min-w-0">
-                          <span className="text-[13.8px] font-bold text-white break-words leading-tight">
-                            {student.fullName || tx("Arquero", "Archer")}
-                          </span>
-                          <span className="text-[11.5px] text-white break-words leading-tight">
-                            {student.email}
-                            {student.clubName ? ` • ${student.clubName}` : ""}
-                          </span>
-                        </div>
-                      </div>
-                      <span className="text-[11.5px] font-black uppercase tracking-wider text-cyan-neon bg-cyan-neon/10 border border-cyan-neon/20 px-2 py-0.5 rounded-lg shrink-0">
-                        {student.bowConfig?.type || "Recurve"}
+
+                <div className="flex gap-2 min-w-0">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={athleteInviteCode}
+                    onChange={(e) =>
+                      setAthleteInviteCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
+                    }
+                    placeholder={tx("Código de 6 dígitos", "6-digit code")}
+                    className="flex-1 min-w-0 bg-neutral-950 border border-white/10 rounded-2xl px-3.5 py-2.5 text-[13.8px] text-white uppercase tabular-nums tracking-wider placeholder:text-white/50 outline-none focus:border-cyan-neon transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleJoinClub}
+                    disabled={!athleteInviteCode.trim() || isJoiningClub}
+                    className="shrink-0 px-4 py-2.5 bg-cyan-neon text-black font-black text-[13.8px] uppercase tracking-wider rounded-2xl hover:bg-[#19c8ff] disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {isJoiningClub ? tx("Vinculando", "Linking") : tx("Vincular", "Link")}
+                  </button>
+                </div>
+              </div>
+            </details>
+          ) : (
+            <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
+              <div className="flex justify-between items-center">
+                <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-cyan-neon" />
+                  {tx("Mi Entrenador (Coach)", "My Coach")}
+                </h4>
+                {linkedToCoach && (
+                  <span className="text-[14.5px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-cyan-neon/15 text-white border border-cyan-neon/35 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-cyan-neon" />{" "}
+                    {tx("Vinculado", "Linked")}
+                  </span>
+                )}
+              </div>
+
+              {clubJoinFeedback && (
+                <div
+                  className={`p-3.5 rounded-2xl text-[16.6px] font-bold flex items-center justify-center text-center gap-2.5 border ${
+                    clubJoinFeedback.type === "success"
+                      ? "bg-cyan-neon/10 border-cyan-neon/35 text-white"
+                      : "bg-white border-white text-black"
+                  }`}
+                >
+                  {clubJoinFeedback.type === "success" ? (
+                    <CheckCircle2 className="w-5 h-5 shrink-0 text-cyan-neon" />
+                  ) : (
+                    <AlertCircle className="w-5 h-5 shrink-0 text-black" />
+                  )}
+                  <span className="leading-snug">{clubJoinFeedback.message}</span>
+                </div>
+              )}
+
+              {linkedToCoach ? (
+                <div className="flex flex-col gap-3">
+                  <div className="bg-neutral-950/30 p-3 rounded-2xl border border-white/5 flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12.1px] text-white uppercase font-black tracking-wider flex items-center gap-1">
+                        <Users className="w-3 h-3 text-cyan-neon" />{" "}
+                        {tx("Tu Entrenador", "Your Coach")}
+                      </span>
+                      {coachE164 && (
+                        <a
+                          href={`https://wa.me/${coachE164}?text=${encodeURIComponent(
+                            tx(
+                              `Hola Coach ${coachProfile?.fullName || ""}, soy ${user.fullName}. Te escribo desde ARCHERY 101010.`,
+                              `Hi Coach ${coachProfile?.fullName || ""}, this is ${user.fullName} reaching out from ARCHERY 101010.`
+                            )
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-[13.3px] font-black uppercase tracking-wider inline-flex items-center gap-1.5 transition-all"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />{" "}
+                          {t("messagingLabel")}
+                        </a>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 min-w-0 text-[13.8px]">
+                      <span className="text-white font-bold break-words leading-tight min-w-0">
+                        {coachProfile?.fullName || user.coachName || tx("Entrenador Asignado", "Assigned Coach")}
+                      </span>
+                      <span className="text-[13.3px] text-white break-words leading-tight min-w-0">
+                        {coachProfile?.email || user.coachEmail || tx("En línea", "Online")}
                       </span>
                     </div>
-                  ))}
+                    <div className="bg-cyan-brand/10 border border-cyan-neon/15 rounded-xl p-2 text-[13.3px] text-cyan-300 leading-snug flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-cyan-neon shrink-0" />
+                      <span>
+                        {tx(
+                          "Tus planillas y series se sincronizan en tiempo real con el panel de tu coach.",
+                          "Your scorecards and ends sync in real time with your Coach's dashboard."
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={handleLeaveClub}
+                      className="text-[13.8px] bg-white hover:bg-neutral-200 text-black font-black uppercase tracking-wider rounded-xl transition-colors cursor-pointer py-1.5 px-3"
+                    >
+                      {tx("Desvincularme del Coach", "Unlink from Coach")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <p className="text-[14.7px] text-white leading-snug">
+                    {tx(
+                      "Pídele a tu entrenador su código de 6 dígitos para vincularte como su alumno. Al vincularte, tu entrenador podrá ver tus planillas de tiro, puntuaciones y darte retroalimentación al instante.",
+                      "Ask your Coach for their 6-digit invite code to link your account. Once linked, your Coach can follow your scorecards, arrow plots, and progress in real time."
+                    )}
+                  </p>
+
+                  <div className="flex gap-2 min-w-0">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={athleteInviteCode}
+                      onChange={(e) =>
+                        setAthleteInviteCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
+                      }
+                      placeholder={tx("Código de 6 dígitos", "6-digit code")}
+                      className="flex-1 min-w-0 bg-neutral-950 border border-white/10 rounded-2xl px-3.5 py-2.5 text-[13.8px] text-white uppercase tabular-nums tracking-wider placeholder:text-white/50 outline-none focus:border-cyan-neon transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleJoinClub}
+                      disabled={!athleteInviteCode.trim() || isJoiningClub}
+                      className="shrink-0 px-4 py-2.5 bg-cyan-neon text-black font-black text-[13.8px] uppercase tracking-wider rounded-2xl hover:bg-[#19c8ff] disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {isJoiningClub ? tx("Vinculando", "Linking") : tx("Vincular", "Link")}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Superadmin Panel Direct Link */}
-      {user.role === "superadmin" && onNavigate && (
-        <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-5 flex flex-col gap-2.5">
-          <h3 className="text-[13.8px] font-black text-white uppercase tracking-widest flex items-center gap-2">
-            <Shield size={14} className="text-cyan-neon" />
-            <span>{t("adminDashboard")}</span>
-          </h3>
-          <p className="text-[13.3px] text-white leading-relaxed">
-            {tx(
-              "Tienes privilegios de Super Administrador para gestionar usuarios, publicidad y ajustes.",
-              "You have Super Administrator privileges to manage users, campaigns, and settings."
-            )}
-          </p>
+      {/* TAB 3: AJUSTES (Units, Language, Notifications, Admin, Privacy, Account) */}
+      {activeTab === "SETTINGS" && (
+        <div
+          id={`${profileTabsId}-panel-SETTINGS`}
+          role="tabpanel"
+          aria-labelledby={`${profileTabsId}-tab-SETTINGS`}
+          className="flex flex-col gap-4"
+        >
+          {/* Unit System Card (Metric vs Imperial) */}
+          <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Ruler size={17} className="text-cyan-neon shrink-0" />
+                <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider break-words leading-tight">
+                  {t("unitSystemLabel")}
+                </h4>
+              </div>
+              <span className="text-[12.1px] font-bold text-cyan-neon bg-cyan-neon/10 border border-cyan-neon/25 px-2.5 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                {unitSystem === "imperial" ? "yd · ft/in · lbs" : "m · cm · kg"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleSelectUnitSystem("metric")}
+                className={`h-11 px-3.5 rounded-xl border text-[13.3px] font-bold flex items-center justify-between transition cursor-pointer ${
+                  unitSystem === "metric"
+                    ? "bg-[#111622] border-cyan-neon text-white"
+                    : "bg-[#090B0F] border-white/[0.06] text-white hover:border-white/20"
+                }`}
+              >
+                <span className="break-words leading-tight">{t("unitMetric")}</span>
+                {unitSystem === "metric" && <Check size={15} className="text-cyan-neon shrink-0" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSelectUnitSystem("imperial")}
+                className={`h-11 px-3.5 rounded-xl border text-[13.3px] font-bold flex items-center justify-between transition cursor-pointer ${
+                  unitSystem === "imperial"
+                    ? "bg-[#111622] border-cyan-neon text-white"
+                    : "bg-[#090B0F] border-white/[0.06] text-white hover:border-white/20"
+                }`}
+              >
+                <span className="break-words leading-tight">{t("unitImperial")}</span>
+                {unitSystem === "imperial" && <Check size={15} className="text-cyan-neon shrink-0" />}
+              </button>
+            </div>
+          </div>
+
+          {/* App Language Selector */}
+          <LanguageSelector variant="card" />
+
+          {/* SECTION 4: Preferences Notifications */}
+          <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex items-center justify-between gap-3">
+            <div className="flex flex-col min-w-0">
+              <span className="text-white text-[13.8px] font-black uppercase tracking-wider">
+                {t("pushNotif")}
+              </span>
+              <span className="text-[13.3px] text-white leading-snug">
+                {tx(
+                  "Alertas de retos, duelos 1v1 y recordatorios",
+                  "Match challenges, 1v1 duels, and training reminders"
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              dir="ltr"
+              aria-checked={pushNotif}
+              aria-label={t("pushNotif")}
+              onClick={() => handleNotifToggle("notif_push", pushNotif, setPushNotif)}
+              className={`w-10 h-6 rounded-full relative transition-colors cursor-pointer shrink-0 ${
+                pushNotif ? "bg-cyan-neon" : "bg-neutral-800 border border-white/10"
+              }`}
+            >
+              <div
+                className="w-4.5 h-4.5 bg-white rounded-full absolute top-[3px] transition-all shadow-md"
+                style={{ left: pushNotif ? "19px" : "3px" }}
+              />
+            </button>
+          </div>
+
+          {/* Superadmin Panel Direct Link */}
+          {user.role === "superadmin" && onNavigate && (
+            <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-5 flex flex-col gap-2.5">
+              <h3 className="text-[13.8px] font-black text-white uppercase tracking-widest flex items-center gap-2">
+                <Shield size={14} className="text-cyan-neon" />
+                <span>{t("adminDashboard")}</span>
+              </h3>
+              <p className="text-[13.3px] text-white leading-relaxed">
+                {tx(
+                  "Tienes privilegios de Super Administrador para gestionar usuarios, publicidad y ajustes.",
+                  "You have Super Administrator privileges to manage users, campaigns, and settings."
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate("ADMIN")}
+                className="w-full py-2.5 rounded-xl bg-cyan-neon/10 border border-cyan-neon/20 text-cyan-neon font-bold text-[13.8px] uppercase cursor-pointer hover:bg-cyan-neon/20 transition active:scale-98"
+              >
+                {tx("Abrir Panel Admin", "Open Admin Panel")}
+              </button>
+            </div>
+          )}
+
+          {/* Política de Privacidad Button */}
           <button
             type="button"
-            onClick={() => onNavigate("ADMIN")}
-            className="w-full py-2.5 rounded-xl bg-cyan-neon/10 border border-cyan-neon/20 text-cyan-neon font-bold text-[13.8px] uppercase cursor-pointer hover:bg-cyan-neon/20 transition active:scale-98"
+            onClick={() => {
+              if (typeof window !== "undefined") {
+                if (window.location.protocol === "file:") {
+                  window.open(
+                    "https://archery101010-c0bb4.web.app/privacy",
+                    "_blank",
+                    "noopener,noreferrer"
+                  );
+                } else {
+                  window.location.href = "/privacy";
+                }
+              }
+            }}
+            className="w-full py-3 mt-1 rounded-full border border-white/15 hover:bg-white/5 text-white hover:text-white font-black text-[13.8px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
           >
-            {tx("Abrir Panel Admin", "Open Admin Panel")}
+            <Shield size={15} />
+            <span>{t("privacyLink")}</span>
+          </button>
+
+          {/* Log out Action Button */}
+          <button
+            type="button"
+            onClick={handleLogoutClick}
+            className="w-full py-3.5 mt-1 rounded-full bg-white hover:bg-neutral-200 border border-white text-black font-black text-[13.8px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
+          >
+            <LogOut size={16} />
+            <span>{t("logout")}</span>
+          </button>
+
+          {/* Delete Account & Data Action Button (Google Play / App Store Policy Requirement) */}
+          <button
+            type="button"
+            onClick={() => setIsDeleteAccountOpen(true)}
+            className="w-full py-2.5 rounded-full border border-white/25 hover:bg-white hover:text-black text-white font-bold text-[14.7px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
+          >
+            <Trash2 size={13} />
+            <span>{tx("Eliminar mi cuenta y datos", "Delete My Account & Data")}</span>
           </button>
         </div>
       )}
-
-      {/* App Language Selector */}
-      <LanguageSelector variant="card" />
-
-      {/* Unit System Card (Metric vs Imperial) */}
-      <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Ruler size={17} className="text-cyan-neon shrink-0" />
-            <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider break-words leading-tight">
-              {t("unitSystemLabel")}
-            </h4>
-          </div>
-          <span className="text-[12.1px] font-bold text-cyan-neon bg-cyan-neon/10 border border-cyan-neon/25 px-2.5 py-0.5 rounded-full whitespace-nowrap shrink-0">
-            {unitSystem === "imperial" ? "yd · ft/in · lbs" : "m · cm · kg"}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => handleSelectUnitSystem("metric")}
-            className={`h-11 px-3.5 rounded-xl border text-[13.3px] font-bold flex items-center justify-between transition cursor-pointer ${
-              unitSystem === "metric"
-                ? "bg-[#111622] border-cyan-neon text-white"
-                : "bg-[#090B0F] border-white/[0.06] text-white hover:border-white/20"
-            }`}
-          >
-            <span className="break-words leading-tight">{t("unitMetric")}</span>
-            {unitSystem === "metric" && <Check size={15} className="text-cyan-neon shrink-0" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSelectUnitSystem("imperial")}
-            className={`h-11 px-3.5 rounded-xl border text-[13.3px] font-bold flex items-center justify-between transition cursor-pointer ${
-              unitSystem === "imperial"
-                ? "bg-[#111622] border-cyan-neon text-white"
-                : "bg-[#090B0F] border-white/[0.06] text-white hover:border-white/20"
-            }`}
-          >
-            <span className="break-words leading-tight">{t("unitImperial")}</span>
-            {unitSystem === "imperial" && <Check size={15} className="text-cyan-neon shrink-0" />}
-          </button>
-        </div>
-      </div>
-
-      {/* Política de Privacidad Button */}
-      <button
-        type="button"
-        onClick={() => {
-          if (typeof window !== "undefined") {
-            if (window.location.protocol === "file:") {
-              window.open(
-                "https://archery101010-c0bb4.web.app/privacy",
-                "_blank",
-                "noopener,noreferrer"
-              );
-            } else {
-              window.location.href = "/privacy";
-            }
-          }
-        }}
-        className="w-full py-3 mt-1 rounded-full border border-white/10 hover:bg-white/5 text-white hover:text-white font-black text-[13.8px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
-      >
-        <Shield size={15} />
-        <span>{t("privacyLink")}</span>
-      </button>
-
-      {/* Log out Action Button */}
-      <button
-        type="button"
-        onClick={handleLogoutClick}
-        className="w-full py-3.5 mt-1 rounded-full bg-white hover:bg-neutral-200 border border-white text-black font-black text-[13.8px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
-      >
-        <LogOut size={16} />
-        <span>{t("logout")}</span>
-      </button>
-
-      {/* Delete Account & Data Action Button (Google Play / App Store Policy Requirement) */}
-      <button
-        type="button"
-        onClick={() => setIsDeleteAccountOpen(true)}
-        className="w-full py-2.5 rounded-full border border-white/10 hover:bg-white hover:text-black text-white font-bold text-[14.7px] uppercase tracking-wider flex items-center justify-center gap-1.5 transition cursor-pointer"
-      >
-        <Trash2 size={13} />
-        <span>{tx("Eliminar mi cuenta y datos", "Delete My Account & Data")}</span>
-      </button>
 
       {/* DELETE ACCOUNT CONFIRMATION MODAL */}
       <AnimatePresence>

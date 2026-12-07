@@ -2,7 +2,11 @@
 
 import React, { useState, useEffect } from "react";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
-import { getLocalISODate } from "@/lib/i18n/regionalUtils";
+import {
+  formatShootingDistance,
+  getLocalISODate,
+  metersToYards
+} from "@/lib/i18n/regionalUtils";
 import { UserProfile, isLinkedToExternalCoach } from "@/lib/authService";
 import { 
   getLocalSessions, 
@@ -35,7 +39,8 @@ import {
   Flame,
   ChevronRight,
   Star,
-  X
+  X,
+  RotateCcw
 } from "lucide-react";
 import ClubLogoIcon from "../ui/ClubLogoIcon";
 import { RECURVE_STARS, COMPOUND_STARS } from "@/lib/starsManager";
@@ -45,17 +50,44 @@ import { getSessionArrows, getSessionScore, getSessionMaxScore, hasRealScore } f
 
 type Screen = "HOME" | "TARGET" | "ANALYSIS" | "HISTORY" | "CALENDAR" | "PROFILE" | "MATCHPLAY_LOBBY" | "MATCHPLAY_ARENA";
 
+interface SavedQuickSetup {
+  practiceType: "Control" | "Práctica" | "Volumen";
+  format: string;
+  targetType: string;
+  bowType: "Recurve" | "Compound" | "Barebow";
+  distance: number;
+  endsCount: number;
+  arrowsPerEnd: number;
+}
+
+const LAST_SETUP_STORAGE_PREFIX = "archery101010_last_session_cfg_";
+
 interface DashboardViewProps {
   user: UserProfile;
   coachViewMode?: boolean;
   onNavigate: (screen: Screen, tab?: "SESSIONS" | "VOLUME" | "ANALYSIS") => void;
   onUserUpdate?: (updated: UserProfile) => void;
+  activeDraft?: any | null;
+  onResumeDraft?: () => void;
+  onDiscardDraft?: () => void;
+  onStartQuickSession?: (config: any) => void;
+  onStartPresetSession?: (preset: Partial<SavedQuickSetup>) => void;
 }
 
 import { COUNTRIES } from "@/lib/countries";
 
-export default function DashboardView({ user, coachViewMode = false, onNavigate, onUserUpdate }: DashboardViewProps) {
-  const { language, t, tx } = useLanguage();
+export default function DashboardView({
+  user,
+  coachViewMode = false,
+  onNavigate,
+  onUserUpdate,
+  activeDraft,
+  onResumeDraft,
+  onDiscardDraft,
+  onStartQuickSession,
+  onStartPresetSession
+}: DashboardViewProps) {
+  const { language, unitSystem, t, tx } = useLanguage();
   const isEs = language === "es";
   const isNonLatinScript = /^(ko|ja|zh|ru|iw|he|ar)/i.test(language);
 
@@ -116,6 +148,124 @@ export default function DashboardView({ user, coachViewMode = false, onNavigate,
   const [todayMission, setTodayMission] = useState<CalendarEvent | null>(null);
   const [upcomingCount, setUpcomingCount] = useState<number>(0);
   const [duelStats, setDuelStats] = useState<{ wins: number; total: number }>({ wins: 0, total: 0 });
+  const [lastSavedSetup, setLastSavedSetup] = useState<SavedQuickSetup | null>(null);
+
+  useEffect(() => {
+    const readLastSetup = () => {
+      if (typeof window === "undefined") return;
+      try {
+        const raw = localStorage.getItem(`${LAST_SETUP_STORAGE_PREFIX}${user.uid}`);
+        if (!raw) {
+          setLastSavedSetup(null);
+          return;
+        }
+        const parsed = JSON.parse(raw) as Partial<SavedQuickSetup>;
+        if (parsed && typeof parsed === "object" && typeof parsed.distance === "number") {
+          setLastSavedSetup({
+            practiceType:
+              parsed.practiceType === "Control" ||
+              parsed.practiceType === "Práctica" ||
+              parsed.practiceType === "Volumen"
+                ? parsed.practiceType
+                : "Práctica",
+            format: typeof parsed.format === "string" && parsed.format.trim() ? parsed.format : "Libre",
+            targetType: typeof parsed.targetType === "string" && parsed.targetType.trim() ? parsed.targetType : "WA 300",
+            bowType:
+              parsed.bowType === "Recurve" ||
+              parsed.bowType === "Compound" ||
+              parsed.bowType === "Barebow"
+                ? parsed.bowType
+                : user?.bowConfig?.type || "Barebow",
+            distance: Math.max(5, Math.min(150, Math.round(parsed.distance))),
+            endsCount:
+              typeof parsed.endsCount === "number"
+                ? Math.max(1, Math.min(60, Math.round(parsed.endsCount)))
+                : 10,
+            arrowsPerEnd:
+              typeof parsed.arrowsPerEnd === "number"
+                ? Math.max(1, Math.min(12, Math.round(parsed.arrowsPerEnd)))
+                : 3
+          });
+        } else {
+          setLastSavedSetup(null);
+        }
+      } catch {
+        setLastSavedSetup(null);
+      }
+    };
+    readLastSetup();
+    window.addEventListener("local-db-change", readLastSetup);
+    return () => window.removeEventListener("local-db-change", readLastSetup);
+  }, [user.uid, user?.bowConfig?.type]);
+
+  const handleRepeatLastSession = () => {
+    let cfgToRun = lastSavedSetup;
+    if (!cfgToRun && typeof window !== "undefined") {
+      try {
+        const raw = localStorage.getItem(`${LAST_SETUP_STORAGE_PREFIX}${user.uid}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<SavedQuickSetup>;
+          if (parsed && typeof parsed === "object" && typeof parsed.distance === "number") {
+            cfgToRun = {
+              practiceType:
+                parsed.practiceType === "Control" ||
+                parsed.practiceType === "Práctica" ||
+                parsed.practiceType === "Volumen"
+                  ? parsed.practiceType
+                  : "Práctica",
+              format: typeof parsed.format === "string" && parsed.format.trim() ? parsed.format : "Libre",
+              targetType: typeof parsed.targetType === "string" && parsed.targetType.trim() ? parsed.targetType : "WA 300",
+              bowType:
+                parsed.bowType === "Recurve" ||
+                parsed.bowType === "Compound" ||
+                parsed.bowType === "Barebow"
+                  ? parsed.bowType
+                  : user?.bowConfig?.type || "Barebow",
+              distance: Math.max(5, Math.min(150, Math.round(parsed.distance))),
+              endsCount:
+                typeof parsed.endsCount === "number"
+                  ? Math.max(1, Math.min(60, Math.round(parsed.endsCount)))
+                  : 10,
+              arrowsPerEnd:
+                typeof parsed.arrowsPerEnd === "number"
+                  ? Math.max(1, Math.min(12, Math.round(parsed.arrowsPerEnd)))
+                  : 3
+            };
+          }
+        }
+      } catch {}
+    }
+
+    if (cfgToRun && onStartQuickSession) {
+      const safeArrowsPerEnd = Math.min(12, Math.max(1, cfgToRun.arrowsPerEnd));
+      const safeMaxEnds = Math.min(60, Math.max(1, Math.floor(200 / safeArrowsPerEnd)));
+      const safeEndsCount = Math.min(safeMaxEnds, Math.max(1, cfgToRun.endsCount));
+      const resolvedTargetType =
+        cfgToRun.format === "Vegas 300" || cfgToRun.targetType === "Vegas 300"
+          ? "Vegas 300"
+          : "WA 300";
+      const useImperialDistance = cfgToRun.format === "Libre" && unitSystem === "imperial";
+
+      onStartQuickSession({
+        practiceType: cfgToRun.practiceType,
+        format: cfgToRun.format,
+        targetType: resolvedTargetType,
+        bowType: cfgToRun.bowType,
+        distance: cfgToRun.distance,
+        distanceUnit: useImperialDistance ? "yd" : "m",
+        distanceValue: useImperialDistance ? Math.round(metersToYards(cfgToRun.distance)) : cfgToRun.distance,
+        autoScore: true,
+        includeNotes: true,
+        endsCount: safeEndsCount,
+        arrowsPerEnd: safeArrowsPerEnd,
+        maxScore: Math.min(2000, safeEndsCount * safeArrowsPerEnd * 10),
+        warmupArrows: 0
+      });
+      return;
+    }
+
+    onNavigate("TARGET");
+  };
 
   const needsSetup = user.profileSetupCompleted === false || 
                      (!user.profileSetupCompleted && user.birthDate === "1995-05-15");
@@ -429,13 +579,112 @@ export default function DashboardView({ user, coachViewMode = false, onNavigate,
           <button
             type="button"
             onClick={() => onNavigate("CALENDAR")}
-            className="h-9 px-2.5 sm:px-3 rounded-full bg-[#0D1017] border border-white/[0.1] hover:border-cyan-neon/40 text-[14.2px] sm:text-[15px] font-bold text-white flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors max-w-[155px] sm:max-w-[185px]"
+            className="min-h-[36px] py-1.5 px-3 rounded-2xl bg-[#0D1017] border border-white/[0.1] hover:border-cyan-neon/40 text-[13.5px] sm:text-[14.5px] font-bold text-white flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors max-w-[165px] sm:max-w-[205px] text-start"
           >
             <span className="w-1.5 h-1.5 rounded-full bg-cyan-neon shrink-0" />
             <span className="break-words leading-tight">{todayMission.title}</span>
           </button>
         )}
       </div>
+
+      {/* Non-Blocking Paused Session Card (allows browsing History/Calendar/Profile freely) */}
+      {activeDraft && (
+        <motion.div
+          variants={cardVariants}
+          className="bg-[#0B0E14] rounded-2xl border border-yellow-gold/40 p-3.5 sm:p-4 flex flex-col gap-3"
+        >
+          {(() => {
+            const isDraftVolume = Boolean(
+              activeDraft.isVolumeOnly || activeDraft.practiceType === "Volumen"
+            );
+            const draftShotCount = isDraftVolume
+              ? Number(activeDraft.totalArrowsVolume) || 0
+              : Array.isArray(activeDraft.ends)
+                ? activeDraft.ends.reduce(
+                    (sum: number, e: any) =>
+                      sum +
+                      (Array.isArray(e?.arrows)
+                        ? e.arrows.filter((a: string) => a !== "" && a !== undefined).length
+                        : 0),
+                    0
+                  )
+                : 0;
+            const draftTotalArrows =
+              (Number(activeDraft.endsCount) || 10) * (Number(activeDraft.arrowsPerEnd) || 3);
+            const draftFormatLabel =
+              activeDraft.format === "Libre"
+                ? tx("Libre", "Custom")
+                : activeDraft.format || tx("Libre", "Custom");
+            const draftDistLabel = formatShootingDistance(
+              Number(activeDraft.distance) || 18,
+              activeDraft.format === "Libre" ? unitSystem : "metric",
+              activeDraft.distanceUnit,
+              activeDraft.distanceValue
+            );
+            const draftBowLabel = isEs
+              ? activeDraft.bowType === "Recurve"
+                ? "Recurvo"
+                : activeDraft.bowType === "Compound"
+                  ? "Compuesto"
+                  : activeDraft.bowType || "Barebow"
+              : stripBowParenthetical(
+                  activeDraft.bowType === "Recurve"
+                    ? t("bowRecurve")
+                    : activeDraft.bowType === "Compound"
+                      ? t("bowCompound")
+                      : t("bowBarebow")
+                );
+
+            return (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                    <span className="text-[11.5px] font-black uppercase tracking-widest text-yellow-gold flex items-center gap-1.5">
+                      <RotateCcw size={13} className="shrink-0" />
+                      <span>{tx("Sesión en Pausa", "Paused Session")}</span>
+                    </span>
+                    <p className="text-[15.5px] font-extrabold text-white leading-tight break-words tabular-nums mt-0.5">
+                      {isDraftVolume
+                        ? `${tx("Volumen", "Volume")} · ${draftDistLabel} · ${draftBowLabel}`
+                        : `${draftFormatLabel} · ${draftDistLabel} · ${draftBowLabel}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                    {!isDraftVolume && (
+                      <span className="px-2.5 py-1 rounded-lg bg-[#080A0F] border border-cyan-neon/30 text-[12px] font-black text-cyan-neon whitespace-nowrap">
+                        {Number(activeDraft.score) || 0} pts
+                      </span>
+                    )}
+                    <span className="px-2.5 py-1 rounded-lg bg-[#080A0F] border border-white/10 text-[12px] font-bold text-white whitespace-nowrap">
+                      {isDraftVolume
+                        ? `${draftShotCount} ${isEs ? "fl." : t("arrowsLabel")}`
+                        : `${draftShotCount}/${draftTotalArrows} ${isEs ? "fl." : t("arrowsLabel")}`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-[1.4fr_1fr] gap-2">
+                  <button
+                    type="button"
+                    onClick={() => (onResumeDraft ? onResumeDraft() : onNavigate("TARGET"))}
+                    className="min-h-[42px] px-3 py-2 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition text-center leading-tight"
+                  >
+                    <RotateCcw size={14} className="shrink-0" />
+                    <span>{tx("Reanudar", "Resume")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDiscardDraft?.()}
+                    className="min-h-[42px] px-3 py-2 rounded-xl bg-white hover:bg-neutral-200 border border-white text-black font-black text-xs uppercase tracking-wider flex items-center justify-center cursor-pointer active:scale-[0.98] transition text-center leading-tight"
+                  >
+                    <span>{tx("Descartar", "Discard")}</span>
+                  </button>
+                </div>
+              </>
+            );
+          })()}
+        </motion.div>
+      )}
 
       {/* Bento Grid Principal */}
       <div className="grid grid-cols-3 gap-3 sm:gap-4">
@@ -462,12 +711,7 @@ export default function DashboardView({ user, coachViewMode = false, onNavigate,
                   const y = 32 - ratio * 22;
                   return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
                 })
-              : [
-                  { x: 6, y: 27 },
-                  { x: 35, y: 23 },
-                  { x: 65, y: 19 },
-                  { x: 94, y: 13 }
-                ];
+              : [];
 
             const linePath = points
               .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x},${p.y}`)
@@ -501,25 +745,24 @@ export default function DashboardView({ user, coachViewMode = false, onNavigate,
                   )}
                 </div>
 
-                <div className="w-full h-14 my-1 relative">
-                  <svg viewBox="0 0 100 38" className="w-full h-full overflow-visible">
-                    {areaPath && (
+                {hasData ? (
+                  <div className="w-full h-14 my-1 relative">
+                    <svg viewBox="0 0 100 38" className="w-full h-full overflow-visible">
+                      {areaPath && (
+                        <path
+                          d={areaPath}
+                          fill="rgba(0, 191, 255, 0.06)"
+                        />
+                      )}
                       <path
-                        d={areaPath}
-                        fill="rgba(0, 191, 255, 0.06)"
+                        d={linePath}
+                        fill="none"
+                        stroke="#00BFFF"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
                       />
-                    )}
-                    <path
-                      d={linePath}
-                      fill="none"
-                      stroke={hasData ? "#00BFFF" : "rgba(255,255,255,0.18)"}
-                      strokeWidth="1.8"
-                      strokeDasharray={hasData ? undefined : "3 3"}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    {hasData &&
-                      points.map((p, idx) => (
+                      {points.map((p, idx) => (
                         <circle
                           key={idx}
                           cx={p.x}
@@ -528,8 +771,29 @@ export default function DashboardView({ user, coachViewMode = false, onNavigate,
                           className="fill-cyan-neon stroke-[#0D1017] stroke-[1.2px]"
                         />
                       ))}
-                  </svg>
-                </div>
+                    </svg>
+                  </div>
+                ) : (
+                  <div className="my-2 rounded-xl bg-[#080B11] border border-white/[0.08] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <p className="text-[12.8px] text-[#CBD5E1] font-semibold leading-snug break-words">
+                      {tx(
+                        "Registra tu primera ronda puntuada para ver tu curva real de evolución.",
+                        "Log your first scored round to see your real progress trend."
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate("TARGET");
+                      }}
+                      className="min-h-[38px] px-3.5 py-2 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-[12px] uppercase tracking-wider flex items-center justify-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition"
+                    >
+                      <Target size={14} className="shrink-0" />
+                      <span>{tx("Iniciar primera ronda", "Start first round")}</span>
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-white/[0.07] text-[13.2px] text-white tabular-nums leading-none">
                   <span dir={!isEs ? "ltr" : undefined} className="break-words leading-tight">
@@ -611,16 +875,44 @@ export default function DashboardView({ user, coachViewMode = false, onNavigate,
           </div>
         </motion.div>
 
-        {/* 4. Botón Principal de Entrenamiento (Limpio y Directo) */}
-        <motion.button
-          variants={cardVariants}
-          whileHover={{ scale: 1.005 }}
-          whileTap={{ scale: 0.99 }}
-          onClick={() => onNavigate("TARGET")}
-          className="col-span-3 w-full h-14 rounded-2xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-[16.3px] sm:text-[18.6px] tracking-[0.12em] uppercase transition-colors cursor-pointer flex justify-center items-center active:scale-[0.99] text-center px-4"
-        >
-          <span className="break-words leading-tight">{t("newSession")}</span>
-        </motion.button>
+        {/* 4. Botón Principal de Entrenamiento (Limpio y Directo) + Repetir última sesión (1 toque) */}
+        <div className="col-span-3 flex flex-col gap-2.5">
+          <motion.button
+            variants={cardVariants}
+            whileHover={{ scale: 1.005 }}
+            whileTap={{ scale: 0.99 }}
+            onClick={() => onNavigate("TARGET")}
+            className="w-full h-14 rounded-2xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-[16.3px] sm:text-[18.6px] tracking-[0.12em] uppercase transition-colors cursor-pointer flex justify-center items-center active:scale-[0.99] text-center px-4"
+          >
+            <span className="break-words leading-tight">{t("newSession")}</span>
+          </motion.button>
+
+          <motion.button
+            type="button"
+            variants={cardVariants}
+            whileTap={{ scale: 0.99 }}
+            onClick={handleRepeatLastSession}
+            className="w-full min-h-[48px] px-4 py-2.5 rounded-2xl bg-[#0D1017] hover:bg-[#131924] border border-cyan-neon/35 text-white font-extrabold text-[13.5px] sm:text-[14.5px] flex flex-wrap items-center justify-center gap-x-2 gap-y-1 cursor-pointer transition active:scale-[0.99] text-center"
+          >
+            <span className="inline-flex items-center gap-1.5 text-cyan-neon font-black uppercase tracking-wider">
+              <RotateCcw size={15} className="shrink-0" aria-hidden="true" />
+              <span>{tx("Repetir última sesión", "Repeat last session")}</span>
+            </span>
+            {lastSavedSetup && (
+              <span className="text-[12px] font-bold text-white/90 bg-[#080B11] border border-white/10 px-2.5 py-0.5 rounded-lg tabular-nums">
+                {lastSavedSetup.practiceType === "Volumen"
+                  ? `${tx("Volumen", "Volume")} · ${formatShootingDistance(
+                      lastSavedSetup.distance,
+                      lastSavedSetup.format === "Libre" ? unitSystem : "metric"
+                    )}`
+                  : `${lastSavedSetup.format === "Libre" ? tx("Libre", "Custom") : lastSavedSetup.format} · ${formatShootingDistance(
+                      lastSavedSetup.distance,
+                      lastSavedSetup.format === "Libre" ? unitSystem : "metric"
+                    )}`}
+              </span>
+            )}
+          </motion.button>
+        </div>
 
         {/* 5. Barra Integrada Estrellas 101010 */}
         <motion.div
@@ -911,9 +1203,28 @@ export default function DashboardView({ user, coachViewMode = false, onNavigate,
                 <div className="mt-6 flex flex-col gap-2 w-full">
                   <button
                     onClick={() => {
+                      const targetBowType: "Recurve" | "Compound" | "Barebow" =
+                        selectedDetailStar.bowType === "Compound"
+                          ? "Compound"
+                          : user?.bowConfig?.type === "Barebow"
+                            ? "Barebow"
+                            : "Recurve";
+                      const regulationDistance = targetBowType === "Compound" ? 50 : 70;
                       setSelectedDetailStar(null);
                       setIsStarsDrawerOpen(false);
-                      onNavigate("TARGET");
+                      if (onStartPresetSession) {
+                        onStartPresetSession({
+                          practiceType: "Control",
+                          format: "WA 720",
+                          targetType: "WA 300",
+                          bowType: targetBowType,
+                          distance: regulationDistance,
+                          endsCount: 12,
+                          arrowsPerEnd: 6
+                        });
+                      } else {
+                        onNavigate("TARGET");
+                      }
                     }}
                     className="w-full h-11 bg-yellow-gold hover:bg-[#ffe919] text-black font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer active:scale-95 transition flex items-center justify-center whitespace-nowrap"
                   >

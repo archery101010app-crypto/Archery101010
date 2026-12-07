@@ -30,6 +30,7 @@ import { Macrocycle, MacrocyclePhase, PHASE_CONFIG, SyncedCalendarEvent } from "
 import { syncCycleToMonthCalendar, getRecommendedFocusPoints, saveDailyEntriesToCalendar, syncEntireMacrocycleToCalendar, unlinkAndPurgePlan, SyncCycleSummary } from "@/lib/cycleCalendarSync";
 import dynamic from "next/dynamic";
 import { showOledAlert, showOledConfirm } from "@/lib/oledDialog";
+import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 
 const PlanImporterModal = dynamic(() => import("@/components/planning/PlanImporterModal"), {
   ssr: false
@@ -90,6 +91,7 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
   const [events, setEvents] = useState<SyncedCalendarEvent[]>([]);
   const [currentDate, setCurrentDate] = useState(new Date());
   const [attendanceRate, setAttendanceRate] = useState(0);
+  const [trainedDaysCount, setTrainedDaysCount] = useState(0);
   const [macrocycles, setMacrocycles] = useState<Macrocycle[]>([]);
   const [selectedMacrocycleId, setSelectedMacrocycleId] = useState<string>("ALL");
   const [eventSearchTerm, setEventSearchTerm] = useState<string>("");
@@ -116,6 +118,7 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
   const [assignFocusPoint, setAssignFocusPoint] = useState("");
   const [assignNotes, setAssignNotes] = useState("");
   const [assignDate, setAssignDate] = useState("");
+  const [assignEventType, setAssignEventType] = useState<"training" | "competition" | "rest">("training");
   const [assignRepeatMode, setAssignRepeatMode] = useState<
     "none" | "same_weekday" | "mwf" | "tts" | "weekdays"
   >("none");
@@ -181,6 +184,47 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
   // Coach Roster & Athlete Filter states
   const [roster, setRoster] = useState<UserProfile[]>([]);
   const [selectedAthleteFilter, setSelectedAthleteFilter] = useState<string>("ALL");
+
+  // Register Android back button / edge-swipe dismissal for all Calendar modals
+  useEffect(() => {
+    if (showDayModal) {
+      return registerModalDismiss(() => setShowDayModal(false));
+    }
+  }, [showDayModal]);
+
+  useEffect(() => {
+    if (showSyncModal) {
+      return registerModalDismiss(() => setShowSyncModal(false));
+    }
+  }, [showSyncModal]);
+
+  useEffect(() => {
+    if (showAssignmentModal) {
+      return registerModalDismiss(() => setShowAssignmentModal(false));
+    }
+  }, [showAssignmentModal]);
+
+  useEffect(() => {
+    if (showModal) {
+      return registerModalDismiss(() => setShowModal(false));
+    }
+  }, [showModal]);
+
+  useEffect(() => {
+    if (showUnlinkModal) {
+      return registerModalDismiss(() => {
+        if (!isUnlinking) {
+          setShowUnlinkModal(false);
+          setMacroToUnlink(null);
+        }
+      });
+    }
+  }, [showUnlinkModal, isUnlinking]);
+
+  const canUnlinkPlan = (plan?: Macrocycle | null): boolean => {
+    if (!plan) return false;
+    return isCoach || plan.coachId === user.uid;
+  };
 
   const handleRequestUnlink = (macro: Macrocycle | null) => {
     if (!macro) return;
@@ -454,6 +498,7 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
 
     const targetSessions = 12;
     const rate = Math.min(100, Math.round((uniqueDaysTrained / targetSessions) * 100));
+    setTrainedDaysCount(uniqueDaysTrained);
     setAttendanceRate(rate);
   }, [currentDate, sessions]);
 
@@ -668,7 +713,24 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
     }
   };
 
-  const getEventBadgeColor = (type: string) => {
+  const getLocalizedEventType = (type?: string, isRestDay?: boolean) => {
+    if (isRestDay) return tx("Descanso", "Rest");
+    switch (type) {
+      case "competition":
+        return tx("Torneo", "Tournament");
+      case "training":
+        return tx("Entrenamiento", "Training");
+      case "meeting":
+        return tx("Reunión", "Meeting");
+      default:
+        return tx("Otro", "Other");
+    }
+  };
+
+  const getEventBadgeColor = (type: string, isRestDay?: boolean) => {
+    if (isRestDay) {
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    }
     switch (type) {
       case "competition":
         return "bg-white text-black border-white";
@@ -681,7 +743,8 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
     }
   };
 
-  const getEventDotColor = (type: string) => {
+  const getEventDotColor = (type: string, isRestDay?: boolean) => {
+    if (isRestDay) return "bg-emerald-400";
     switch (type) {
       case "competition": return "bg-red-rival";
       case "training": return "bg-cyan-neon";
@@ -753,6 +816,13 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
     setAssignDate(event.date);
     setAssignTitle(event.title || "");
     setAssignTargetArrows(event.targetArrows || 0);
+    setAssignEventType(
+      event.isRestDay
+        ? "rest"
+        : event.type === "competition"
+        ? "competition"
+        : "training"
+    );
 
     const existingItems =
       event.dailyItems && event.dailyItems.length > 0
@@ -794,6 +864,7 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
     setAssignTitle("");
     setAssignLinesText("");
     setAssignTargetArrows(0);
+    setAssignEventType("training");
     setAssignFocusPoint("");
     setAssignNotes("");
     setAssignRepeatMode("none");
@@ -818,9 +889,19 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
     );
   };
 
-  const handleDeleteDailyAssignment = async (evId?: string | null) => {
+  const handleDeleteDailyAssignment = async (evId?: string | null, askConfirm = false) => {
     const targetId = evId || assignmentEventId;
     if (!targetId) return;
+    if (askConfirm) {
+      const confirmed = await showOledConfirm(
+        tx(
+          "¿Borrar únicamente las actividades programadas para este día?",
+          "Delete only the activities scheduled for this day?"
+        ),
+        { confirmLabel: tx("Borrar este día", "Delete this day") }
+      );
+      if (!confirmed) return;
+    }
     await deleteLocalEvent(targetId);
     await addToSyncQueue({
       id: generateResilientId("TXN"),
@@ -900,12 +981,21 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
     e.preventDefault();
     if (!assignDate) return;
 
-    const cleanItems = assignLinesText
+    const rawItems = assignLinesText
       .split(/\r?\n|\s*;\s*/)
       .map((s) => s.trim())
       .filter(Boolean);
 
-    if (cleanItems.length === 0 && assignTargetArrows <= 0) {
+    const isRestSelected = assignEventType === "rest";
+    const effectiveTargetArrows = isRestSelected ? 0 : assignTargetArrows;
+    const cleanItems =
+      rawItems.length > 0
+        ? rawItems
+        : isRestSelected
+        ? [tx("Descanso", "Rest Day")]
+        : [];
+
+    if (cleanItems.length === 0 && effectiveTargetArrows <= 0) {
       await showOledAlert(
         tx(
           "Escribe al menos una actividad para este día.",
@@ -957,15 +1047,34 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
       ? assignSelectedAthletes
       : [];
 
+    const isRest =
+      isRestSelected ||
+      (assignEventType === "training" &&
+        cleanItems.length === 1 &&
+        /^(descanso|libre|rest|off|día libre|dia libre|rest day)$/i.test(cleanItems[0]) &&
+        effectiveTargetArrows === 0);
+
+    const resolvedEventType: "competition" | "training" | "meeting" | "other" =
+      assignEventType === "competition"
+        ? "competition"
+        : isRest
+        ? "other"
+        : "training";
+
     const mainTitle =
       cleanItems[0] ||
-      (assignTargetArrows > 0
-        ? `${assignTargetArrows} ${tx("flechas", "arrows")}`
+      (effectiveTargetArrows > 0
+        ? `${effectiveTargetArrows} ${tx("flechas", "arrows")}`
+        : resolvedEventType === "competition"
+        ? tx("Torneo", "Tournament")
         : tx("Entrenamiento", "Training"));
-    const isRest =
-      cleanItems.length === 1 &&
-      /^(descanso|libre|rest|off|día libre|dia libre)$/i.test(cleanItems[0]) &&
-      assignTargetArrows === 0;
+
+    const defaultPhaseColor =
+      resolvedEventType === "competition"
+        ? "#FF3B30"
+        : isRest
+        ? "#4ADE80"
+        : "#00A8F3";
 
     for (const dateIso of targetDates) {
       const existingEv =
@@ -988,14 +1097,14 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
           : user.clubId && user.clubId !== "CLB-DEMO"
           ? user.clubId
           : undefined,
-        type: "training",
+        type: resolvedEventType,
         timestamp: Date.now(),
         macrocycleId: existingEv?.macrocycleId,
         phaseId: existingEv?.phaseId,
         phaseName: existingEv?.phaseName,
         phaseType: existingEv?.phaseType,
-        phaseColor: existingEv?.phaseColor || "#00A8F3",
-        targetArrows: assignTargetArrows,
+        phaseColor: existingEv?.phaseColor || defaultPhaseColor,
+        targetArrows: effectiveTargetArrows,
         assignedAthleteIds: recipientIds,
         focusPoints: [],
         coachNotes: "",
@@ -1301,17 +1410,17 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
             )}
           </div>
 
-          {/* Botón Desvincular Plan */}
+          {/* Botón Desvincular Plan (solo coach o dueño del plan personal) */}
           {(() => {
             const currentPlan = selectedMacrocycleId !== "ALL" 
               ? macrocycles.find((m) => m.id === selectedMacrocycleId) 
               : macrocycles[0];
-            if (!currentPlan) return null;
+            if (!canUnlinkPlan(currentPlan)) return null;
             return (
               <div className="flex justify-end pt-0.5">
                 <button
                   type="button"
-                  onClick={() => handleRequestUnlink(currentPlan)}
+                  onClick={() => handleRequestUnlink(currentPlan!)}
                   className="px-3 py-1.5 rounded-xl bg-white hover:bg-neutral-200 border border-white text-black font-black text-[11px] uppercase tracking-wider flex items-center gap-1.5 cursor-pointer active:scale-95 transition shadow-sm whitespace-nowrap shrink-0"
                   title={language === "es" ? "Desvincular este plan y borrar sus tareas del calendario" : "Unlink this plan"}
                 >
@@ -1378,6 +1487,41 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                   }
                 : {};
 
+              const indicatorDots: Array<{ key: string; className: string; title: string }> = [];
+              const hasCompetition = cell.dayEvents.some((ev) => ev.type === "competition");
+              const hasRest = cell.dayEvents.some((ev) => ev.isRestDay);
+              const hasTrainingOrEvent = cell.dayEvents.some(
+                (ev) => ev.type !== "competition" && !ev.isRestDay
+              );
+              if (hasCompetition) {
+                indicatorDots.push({
+                  key: "comp",
+                  className: "bg-red-rival",
+                  title: tx("Torneo", "Tournament")
+                });
+              }
+              if (hasTrainingOrEvent) {
+                indicatorDots.push({
+                  key: "train",
+                  className: "bg-cyan-neon",
+                  title: tx("Entrenamiento", "Training")
+                });
+              } else if (hasRest) {
+                indicatorDots.push({
+                  key: "rest",
+                  className: "bg-emerald-400",
+                  title: tx("Descanso", "Rest")
+                });
+              }
+              if (cell.hasSession) {
+                indicatorDots.push({
+                  key: "sess",
+                  className: "bg-yellow-gold",
+                  title: tx("Práctica Realizada", "Completed Practice")
+                });
+              }
+              const visibleDots = indicatorDots.slice(0, 2);
+
               return (
                 <div
                   key={idx}
@@ -1387,75 +1531,49 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                     }
                   }}
                   style={customStyle}
-                  className={`min-h-[48px] sm:aspect-square rounded-xl p-1 sm:p-1.5 flex flex-col items-center justify-center gap-0.5 relative font-bold tabular-nums transition-all border overflow-hidden ${
+                  className={`min-h-[54px] sm:aspect-square rounded-xl p-1 sm:p-1.5 flex flex-col items-center justify-center gap-1 relative font-bold tabular-nums transition-all border overflow-hidden ${
                     !cell.isCurrentMonth
-                      ? "text-white border-transparent pointer-events-none"
+                      ? "text-white/25 border-transparent pointer-events-none"
                       : cell.hasSession && !activePhaseInfo && !coachAssignment
                       ? "bg-cyan-neon/5 text-cyan-neon border-cyan-neon/15 shadow-sm cursor-pointer hover:border-cyan-neon/50 active:scale-95"
                       : "text-white hover:bg-neutral-900/80 border-white/[0.06] cursor-pointer hover:border-cyan-neon/50 active:scale-95"
                   } ${isToday ? "border-cyan-neon bg-cyan-neon/15" : ""}`}
                   title={cell.isCurrentMonth ? tx("Toca para ver la agenda de este día", "Tap to view this day's schedule") : ""}
                 >
-                  {coachAssignment && !coachAssignment.isRestDay && (
-                    <span 
-                      style={{ backgroundColor: coachAssignment.phaseColor || "#00E5FF" }} 
-                      className="absolute top-1 end-1 sm:top-1.5 sm:end-1.5 w-1.5 h-1.5 rounded-full animate-pulse shadow-sm"
-                      title={tx("Agenda programada", "Scheduled agenda")}
-                    />
-                  )}
-
-                  <span className={`text-[15px] sm:text-[16px] leading-none text-center tabular-nums ${isToday ? "text-cyan-neon font-black" : "font-extrabold text-white"}`}>
+                  <span
+                    className={`text-[15px] sm:text-[16px] leading-none text-center tabular-nums ${
+                      !cell.isCurrentMonth
+                        ? "text-white/25 font-semibold"
+                        : isToday
+                        ? "text-cyan-neon font-black"
+                        : "font-extrabold text-white"
+                    }`}
+                  >
                     {cell.day}
                   </span>
 
-                  {coachAssignment ? (
-                    <div className="flex flex-col items-center justify-center w-full px-0.5 gap-0.5 overflow-hidden">
-                      {coachAssignment.title &&
-                        coachAssignment.title.toLowerCase() !== `${coachAssignment.targetArrows} flechas` &&
-                        coachAssignment.title.toLowerCase() !== `${coachAssignment.targetArrows} arrows` && (
-                          <span
-                            style={{ color: coachAssignment.isRestDay ? "#4ADE80" : coachAssignment.phaseColor || "#FFFFFF" }}
-                            className="text-[9.3px] sm:text-[10.5px] font-bold tracking-tight leading-tight break-words max-w-full text-center"
-                          >
-                            {coachAssignment.dailyItems && coachAssignment.dailyItems.length > 0
-                              ? coachAssignment.dailyItems[0]
-                              : coachAssignment.title}
-                          </span>
-                        )}
-                      {coachAssignment.targetArrows && coachAssignment.targetArrows > 0 ? (
-                        <span
-                          style={{ color: coachAssignment.phaseColor || "#00E5FF" }}
-                          className="text-[9.3px] sm:text-[10.5px] font-black tracking-tight leading-tight break-words max-w-full text-center tabular-nums"
-                        >
-                          {coachAssignment.targetArrows} {tx("fl.", "arr.")}
-                        </span>
-                      ) : coachAssignment.dailyItems && coachAssignment.dailyItems.length > 1 ? (
-                        <span className="text-[8.8px] sm:text-[9.5px] font-black text-cyan-neon tracking-tight leading-tight break-words max-w-full text-center tabular-nums">
-                          +{coachAssignment.dailyItems.length - 1} {tx("más", "more")}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : activePhaseInfo ? (
-                    <span className="text-[9.3px] sm:text-[10.5px] font-black uppercase tracking-tight opacity-90 leading-tight break-words max-w-[94%] text-center">
-                      {activePhaseInfo.phase.name}
-                    </span>
-                  ) : cell.dayEvents.length > 0 && cell.dayEvents[0].title ? (
-                    <span className="text-[9.3px] sm:text-[10.5px] font-bold text-white tracking-tight leading-tight break-words max-w-[94%] text-center">
-                      {cell.dayEvents[0].title}
-                    </span>
-                  ) : null}
+                  {cell.isCurrentMonth &&
+                    coachAssignment &&
+                    !coachAssignment.isRestDay &&
+                    coachAssignment.targetArrows &&
+                    coachAssignment.targetArrows > 0 && (
+                      <span
+                        style={{ color: coachAssignment.phaseColor || "#00E5FF" }}
+                        className="text-[9.5px] sm:text-[10.5px] font-black leading-none whitespace-nowrap tabular-nums px-1 py-0.5 rounded bg-black/45"
+                      >
+                        {coachAssignment.targetArrows}
+                      </span>
+                    )}
 
-                  {(cell.dayEvents.length > 0 || cell.hasSession) && (
-                    <div className="flex gap-0.5 justify-center items-center w-full mt-0.5">
-                      {cell.dayEvents.slice(0, 3).map((ev) => (
-                        <span 
-                          key={ev.id} 
-                          className={`w-1.5 h-1.5 rounded-full ${getEventDotColor(ev.type)}`} 
+                  {cell.isCurrentMonth && visibleDots.length > 0 && (
+                    <div className="flex gap-1 justify-center items-center w-full">
+                      {visibleDots.map((dot) => (
+                        <span
+                          key={dot.key}
+                          className={`w-1.5 h-1.5 rounded-full ${dot.className}`}
+                          title={dot.title}
                         />
                       ))}
-                      {cell.hasSession && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-yellow-gold" title={tx("Práctica Realizada", "Completed Practice")} />
-                      )}
                     </div>
                   )}
                 </div>
@@ -1755,30 +1873,42 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
               </p>
             )}
 
-            <div className="flex items-center justify-between border-t border-white/[0.04] pt-2.5 mt-1">
-              <span className="text-[10.5px] text-white">{tx("Plan vinculado", "Linked plan")}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const m = macrocycles.find((mc) => mc.id === activePhaseInfo.macrocycle?.id || mc.name === macroName);
-                  if (m) handleRequestUnlink(m);
-                  else if (macrocycles.length > 0) handleRequestUnlink(macrocycles[0]);
-                }}
-                className="text-[11.6px] text-black hover:bg-neutral-200 font-black uppercase tracking-wider flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-white active:scale-95 transition cursor-pointer"
-              >
-                <Unlink size={11} />
-                <span>{tx("Desvincular Plan", "Unlink Plan")}</span>
-              </button>
-            </div>
+            {(() => {
+              const linkedActivePlan =
+                macrocycles.find((mc) => mc.id === activePhaseInfo.macrocycle?.id || mc.name === macroName) ||
+                macrocycles[0];
+              return (
+                <div className="flex items-center justify-between border-t border-white/[0.04] pt-2.5 mt-1 gap-2">
+                  <span className="text-[10.5px] text-white">
+                    {canUnlinkPlan(linkedActivePlan)
+                      ? tx("Plan vinculado", "Linked plan")
+                      : tx("Plan asignado por Coach", "Coach-assigned plan")}
+                  </span>
+                  {canUnlinkPlan(linkedActivePlan) && (
+                    <button
+                      type="button"
+                      onClick={() => handleRequestUnlink(linkedActivePlan!)}
+                      className="text-[11.6px] text-black hover:bg-neutral-200 font-black uppercase tracking-wider flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-white active:scale-95 transition cursor-pointer shrink-0"
+                    >
+                      <Unlink size={11} />
+                      <span>{tx("Desvincular Plan", "Unlink Plan")}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         );
       })()}
 
       {/* Attendance Stats Widget */}
       <div className="bg-neutral-900/60 px-5 py-4 rounded-3xl border border-white/5 flex items-center justify-between gap-4">
-        <div className="flex-1 flex items-center justify-center">
-          <span className="text-[15.5px] sm:text-[16.5px] text-cyan-neon font-black uppercase tracking-[0.12em] text-center leading-tight">
+        <div className="flex-1 flex flex-col items-start justify-center gap-1 min-w-0">
+          <span className="text-[15.5px] sm:text-[16.5px] text-cyan-neon font-black uppercase tracking-[0.1em] leading-tight break-words">
             {tx("Constancia Mensual", "Monthly Attendance")}
+          </span>
+          <span className="text-xs text-white/85 font-bold tabular-nums">
+            {trainedDaysCount} / 12 {tx("días", "days")}
           </span>
         </div>
 
@@ -1876,14 +2006,8 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                   <div className="flex justify-between items-start gap-2">
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className={`text-[10.5px] px-2 py-0.5 rounded-full border uppercase tracking-wider font-extrabold ${getEventBadgeColor(ev.type)}`}>
-                          {ev.type === "competition"
-                            ? tx("Competencia", "Competition")
-                            : ev.type === "training"
-                            ? tx("Entrenamiento", "Training")
-                            : ev.type === "meeting"
-                            ? tx("Reunión", "Meeting")
-                            : tx("Otro", "Other")}
+                        <span className={`text-[10.5px] px-2 py-0.5 rounded-full border uppercase tracking-wider font-extrabold ${getEventBadgeColor(ev.type, ev.isRestDay)}`}>
+                          {getLocalizedEventType(ev.type, ev.isRestDay)}
                         </span>
                         
                         {isCoachEvent && (
@@ -2031,24 +2155,36 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                 </div>
 
                 {/* 1. SECCIÓN PRINCIPAL: AGENDA DEL DÍA */}
+                {(() => {
+                  const canModifyAssignment =
+                    !coachAssignment ||
+                    isCoach ||
+                    coachAssignment.createdByUid === user.uid ||
+                    coachAssignment.createdByRole !== "coach";
+                  const linkedMacro = coachAssignment?.macrocycleId
+                    ? macrocycles.find((mc) => mc.id === coachAssignment.macrocycleId) || null
+                    : null;
+                  return (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10.5px] text-white uppercase font-black tracking-widest flex items-center gap-1.5">
                       <CalendarIcon size={12} className="text-cyan-neon shrink-0" />
                       <span>{tx("Actividades de este Día", "Today's Activities")}</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        coachAssignment
-                          ? handleOpenEditAssignment(coachAssignment)
-                          : handleOpenCreateAssignment(selectedDay, activePhaseInfo)
-                      }
-                      className="px-2.5 py-1 rounded-xl bg-cyan-neon/15 hover:bg-cyan-neon/25 border border-cyan-neon/35 text-cyan-neon text-[10.5px] font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer transition shrink-0 whitespace-nowrap"
-                    >
-                      {coachAssignment ? <Edit2 size={11} /> : <Plus size={12} />}
-                      <span>{coachAssignment ? tx("Editar Agenda", "Edit Schedule") : tx("Escribir Agenda", "Write Schedule")}</span>
-                    </button>
+                    {canModifyAssignment && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          coachAssignment
+                            ? handleOpenEditAssignment(coachAssignment)
+                            : handleOpenCreateAssignment(selectedDay, activePhaseInfo)
+                        }
+                        className="px-2.5 py-1 rounded-xl bg-cyan-neon/15 hover:bg-cyan-neon/25 border border-cyan-neon/35 text-cyan-neon text-[10.5px] font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer transition shrink-0 whitespace-nowrap"
+                      >
+                        {coachAssignment ? <Edit2 size={11} /> : <Plus size={12} />}
+                        <span>{coachAssignment ? tx("Editar Agenda", "Edit Schedule") : tx("Escribir Agenda", "Write Schedule")}</span>
+                      </button>
+                    )}
                   </div>
 
                   {coachAssignment ? (
@@ -2060,78 +2196,52 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                       />
 
                       {/* Header row */}
-                      <div className="flex justify-between items-start gap-2">
-                        <div className="flex flex-col gap-1 min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full bg-yellow-gold/15 text-yellow-gold border border-yellow-gold/30 flex items-center gap-1">
-                              <Shield size={9} />
-                              <span>{tx("Por:", "By:")} {coachAssignment.createdByName || "Coach"}</span>
+                      <div className="flex flex-col gap-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full border ${getEventBadgeColor(coachAssignment.type, coachAssignment.isRestDay)}`}>
+                            {getLocalizedEventType(coachAssignment.type, coachAssignment.isRestDay)}
+                          </span>
+
+                          <span className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full bg-yellow-gold/15 text-yellow-gold border border-yellow-gold/30 flex items-center gap-1">
+                            <Shield size={9} />
+                            <span>{tx("Por:", "By:")} {coachAssignment.createdByName || "Coach"}</span>
+                          </span>
+
+                          {coachAssignment.assignedAthleteIds && coachAssignment.assignedAthleteIds.length > 0 ? (
+                            <span className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full bg-cyan-neon/15 text-cyan-neon border border-cyan-neon/30 flex items-center gap-1">
+                              <User size={9} />
+                              <span>
+                                {isCoach 
+                                  ? `${tx("Para:", "For:")} ${coachAssignment.assignedAthleteIds.map(id => roster.find(r => r.uid === id)?.fullName || (id === user.uid ? tx("Mí", "Me") : id)).join(", ")}`
+                                  : tx("Agenda Personal", "Personal Schedule")}
+                              </span>
                             </span>
+                          ) : (
+                            <span className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full bg-white/5 text-white border border-white/5 flex items-center gap-1">
+                              <Users size={9} />
+                              <span>{tx("Todo el Club", "All Club")}</span>
+                            </span>
+                          )}
 
-                            {coachAssignment.assignedAthleteIds && coachAssignment.assignedAthleteIds.length > 0 ? (
-                              <span className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full bg-cyan-neon/15 text-cyan-neon border border-cyan-neon/30 flex items-center gap-1">
-                                <User size={9} />
-                                <span>
-                                  {isCoach 
-                                    ? `${tx("Para:", "For:")} ${coachAssignment.assignedAthleteIds.map(id => roster.find(r => r.uid === id)?.fullName || (id === user.uid ? tx("Mí", "Me") : id)).join(", ")}`
-                                    : tx("Agenda Personal", "Personal Schedule")}
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full bg-white/5 text-white border border-white/5 flex items-center gap-1">
-                                <Users size={9} />
-                                <span>{tx("Todo el Club", "All Club")}</span>
-                              </span>
-                            )}
-
-                            {coachAssignment.phaseName && (
-                              <span
-                                style={{
-                                  color: coachAssignment.phaseColor,
-                                  backgroundColor: `${coachAssignment.phaseColor}15`,
-                                  borderColor: `${coachAssignment.phaseColor}30`
-                                }}
-                                className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full border"
-                              >
-                                {coachAssignment.phaseName}
-                              </span>
-                            )}
-                          </div>
-
-                          {(!coachAssignment.dailyItems || coachAssignment.dailyItems.length === 0) && (
-                            <h4 className="text-white text-sm font-black mt-1">
-                              {coachAssignment.title}
-                            </h4>
+                          {coachAssignment.phaseName && (
+                            <span
+                              style={{
+                                color: coachAssignment.phaseColor,
+                                backgroundColor: `${coachAssignment.phaseColor}15`,
+                                borderColor: `${coachAssignment.phaseColor}30`
+                              }}
+                              className="text-[9.3px] font-black uppercase px-2 py-0.5 rounded-full border"
+                            >
+                              {coachAssignment.phaseName}
+                            </span>
                           )}
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditAssignment(coachAssignment)}
-                            className="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-cyan-neon border border-cyan-neon/30 transition text-[10.5px] font-bold flex items-center gap-1 cursor-pointer"
-                          >
-                            <Edit2 size={11} />
-                            <span>{tx("Editar", "Edit")}</span>
-                          </button>
-                          {/* Botón para Borrar / Desvincular */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const m = macrocycles.find((mc) => mc.id === coachAssignment.macrocycleId);
-                              if (m) {
-                                handleRequestUnlink(m);
-                              } else {
-                                handleDeleteDailyAssignment(coachAssignment.id);
-                              }
-                            }}
-                            className="p-1.5 rounded-xl bg-white hover:bg-neutral-200 text-black border border-white transition text-[10.5px] font-black flex items-center gap-1 cursor-pointer"
-                            title={tx("Borrar o Desvincular", "Delete or Unlink")}
-                          >
-                            <Trash2 size={11} />
-                            <span>{tx("Borrar", "Delete")}</span>
-                          </button>
-                        </div>
+                        {(!coachAssignment.dailyItems || coachAssignment.dailyItems.length === 0) && (
+                          <h4 className="text-white text-sm font-black mt-1">
+                            {coachAssignment.title}
+                          </h4>
+                        )}
                       </div>
 
                       {/* LISTA DE LO QUE CORRESPONDE ESTE DÍA */}
@@ -2384,6 +2494,32 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                           <ArrowRight size={14} className="rtl:rotate-180" />
                         </button>
                       )}
+
+                      {/* Separated Delete Day vs Unlink Plan actions */}
+                      {(canModifyAssignment || canUnlinkPlan(linkedMacro)) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3 mt-1">
+                          {canModifyAssignment && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteDailyAssignment(coachAssignment.id, true)}
+                              className="flex-1 min-w-[130px] py-2 px-3 rounded-xl bg-white hover:bg-neutral-200 text-black border border-white transition text-[10.5px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                            >
+                              <Trash2 size={12} className="shrink-0" />
+                              <span>{tx("Borrar este día", "Delete this day")}</span>
+                            </button>
+                          )}
+                          {canUnlinkPlan(linkedMacro) && (
+                            <button
+                              type="button"
+                              onClick={() => handleRequestUnlink(linkedMacro!)}
+                              className="flex-1 min-w-[130px] py-2 px-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white border border-white/20 transition text-[10.5px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                            >
+                              <Unlink size={12} className="shrink-0" />
+                              <span>{tx("Desvincular plan", "Unlink plan")}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ) : activePhaseInfo ? (
                     <div className="bg-neutral-900/40 border border-white/10 rounded-3xl p-4 flex flex-col gap-2.5">
@@ -2434,6 +2570,8 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                     </div>
                   )}
                 </div>
+                  );
+                })()}
 
                 {/* 2. REGISTRO DE TIRO EN ESTA FECHA */}
                 <div className="flex flex-col gap-2 border-t border-white/5 pt-3">
@@ -2514,8 +2652,8 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                             <span className="text-xs font-bold text-white block">{ev.title}</span>
                             <span className="text-[10.5px] text-white">{ev.description}</span>
                           </div>
-                          <span className={`text-[9.3px] px-2 py-0.5 rounded-full border uppercase font-bold ${getEventBadgeColor(ev.type)}`}>
-                            {ev.type}
+                          <span className={`text-[9.3px] px-2 py-0.5 rounded-full border uppercase font-bold ${getEventBadgeColor(ev.type, ev.isRestDay)}`}>
+                            {getLocalizedEventType(ev.type, ev.isRestDay)}
                           </span>
                         </div>
                       ))}
@@ -2668,6 +2806,59 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
               </div>
 
               <form onSubmit={handleSaveDailyAssignment} className="flex flex-col gap-3.5">
+                {/* Tipo de día: Entrenamiento | Torneo | Descanso + Fecha */}
+                <div className="flex flex-col gap-2">
+                  <label className="text-[10.5px] text-white uppercase font-black tracking-widest">
+                    {tx("Tipo de Actividad", "Activity Type")}
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 bg-neutral-950 p-1 rounded-xl border border-white/10">
+                    {[
+                      { id: "training" as const, label: tx("Entrenamiento", "Training") },
+                      { id: "competition" as const, label: tx("Torneo", "Tournament") },
+                      { id: "rest" as const, label: tx("Descanso", "Rest") }
+                    ].map((chip) => {
+                      const active = assignEventType === chip.id;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          onClick={() => {
+                            setAssignEventType(chip.id);
+                            if (chip.id === "rest") {
+                              setAssignTargetArrows(0);
+                            }
+                          }}
+                          className={`py-2 px-1.5 rounded-lg text-[10.5px] font-black uppercase tracking-tight text-center transition cursor-pointer leading-tight break-words ${
+                            active
+                              ? chip.id === "competition"
+                                ? "bg-white text-black"
+                                : chip.id === "rest"
+                                ? "bg-emerald-400 text-black"
+                                : "bg-cyan-neon text-black"
+                              : "text-white hover:bg-white/5"
+                          }`}
+                        >
+                          {chip.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Selector de Fecha editable */}
+                <div className="flex items-center justify-between gap-3 bg-neutral-950/80 border border-white/10 rounded-2xl px-3.5 py-2">
+                  <label className="text-[11px] text-white font-bold uppercase tracking-wider shrink-0">
+                    {tx("Fecha:", "Date:")}
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={assignDate}
+                    onChange={(e) => setAssignDate(e.target.value)}
+                    className="bg-neutral-900 border border-white/15 rounded-xl px-2.5 py-1.5 text-white font-bold text-xs outline-none focus:border-cyan-neon tabular-nums"
+                  />
+                </div>
+
                 {/* Selector de destinatario (Solo para Coach) */}
                 {isCoach && (
                   <div className="flex flex-col gap-2 bg-[#0D1017] border border-cyan-neon/25 rounded-2xl p-3">
@@ -2740,21 +2931,38 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                 {/* Cuadro único: 1 tarea por renglón */}
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[10.5px] text-white uppercase font-black tracking-widest">
-                    {tx("Lo que corresponde este día (escribe 1 actividad por renglón)", "Activities for this day (1 per line)")}
+                    {assignEventType === "competition"
+                      ? tx("Nombre y detalles del torneo (1 línea por detalle)", "Tournament name & details (1 per line)")
+                      : assignEventType === "rest"
+                      ? tx("Nota opcional para este día de descanso", "Optional note for this rest day")
+                      : tx("Lo que corresponde este día (escribe 1 actividad por renglón)", "Activities for this day (1 per line)")}
                   </label>
                   <textarea
-                    rows={5}
+                    rows={assignEventType === "rest" ? 2 : 5}
                     value={assignLinesText}
                     onChange={(e) => setAssignLinesText(e.target.value)}
-                    placeholder={tx(
-                      "Escribe aquí las actividades del día (cada renglón será un punto de la lista)...",
-                      "Enter today's activities here (each line becomes a checklist item)..."
-                    )}
+                    placeholder={
+                      assignEventType === "competition"
+                        ? tx(
+                            "Ej. Torneo Nacional 70m\nHora de registro: 7:30 am...",
+                            "e.g. National Tournament 70m\nCheck-in: 7:30 am..."
+                          )
+                        : assignEventType === "rest"
+                        ? tx(
+                            "Ej. Descanso activo, estiramientos o recuperación...",
+                            "e.g. Active recovery, light stretching..."
+                          )
+                        : tx(
+                            "Escribe aquí las actividades del día (cada renglón será un punto de la lista)...",
+                            "Enter today's activities here (each line becomes a checklist item)..."
+                          )
+                    }
                     className="bg-neutral-950 border border-white/15 rounded-2xl p-3 text-xs text-white outline-none focus:border-cyan-neon resize-y leading-relaxed placeholder:text-white/35"
                   />
                 </div>
 
-                {/* Meta de flechas opcional */}
+                {/* Meta de flechas opcional (oculta si es Descanso) */}
+                {assignEventType !== "rest" && (
                 <div className="flex items-center justify-between gap-3 bg-neutral-950/80 border border-white/10 rounded-2xl px-3.5 py-2.5">
                   <label className="text-[11px] text-white font-bold">
                     {tx("Meta de Flechas del Día (opcional):", "Daily Arrow Goal (optional):")}
@@ -2768,6 +2976,7 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                     className="w-24 bg-neutral-900 border border-white/15 rounded-xl px-2.5 py-1.5 text-cyan-neon font-black text-xs text-center outline-none focus:border-cyan-neon tabular-nums"
                   />
                 </div>
+                )}
 
                 {/* ¿Repetir en otros días del mes? */}
                 <div className="flex flex-col gap-1.5">
@@ -2791,10 +3000,10 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                   {assignmentEventId && (
                     <button
                       type="button"
-                      onClick={() => handleDeleteDailyAssignment(assignmentEventId)}
-                      className="px-3.5 py-3 rounded-2xl bg-white hover:bg-neutral-200 border border-white text-black font-black text-xs uppercase tracking-wider cursor-pointer transition"
+                      onClick={() => handleDeleteDailyAssignment(assignmentEventId, true)}
+                      className="px-3.5 py-3 rounded-2xl bg-white hover:bg-neutral-200 border border-white text-black font-black text-xs uppercase tracking-wider cursor-pointer transition whitespace-nowrap"
                     >
-                      {tx("Borrar", "Delete")}
+                      {tx("Borrar este día", "Delete this day")}
                     </button>
                   )}
                   <button

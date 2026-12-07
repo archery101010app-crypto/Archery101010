@@ -1266,9 +1266,9 @@ describe("M6 Audit Remediations — CI/CD, Portable Scripts, iOS/watchOS Version
       cfgSrc.includes("LAST_SETUP_STORAGE_PREFIX") &&
         cfgSrc.includes('tx("Iniciar ahora", "Start now")') &&
         cfgSrc.includes('tx("Volumen rápido", "Quick Volume")') &&
-        cfgSrc.includes('tx("Análisis de tiro", "Shot Analysis")') &&
+        cfgSrc.includes('tx("Iniciar Entrenamiento", "Start Training")') &&
         cfgSrc.includes('t("bleHrConnect")'),
-      "SessionConfigView must render the 1-Tap Quick Shoot hero card + Quick Volume/Analysis shortcuts while preserving the top Heart Rate Quick Connect bar"
+      "SessionConfigView must render the 1-Tap Quick Shoot hero card + Quick Volume shortcut + sticky Start CTA while preserving the top Heart Rate Quick Connect bar"
     );
   });
 

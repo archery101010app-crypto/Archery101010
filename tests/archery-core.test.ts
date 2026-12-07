@@ -532,13 +532,14 @@ describe("Archery 101010 — Extracted Matchplay Engine, Multilingual Importer &
       "utf8"
     );
 
-    const personalIdx = profileSrc.indexOf("SECTION 1: Personal Data");
     const bowIdx = profileSrc.indexOf("SECTION 2: Bow configuration");
+    const personalIdx = profileSrc.indexOf("SECTION 1: Personal Data");
+    const coachIdx = profileSrc.indexOf("SECTION 5: Coach settings");
     const notifIdx = profileSrc.indexOf("SECTION 4: Preferences Notifications");
-    assert.ok(personalIdx > 0 && bowIdx > personalIdx && notifIdx > bowIdx);
+    assert.ok(bowIdx > 0 && personalIdx > bowIdx && coachIdx > personalIdx && notifIdx > coachIdx);
 
-    const personalSection = profileSrc.slice(personalIdx, bowIdx);
-    const bowSection = profileSrc.slice(bowIdx, notifIdx);
+    const bowSection = profileSrc.slice(bowIdx, personalIdx);
+    const personalSection = profileSrc.slice(personalIdx, coachIdx);
 
     assert.ok(
       personalSection.includes("renderBiometricEditInputs()"),

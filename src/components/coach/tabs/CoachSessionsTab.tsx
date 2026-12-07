@@ -3,7 +3,11 @@
 import React, { useState, useEffect } from "react";
 import { UserProfile } from "@/lib/authService";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
-import { formatRegionalDate } from "@/lib/i18n/regionalUtils";
+import {
+  formatRegionalDate,
+  formatShootingDistance,
+  formatWalkedDistanceRegional
+} from "@/lib/i18n/regionalUtils";
 import {
   Award,
   Share2,
@@ -33,8 +37,7 @@ import {
 } from "@/lib/scoring/sessionMetrics";
 import {
   getSessionDistanceWalkedM,
-  getSessionActiveKcal,
-  formatKmAndMiles
+  getSessionActiveKcal
 } from "@/lib/scoring/biometricsEngine";
 import { AnalysisHistoryListSection } from "@/components/analysis/AnalysisInspectorShared";
 
@@ -44,8 +47,11 @@ interface CoachSessionsTabProps {
 }
 
 export default function CoachSessionsTab({ athletes, sessions }: CoachSessionsTabProps) {
-  const { language, t, tx } = useLanguage();
+  const { language, unitSystem, t, tx } = useLanguage();
   const isEs = language === "es";
+
+  const formatSpreadMetric = (cmVal: number): string =>
+    unitSystem === "imperial" ? `${(cmVal / 2.54).toFixed(1)} in` : `${cmVal.toFixed(1)} cm`;
   const [subMode, setSubMode] = useState<"SCORES" | "VOLUME" | "ANALYSIS">("SCORES");
   const [selectedAthleteUid, setSelectedAthleteUid] = useState<string>("ALL");
   const [searchTerm, setSearchTerm] = useState<string>("");
@@ -422,9 +428,15 @@ export default function CoachSessionsTab({ athletes, sessions }: CoachSessionsTa
                       )}
                     </div>
                     <span className="text-[10.5px] text-white mt-0.5 break-words leading-tight tabular-nums">
-                      {dateStr} · {formatPracticeType(sess.practiceType, t("navSession"))} · {sess.distance || 18}m ·{" "}
+                      {dateStr} · {formatPracticeType(sess.practiceType, t("navSession"))} ·{" "}
+                      {formatShootingDistance(
+                        Number(sess.distance) || 18,
+                        unitSystem,
+                        sess.distanceUnit,
+                        sess.distanceValue
+                      )} ·{" "}
                       {getSessionActiveKcal(sess, sessAthlete)} kcal ·{" "}
-                      {formatKmAndMiles(getSessionDistanceWalkedM(sess), false)}
+                      {formatWalkedDistanceRegional(getSessionDistanceWalkedM(sess), unitSystem)}
                       {(() => {
                         const hr = getSessionHeartRateStats(sess);
                         return hr.avgHeartRateBpm ? ` · ${hr.avgHeartRateBpm} BPM` : "";
@@ -500,12 +512,18 @@ export default function CoachSessionsTab({ athletes, sessions }: CoachSessionsTa
                         </span>
                       </div>
                       <span className="text-[10.5px] text-white mt-0.5 break-words leading-tight tabular-nums">
-                        {formatSessionFormat(sess.format, "WA 720")} · {sess.distance || 18}m · {bowTypeLabel}
+                        {formatSessionFormat(sess.format, "WA 720")} ·{" "}
+                        {formatShootingDistance(
+                          Number(sess.distance) || 18,
+                          unitSystem,
+                          sess.distanceUnit,
+                          sess.distanceValue
+                        )} · {bowTypeLabel}
                         {sess.isDraft
                           ? ` · ${scoredArrows} ${tx("fl. en curso", "arr. live")}`
-                          : ` · ${getSessionActiveKcal(sess, sessAthlete)} kcal · ${formatKmAndMiles(
+                          : ` · ${getSessionActiveKcal(sess, sessAthlete)} kcal · ${formatWalkedDistanceRegional(
                               getSessionDistanceWalkedM(sess),
-                              false
+                              unitSystem
                             )}`}{" "}
                         {(() => {
                           const hr = getSessionHeartRateStats(sess);
@@ -694,7 +712,7 @@ export default function CoachSessionsTab({ athletes, sessions }: CoachSessionsTa
                                     )}
                                   </span>
                                   <span className="text-[11.6px] tabular-nums font-black text-white shrink-0">
-                                    Ø {analysis.spreadCm.toFixed(1)} cm
+                                    Ø {formatSpreadMetric(analysis.spreadCm)}
                                   </span>
                                 </div>
                                 <div className="flex items-center justify-between gap-2 text-[11.6px]">
@@ -703,7 +721,7 @@ export default function CoachSessionsTab({ athletes, sessions }: CoachSessionsTa
                                   </span>
                                   <span className="font-bold text-yellow-gold tabular-nums text-end">
                                     {analysis.clockDirection} (
-                                    {analysis.distanceFromCenterCm.toFixed(1)} cm)
+                                    {formatSpreadMetric(analysis.distanceFromCenterCm)})
                                   </span>
                                 </div>
                                 <div className="text-[11.6px] text-white leading-snug bg-neutral-950/70 border border-white/5 rounded-xl p-2 mt-0.5">
@@ -730,7 +748,7 @@ export default function CoachSessionsTab({ athletes, sessions }: CoachSessionsTa
                                   {t("cardWalked")}
                                 </span>
                                 <span className="text-sm font-black text-white tabular-nums mt-0.5 break-words leading-tight">
-                                  {formatKmAndMiles(getSessionDistanceWalkedM(sess), false)}
+                                  {formatWalkedDistanceRegional(getSessionDistanceWalkedM(sess), unitSystem)}
                                 </span>
                               </div>
                               {hr.avgHeartRateBpm && (

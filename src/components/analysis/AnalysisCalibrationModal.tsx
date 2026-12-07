@@ -15,6 +15,8 @@ interface AnalysisCalibrationModalProps {
   isOpen: boolean;
   initialProfile: AnalysisCalibrationProfile;
   userUid?: string;
+  isWatchConnected?: boolean;
+  captureMode?: "MANUAL" | "AUTO";
   onStartZeroCapture?: () => void;
   onClose: () => void;
   onSaveCalibration: (profile: AnalysisCalibrationProfile) => void;
@@ -26,6 +28,8 @@ export default function AnalysisCalibrationModal({
   isOpen,
   initialProfile,
   userUid,
+  isWatchConnected,
+  captureMode = "MANUAL",
   onStartZeroCapture,
   onClose,
   onSaveCalibration
@@ -155,8 +159,10 @@ export default function AnalysisCalibrationModal({
     else onClose();
   };
 
+  const isWatchDisconnected = isWatchConnected === false;
+
   const handleStartZeroing = () => {
-    if (countdownSec !== null) return;
+    if (countdownSec !== null || isWatchDisconnected) return;
     clearZeroTimer();
     triggerHaptic("arrow");
     onStartZeroCapture?.();
@@ -363,23 +369,45 @@ export default function AnalysisCalibrationModal({
             </div>
           </div>
 
-          <div className="bg-[#090C12] border border-white/[0.08] rounded-[16px] px-3 py-2.5 flex items-center gap-3">
-            <span className="w-[3px] h-[38px] rounded-full bg-[#FFE500] shrink-0" />
-            <span className="font-sans text-[19.5px] font-extrabold text-[#FFE500] tabular-nums shrink-0">
-              03
-            </span>
-            <span className="w-[1px] h-[32px] bg-white/[0.08] shrink-0" />
-            <div className="flex flex-col gap-0.5 min-w-0">
-              <h3 className="text-[15px] font-bold text-white leading-tight">
-                {tx("Listo para tirar", "Ready to shoot")}
-              </h3>
-              <p className="text-[13.2px] font-normal text-white leading-snug">
-                {tx(
-                  "Al terminar los 3 segundos ya puedes tirar normal; cada suelta se registra sola.",
-                  "Once the 3 seconds finish you can shoot normally; every release records automatically."
-                )}
-              </p>
+          <div className="bg-[#090C12] border border-white/[0.08] rounded-[16px] px-3 py-2.5 flex flex-col gap-2">
+            <div className="flex items-center gap-3">
+              <span className="w-[3px] h-[38px] rounded-full bg-[#FFE500] shrink-0" />
+              <span className="font-sans text-[19.5px] font-extrabold text-[#FFE500] tabular-nums shrink-0">
+                03
+              </span>
+              <span className="w-[1px] h-[32px] bg-white/[0.08] shrink-0" />
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <h3 className="text-[15px] font-bold text-white leading-tight">
+                  {tx("Listo para tirar", "Ready to shoot")}
+                </h3>
+                <p className="text-[13.2px] font-normal text-white leading-snug">
+                  {captureMode === "AUTO"
+                    ? tx(
+                        "Al terminar los 3 segundos ya puedes tirar normal; cada suelta se registra sola.",
+                        "Once the 3 seconds finish you can shoot normally; every release records automatically."
+                      )
+                    : tx(
+                        "Al terminar los 3 segundos ya puedes tirar usando INICIO y FINAL en tu reloj o celular.",
+                        "Once the 3 seconds finish, you can shoot using START and END on your watch or phone."
+                      )}
+                </p>
+              </div>
             </div>
+
+            {isWatchDisconnected && (
+              <div
+                role="alert"
+                className="bg-[#151205] border border-[#FFE500]/65 rounded-[12px] px-3 py-2 flex items-center gap-2 text-[12.5px] font-bold text-white leading-snug"
+              >
+                <span className="w-2 h-2 rounded-full bg-[#FFE500] shrink-0" aria-hidden="true" />
+                <span>
+                  {tx(
+                    "Conecta tu reloj inteligente primero para calibrar el sensor.",
+                    "Connect your smartwatch first to calibrate the sensor."
+                  )}
+                </span>
+              </div>
+            )}
           </div>
         </section>
 
@@ -398,8 +426,8 @@ export default function AnalysisCalibrationModal({
           <button
             type="button"
             onClick={handleStartZeroing}
-            disabled={countdownSec !== null}
-            className="w-full min-h-[50px] rounded-[16px] bg-white hover:bg-neutral-100 text-black font-bold text-[16.5px] tracking-wide flex items-center justify-center cursor-pointer active:scale-[0.99] transition tabular-nums disabled:opacity-90"
+            disabled={countdownSec !== null || isWatchDisconnected}
+            className="w-full min-h-[50px] rounded-[16px] bg-white hover:bg-neutral-100 text-black font-bold text-[16.5px] tracking-wide flex items-center justify-center cursor-pointer active:scale-[0.99] transition tabular-nums disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {countdownSec !== null
               ? tx(`Fijando punto cero · ${countdownSec} s...`, `Locking zero point · ${countdownSec} s...`)

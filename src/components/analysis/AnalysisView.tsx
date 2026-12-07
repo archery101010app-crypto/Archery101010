@@ -66,6 +66,7 @@ import BleHeartRateModal from "@/components/watch/BleHeartRateModal";
 interface AnalysisViewProps {
   user: UserProfile;
   onNavigateHistoryAnalysis: () => void;
+  onOpenHistorySession?: (sessionId: string) => void;
 }
 
 function computeEcgWaveY(phase01: number): number {
@@ -155,7 +156,8 @@ function LiveHeartRateEcgGraph({ bpm }: { bpm: number }) {
 
 export default function AnalysisView({
   user,
-  onNavigateHistoryAnalysis
+  onNavigateHistoryAnalysis,
+  onOpenHistorySession
 }: AnalysisViewProps) {
   const { language, t, tx } = useLanguage();
   const isEs = language === "es";
@@ -1483,8 +1485,11 @@ export default function AnalysisView({
                 <button
                   key={sess.id}
                   type="button"
-                  onClick={onNavigateHistoryAnalysis}
-                  className={`h-[50px] bg-[#07090E] border border-white/[0.07] hover:border-white/[0.18] rounded-[14px] px-3 flex items-center justify-between gap-2 ${
+                  onClick={() => {
+                    if (onOpenHistorySession) onOpenHistorySession(sess.id);
+                    else onNavigateHistoryAnalysis();
+                  }}
+                  className={`min-h-[52px] py-1.5 bg-[#07090E] border border-white/[0.07] hover:border-white/[0.18] rounded-[14px] px-3 flex items-center justify-between gap-2 ${
                     isEs ? "text-left" : "text-start"
                   } cursor-pointer transition`}
                 >
@@ -1509,6 +1514,8 @@ export default function AnalysisView({
           isOpen={isCalibrationOpen}
           initialProfile={calibration}
           userUid={user?.uid}
+          isWatchConnected={isWatchConnected}
+          captureMode={captureMode}
           onStartZeroCapture={() => {
             setCalibrateZeroAt(Date.now());
             sendWatchCommand({ type: "ANALYSIS_CALIBRATE_ZERO" });
@@ -1553,20 +1560,20 @@ export default function AnalysisView({
               {getBowLabel(calibration.bowType)} ·{" "}
               {isWatchConnected
                 ? tx("Reloj conectado", "Watch connected")
-                : tx("En pausa", "Paused")}
+                : tx("Sin reloj conectado", "No watch connected")}
             </span>
           </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="h-[34px] bg-[#0D1017] border border-white/[0.10] rounded-[11px] p-[3px] flex items-center gap-0.5">
+          <div className="min-h-[40px] bg-[#0D1017] border border-white/[0.10] rounded-[12px] p-[3px] flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => {
                 setCaptureMode("MANUAL");
                 sendWatchCommand({ type: "TOGGLE_AUTO_DETECT", enabled: false, source: "phone_manual" });
               }}
-              className={`h-[26px] px-2.5 rounded-[8px] text-[10.5px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
+              className={`min-h-[36px] px-3 rounded-[9px] text-[11px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
                 captureMode === "MANUAL" ? "bg-[#00BFFF] text-black font-black" : "text-white"
               }`}
             >
@@ -1582,7 +1589,7 @@ export default function AnalysisView({
                 setCaptureMode("AUTO");
                 sendWatchCommand({ type: "TOGGLE_AUTO_DETECT", enabled: true, source: "phone_manual" });
               }}
-              className={`h-[26px] px-2.5 rounded-[8px] text-[10.5px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
+              className={`min-h-[36px] px-3 rounded-[9px] text-[11px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
                 captureMode === "AUTO" ? "bg-[#00BFFF] text-black font-black" : "text-white"
               }`}
             >
@@ -1594,18 +1601,18 @@ export default function AnalysisView({
             type="button"
             onClick={handleResetSession}
             aria-label={tx("Reiniciar sesión", "Reset session")}
-            className="w-[34px] h-[34px] rounded-[11px] bg-[#0D1017] border border-white/[0.10] text-white flex items-center justify-center cursor-pointer"
+            className="w-10 h-10 rounded-[12px] bg-[#0D1017] border border-white/[0.10] text-white flex items-center justify-center cursor-pointer shrink-0 active:scale-95 transition"
           >
-            <RotateCcw size={15} aria-hidden="true" />
+            <RotateCcw size={16} aria-hidden="true" />
           </button>
 
           <button
             type="button"
             onClick={() => setIsCalibrationOpen(true)}
             aria-label={tx("Ajuste del sensor", "Sensor calibration")}
-            className="w-[34px] h-[34px] rounded-[11px] bg-[#0D1017] border border-white/[0.10] text-white flex items-center justify-center cursor-pointer"
+            className="w-10 h-10 rounded-[12px] bg-[#0D1017] border border-white/[0.10] text-white flex items-center justify-center cursor-pointer shrink-0 active:scale-95 transition"
           >
-            <Settings size={15} aria-hidden="true" />
+            <Settings size={16} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -1882,8 +1889,8 @@ export default function AnalysisView({
             />
             <span>
               {isAnalyzingReplay
-                ? tx("Analizando Tiro", "Analyzing Shot")
-                : tx("Analizar Tiro", "Analyze Shot")}
+                ? tx("Reproduciendo trazo", "Replaying trace")
+                : tx("Reproducir trazo", "Replay trace")}
             </span>
           </button>
         )}
@@ -1918,7 +1925,7 @@ export default function AnalysisView({
           <div className="flex flex-col gap-0.5">
             <div className="flex items-center gap-1.5 text-[10.5px] font-extrabold uppercase tracking-[0.08em] text-white">
               <span className="w-[11px] border-t-2 border-dashed border-white inline-block" />
-              <span>{tx("Preparatorio", "Preparatory")}</span>
+              <span>{tx("Subida", "Raise")}</span>
             </div>
             <span className="text-[26px] font-black text-white leading-tight">
               {activeShot ? activeShot.prepSeconds.toFixed(1) : "—"}
@@ -1960,27 +1967,38 @@ export default function AnalysisView({
 
       {/* 3-Column Objective Telemetry Row */}
       <div className="grid grid-cols-3 gap-2 tabular-nums">
-        <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1">
-          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.06em] text-white">
+        <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1 min-w-0">
+          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.05em] text-white break-words leading-tight">
             {tx("Estabilidad", "Stability")}
           </span>
           <span className="text-[23px] font-black text-white leading-none">
             {activeShot ? activeShot.stabilityPct : "—"}
             {activeShot && <span className="text-[11.5px] font-bold ml-0.5">%</span>}
           </span>
-          <span className="text-[10.5px] font-bold text-white leading-tight break-words">
-            {activeShot
-              ? `±${activeShot.swayRadiusCm.toFixed(1)} cm${
-                  typeof activeShot.holdMoa === "number"
-                    ? ` · ${activeShot.holdMoa.toFixed(1)} MOA`
-                    : ""
-                }`
-              : "—"}
-          </span>
+          <div className="flex flex-col gap-0.5">
+            {activeShot && (
+              <span className="text-[10.5px] font-extrabold text-[#00BFFF] leading-tight break-words">
+                {activeShot.stabilityPct >= 88
+                  ? tx("Sostén firme", "Steady hold")
+                  : activeShot.stabilityPct >= 72
+                  ? tx("Control medio", "Moderate hold")
+                  : tx("Sostén abierto", "Wide sway")}
+              </span>
+            )}
+            <span className="text-[10px] font-bold text-white/90 leading-tight break-words">
+              {activeShot
+                ? `±${activeShot.swayRadiusCm.toFixed(1)} cm${
+                    typeof activeShot.holdMoa === "number"
+                      ? ` · ${activeShot.holdMoa.toFixed(1)} MOA`
+                      : ""
+                  }`
+                : "—"}
+            </span>
+          </div>
         </div>
 
-        <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1">
-          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.06em] text-white">
+        <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1 min-w-0">
+          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.05em] text-white break-words leading-tight">
             {tx("Suelta", "Release")}
           </span>
           <span className="text-[23px] font-black text-white leading-none">
@@ -1995,43 +2013,75 @@ export default function AnalysisView({
                 ? tx("Bajada rápida", "Early drop")
                 : `${tx("Limpia", "Clean")}${
                     typeof activeShot.followThroughPct === "number"
-                      ? ` · FT ${activeShot.followThroughPct}%`
+                      ? ` · ${tx("Seguimiento", "Follow")} ${activeShot.followThroughPct}%`
                       : ""
                   }`
               : tx("Últ. 0.5 s", "Last 0.5 s")}
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsBleHrModalOpen(true)}
-          className="bg-[#0D1017] border border-white/[0.08] hover:border-[#00BFFF]/45 rounded-[18px] p-3 flex flex-col justify-between gap-1 text-left cursor-pointer transition"
-        >
-          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.06em] text-white">
-            {tx("Pulsaciones", "Heart Rate")}
+        <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1 min-w-0">
+          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.05em] text-white break-words leading-tight">
+            {shots.length >= 2
+              ? tx("Ritmo", "Rhythm")
+              : activeShot && typeof activeShot.followThroughPct === "number"
+              ? tx("Seguimiento", "Follow-Through")
+              : tx("Ritmo", "Rhythm")}
           </span>
           <span className="text-[23px] font-black text-white leading-none">
-            {liveBpmDisplay >= 30 ? liveBpmDisplay : "—"}
-            {liveBpmDisplay >= 30 && (
-              <span className="text-[11.5px] font-bold ml-0.5">BPM</span>
+            {shots.length >= 2 ? (
+              <>
+                {sessionSummary.rhythmConsistencyPct}
+                <span className="text-[11.5px] font-bold ml-0.5">%</span>
+              </>
+            ) : activeShot && typeof activeShot.followThroughPct === "number" ? (
+              <>
+                {activeShot.followThroughPct}
+                <span className="text-[11.5px] font-bold ml-0.5">%</span>
+              </>
+            ) : activeShot ? (
+              <>
+                {activeShot.totalSeconds.toFixed(1)}
+                <span className="text-[11.5px] font-bold ml-0.5">s</span>
+              </>
+            ) : (
+              "—"
             )}
           </span>
-          <span className="text-[10.5px] font-bold text-white">
-            {liveBpmDisplay >= 30
-              ? tx("En disparo", "At release")
-              : tx("Conectar BT", "Pair BT")}
-          </span>
-        </button>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[10.5px] font-extrabold text-[#00BFFF] leading-tight break-words">
+              {shots.length >= 2
+                ? sessionSummary.rhythmConsistencyPct >= 85
+                  ? tx("Ciclo parejo", "Steady pace")
+                  : tx("Ritmo variable", "Variable pace")
+                : activeShot && typeof activeShot.followThroughPct === "number"
+                ? activeShot.followThroughPct >= 85
+                  ? tx("Post-suelta firme", "Firm follow")
+                  : tx("Mantén postura", "Hold stance")
+                : tx("Ciclo total", "Total cycle")}
+            </span>
+            <span className="text-[10px] font-bold text-white/90 leading-tight break-words">
+              {shots.length >= 2
+                ? `±${sessionSummary.rhythmStdSeconds.toFixed(1)} s`
+                : activeShot
+                ? `${tx("Ciclo", "Cycle")} ${activeShot.totalSeconds.toFixed(1)} s`
+                : "—"}
+            </span>
+          </div>
+        </div>
       </div>
 
       {/* REGISTERED SHOTS LOG */}
       <div className="bg-[#0D1017] border border-white/[0.08] rounded-[22px] p-3 flex flex-col gap-2">
-        <div className="flex items-center justify-between px-0.5">
+        <div className="flex items-center justify-between gap-2 px-0.5">
           <span className="text-[11px] font-black uppercase tracking-[0.09em] text-white">
             {tx("Tiros Registrados", "Recorded Shots")}
           </span>
-          <span className="text-[11px] font-bold text-white tabular-nums">
-            {shots.length} {tx("flechas · Visible en Coach", "arrows · Visible to Coach")}
+          <span className="text-[11px] font-bold text-white tabular-nums text-end break-words leading-tight">
+            {shots.length}{" "}
+            {user?.coachId
+              ? tx("flechas · Visible en Coach", "arrows · Visible to Coach")
+              : tx("flechas", "arrows")}
           </span>
         </div>
 
@@ -2047,13 +2097,13 @@ export default function AnalysisView({
             <div
               className={`grid ${
                 isEs
-                  ? "grid-cols-[44px_56px_1fr_1fr_44px_42px]"
-                  : "grid-cols-[50px_56px_1fr_1fr_44px_42px]"
-              } items-center gap-1.5 px-2.5 text-[9px] font-extrabold uppercase tracking-[0.06em] text-white`}
+                  ? "grid-cols-[46px_66px_1fr_1fr_36px_42px]"
+                  : "grid-cols-[50px_66px_1fr_1fr_36px_42px]"
+              } items-center gap-1.5 px-2.5 text-[10px] font-extrabold uppercase tracking-[0.04em] text-white`}
             >
               <span className={isEs ? undefined : "text-start"}>{tx("Tiro", "Shot")}</span>
               <span className="text-center">{tx("Diana", "Ring")}</span>
-              <span className={isEs ? "text-right" : "text-end"}>{tx("Prep.", "Prep")}</span>
+              <span className={isEs ? "text-right" : "text-end"}>{tx("Subida", "Raise")}</span>
               <span className={isEs ? "text-right" : "text-end"}>{tx("Apunt.", "Aim")}</span>
               <span className={isEs ? "text-right" : "text-end"}>BPM</span>
               <span className={isEs ? "text-right" : "text-end"}>{tx("Estab.", "Stab.")}</span>
@@ -2069,11 +2119,11 @@ export default function AnalysisView({
                     setHidePrevShotForNext(false);
                     setIsMarkMode(false);
                   }}
-                  className={`h-[44px] rounded-[14px] px-2.5 grid ${
+                  className={`min-h-[48px] py-1.5 rounded-[14px] px-2.5 grid ${
                     isEs
-                      ? "grid-cols-[44px_56px_1fr_1fr_44px_42px]"
-                      : "grid-cols-[50px_56px_1fr_1fr_44px_42px]"
-                  } items-center gap-1.5 text-[12px] font-bold text-white tabular-nums cursor-pointer transition ${
+                      ? "grid-cols-[46px_66px_1fr_1fr_36px_42px]"
+                      : "grid-cols-[50px_66px_1fr_1fr_36px_42px]"
+                  } items-center gap-1.5 text-[12.5px] font-bold text-white tabular-nums cursor-pointer transition ${
                     isSel
                       ? "bg-[#0E131D] border border-[#00BFFF]/45"
                       : "bg-[#080A0F] border border-white/[0.07]"
@@ -2084,7 +2134,7 @@ export default function AnalysisView({
                   </span>
 
                   {s.markedImpact ? (
-                    <span className="h-[25px] px-1.5 rounded-[7px] bg-[#FFE500] text-black text-[11px] font-black flex items-center justify-center whitespace-nowrap">
+                    <span className="min-h-[30px] px-2 rounded-[8px] bg-[#FFE500] text-black text-[11.5px] font-black flex items-center justify-center whitespace-nowrap">
                       {s.markedImpact.scoreLabel}
                     </span>
                   ) : (
@@ -2096,7 +2146,7 @@ export default function AnalysisView({
                         setHidePrevShotForNext(false);
                         setIsMarkMode(true);
                       }}
-                      className="h-[25px] px-1.5 rounded-[7px] bg-[#141822] border border-white/[0.12] text-white text-[10.5px] font-extrabold flex items-center justify-center whitespace-nowrap cursor-pointer"
+                      className="min-h-[34px] px-2 rounded-[9px] bg-[#141822] border border-white/[0.16] hover:border-[#00BFFF]/60 text-white text-[11px] font-extrabold flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95 transition"
                     >
                       + {tx("Diana", "Mark")}
                     </button>
@@ -2159,6 +2209,8 @@ export default function AnalysisView({
         isOpen={isCalibrationOpen}
         initialProfile={calibration}
         userUid={user?.uid}
+        isWatchConnected={isWatchConnected}
+        captureMode={captureMode}
         onStartZeroCapture={() => {
           setCalibrateZeroAt(Date.now());
           sendWatchCommand({ type: "ANALYSIS_CALIBRATE_ZERO" });

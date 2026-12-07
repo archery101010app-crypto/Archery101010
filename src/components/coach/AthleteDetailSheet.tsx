@@ -3,20 +3,24 @@
 import React, { useState, useEffect } from "react";
 import { UserProfile } from "@/lib/authService";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
-import { formatRegionalDate } from "@/lib/i18n/regionalUtils";
+import {
+  formatRegionalDate,
+  formatShootingDistance,
+  formatWalkedDistanceRegional,
+  formatHeightRegional,
+  formatWeightRegional
+} from "@/lib/i18n/regionalUtils";
+import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   X,
   User,
   History,
   Activity,
-  LineChart,
   MessageSquare,
-  Award,
   ChevronDown,
   ChevronUp,
   Send,
-  Target,
   FileSpreadsheet,
   UserMinus,
   AlertTriangle,
@@ -39,8 +43,7 @@ import {
 } from "@/lib/scoring/sessionMetrics";
 import {
   getSessionDistanceWalkedM,
-  getSessionActiveKcal,
-  formatKmAndMiles
+  getSessionActiveKcal
 } from "@/lib/scoring/biometricsEngine";
 
 interface AthleteDetailSheetProps {
@@ -54,7 +57,7 @@ interface AthleteDetailSheetProps {
   onUnlinkAthlete?: (athlete: UserProfile) => void;
 }
 
-type SubTab = "PERFIL" | "SESIONES" | "VOLUMEN" | "ANALISIS" | "RECORDS" | "TENDENCIAS" | "NOTAS";
+type SubTab = "RESUMEN" | "SESIONES" | "ANALISIS" | "NOTAS";
 
 export default function AthleteDetailSheet({
   athlete,
@@ -66,11 +69,26 @@ export default function AthleteDetailSheet({
   onOpenPlanImporter,
   onUnlinkAthlete
 }: AthleteDetailSheetProps) {
-  const { language, t, tx } = useLanguage();
+  const { language, unitSystem, t, tx } = useLanguage();
   const isEs = language === "es";
-  const [activeTab, setActiveTab] = useState<SubTab>("PERFIL");
+  const [activeTab, setActiveTab] = useState<SubTab>("RESUMEN");
+  const [sessionsSubView, setSessionsSubView] = useState<"SCORES" | "VOLUME">("SCORES");
+  const [trendFormatFilter, setTrendFormatFilter] = useState<string>("ALL");
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [showUnlinkConfirm, setShowUnlinkConfirm] = useState(false);
+
+  // Android Back / Edge-Swipe dismissal: unlink confirmation modal pops first, then sheet itself
+  useEffect(() => {
+    if (athlete) {
+      return registerModalDismiss(() => onClose());
+    }
+  }, [athlete, onClose]);
+
+  useEffect(() => {
+    if (showUnlinkConfirm) {
+      return registerModalDismiss(() => setShowUnlinkConfirm(false));
+    }
+  }, [showUnlinkConfirm]);
 
   // Coach notes state
   const [notes, setNotes] = useState<Array<{ id: string; date: number; content: string }>>([]);
@@ -133,7 +151,9 @@ export default function AthleteDetailSheet({
     }
     loadCoachNotes();
     loadAthleteStar();
-    setActiveTab("PERFIL");
+    setActiveTab("RESUMEN");
+    setSessionsSubView("SCORES");
+    setTrendFormatFilter("ALL");
     setExpandedSessionId(null);
     setShowUnlinkConfirm(false);
   }, [athlete, coachUid]);
@@ -269,6 +289,41 @@ export default function AthleteDetailSheet({
   };
   const pbs = getPBs();
 
+  const availableTrendFormats = Array.from(
+    new Set(
+      scoredSessions
+        .filter((s) => s.deletedByArcher !== true)
+        .map((s) => (isEs ? s.format || tx("Libre", "Free") : formatSessionFormat(s.format, "Custom")))
+    )
+  );
+  const trendFilteredSessions = scoredSessions
+    .filter((s) => s.deletedByArcher !== true)
+    .filter((s) => {
+      if (trendFormatFilter === "ALL") return true;
+      const fmt = isEs ? s.format || tx("Libre", "Free") : formatSessionFormat(s.format, "Custom");
+      return fmt === trendFormatFilter;
+    });
+
+  const getArrowColorClass = (val: string) => {
+    if (val === "X" || val === "10" || val === "9") return "bg-yellow-gold text-black border-yellow-gold";
+    if (val === "8" || val === "7") return "bg-red-500 text-white border-red-500/30";
+    if (val === "6" || val === "5") return "bg-blue-500 text-white border-blue-500/30";
+    if (val === "4" || val === "3") return "bg-neutral-900 text-white border-neutral-700";
+    if (val === "M") return "bg-red-rival text-white border-red-rival/30";
+    if (val === "2" || val === "1") return "bg-white text-black border-white/20";
+    return "bg-neutral-950 text-white border-white/10";
+  };
+
+  const getEndScore = (arrows: string[] = []): number =>
+    arrows.reduce((sum, v) => {
+      if (v === "X" || v === "10") return sum + 10;
+      if (v === "M" || v === "") return sum;
+      return sum + (Number(v) || 0);
+    }, 0);
+
+  const formatSpreadMetric = (cmVal: number): string =>
+    unitSystem === "imperial" ? `${(cmVal / 2.54).toFixed(1)} in` : `${cmVal.toFixed(1)} cm`;
+
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -358,34 +413,23 @@ export default function AthleteDetailSheet({
           )}
         </div>
 
-        {/* Tabs navigation list */}
-        <div
-          className={`grid ${
-            isEs ? "grid-cols-4 sm:grid-cols-7" : "grid-cols-12 sm:grid-cols-7"
-          } gap-1.5 px-4 sm:px-5 py-2.5 shrink-0 border-b border-white/[0.05]`}
-        >
+        {/* Single-row 4-tab navigation */}
+        <div className="grid grid-cols-4 gap-1.5 px-4 sm:px-5 py-2.5 shrink-0 border-b border-white/[0.05]">
           {[
-            { id: "PERFIL", label: t("navProfile"), icon: User },
-            { id: "SESIONES", label: tx("Puntajes", "Scores"), icon: History },
-            { id: "VOLUMEN", label: t("practiceVolume"), icon: Target },
+            { id: "RESUMEN", label: tx("Resumen", "Summary"), icon: User },
+            { id: "SESIONES", label: tx("Sesiones", "Sessions"), icon: History },
             { id: "ANALISIS", label: t("navAnalysis"), icon: Activity },
-            { id: "RECORDS", label: tx("Récords", "Records"), icon: Award },
-            { id: "TENDENCIAS", label: tx("Tendencias", "Trends"), icon: LineChart },
             { id: "NOTAS", label: tx("Notas", "Notes"), icon: MessageSquare }
-          ].map((tab, idx) => {
+          ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
-            const spanClass = isEs
-              ? ""
-              : idx < 4
-              ? "col-span-3 sm:col-span-1 "
-              : "col-span-4 sm:col-span-1 ";
             const cleanLabel = isEs
               ? tab.label
               : tab.label.replace(/\s*\([^)]*\)/g, "").trim() || tab.label;
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => {
                   const nextTab = tab.id as SubTab;
                   setActiveTab(nextTab);
@@ -394,20 +438,14 @@ export default function AthleteDetailSheet({
                     setExpandedSessionId(firstScored ? firstScored.id : null);
                   }
                 }}
-                className={`${spanClass}min-w-0 flex items-center sm:flex-col justify-center gap-1 sm:gap-1 px-1.5 py-2 sm:py-1.5 rounded-xl text-[11.6px] sm:text-[11px] font-black uppercase tracking-tight transition-all border cursor-pointer ${
+                className={`min-w-0 flex flex-col items-center justify-center gap-1 px-1.5 py-2 rounded-xl text-[10.8px] sm:text-[11.2px] font-black uppercase tracking-tight transition-all border cursor-pointer ${
                   active
                     ? "bg-cyan-neon/15 border-cyan-neon/35 text-cyan-neon"
                     : "bg-neutral-900/60 border-white/5 text-white hover:text-white"
                 }`}
               >
-                <Icon size={12} className="shrink-0" />
-                <span
-                  className={
-                    isEs
-                      ? "whitespace-nowrap leading-tight break-words max-w-full"
-                      : "whitespace-nowrap leading-tight break-words max-w-full text-center"
-                  }
-                >
+                <Icon size={13} className="shrink-0" />
+                <span className="leading-tight break-words max-w-full text-center">
                   {cleanLabel}
                 </span>
               </button>
@@ -417,8 +455,8 @@ export default function AthleteDetailSheet({
 
         {/* Tabs Content - scrollable area */}
         <div className="flex-1 overflow-y-auto px-5 py-4 pb-12">
-          {/* TAB 1: PERFIL */}
-          {activeTab === "PERFIL" && (
+          {/* TAB 1: RESUMEN (Perfil + Estrellas + Récords + Tendencias por formato) */}
+          {activeTab === "RESUMEN" && (
             <div className="flex flex-col gap-4">
               {/* World Archery Stars */}
               <div className="bg-neutral-900/40 p-4 rounded-2xl border border-white/5 flex flex-col gap-3">
@@ -503,6 +541,179 @@ export default function AthleteDetailSheet({
                 )}
               </div>
 
+              {/* Personal Bests (Records) */}
+              <div className="bg-neutral-900/40 p-4 rounded-2xl border border-white/5 flex flex-col gap-3">
+                <span className="text-[11.6px] text-yellow-gold font-black tracking-wider uppercase">
+                  {tx("Mejores Marcas (Récords)", "Personal Bests (Records)")}
+                </span>
+                {Object.keys(pbs).length === 0 ? (
+                  <p className="text-xs text-white/75 text-center py-3 bg-neutral-950/40 rounded-xl border border-white/5">
+                    {tx(
+                      "Aún no hay mejores marcas registradas.",
+                      "No personal best records logged yet."
+                    )}
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {Object.entries(pbs).map(([format, record]) => (
+                      <div
+                        key={format}
+                        className="bg-neutral-950/60 p-3 rounded-xl border border-white/5 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex flex-col min-w-0 flex-1">
+                          <span className="text-white text-xs font-extrabold break-words leading-tight">
+                            {format}
+                          </span>
+                          <span className="text-[10px] text-yellow-gold mt-0.5 tabular-nums">
+                            {formatRegionalDate(record.date, language, {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric"
+                            })}
+                          </span>
+                        </div>
+                        <div className="flex flex-col items-end shrink-0 tabular-nums">
+                          <span className="text-lg font-black text-cyan-neon leading-tight">
+                            {record.score}
+                          </span>
+                          <span className="text-[9.5px] text-white">/ {record.maxScore}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Performance Trends (filtered by format) */}
+              <div className="bg-neutral-900/40 p-4 rounded-2xl border border-white/5 flex flex-col gap-3">
+                <div className="flex flex-col gap-2">
+                  <span className="text-[11.6px] text-cyan-neon font-black tracking-wider uppercase">
+                    {tx("Tendencia de Rendimiento", "Performance Trend")}
+                  </span>
+                  {availableTrendFormats.length > 1 && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setTrendFormatFilter("ALL")}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border transition cursor-pointer ${
+                          trendFormatFilter === "ALL"
+                            ? "bg-cyan-neon/15 border-cyan-neon/40 text-cyan-neon"
+                            : "bg-neutral-950 border-white/10 text-white/80 hover:text-white"
+                        }`}
+                      >
+                        {t("filterAll")}
+                      </button>
+                      {availableTrendFormats.map((fmt) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => setTrendFormatFilter(fmt)}
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border transition cursor-pointer ${
+                            trendFormatFilter === fmt
+                              ? "bg-cyan-neon/15 border-cyan-neon/40 text-cyan-neon"
+                              : "bg-neutral-950 border-white/10 text-white/80 hover:text-white"
+                          }`}
+                        >
+                          {fmt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {trendFilteredSessions.length < 2 ? (
+                  <p className="text-xs text-white/75 text-center py-4 bg-neutral-950/40 rounded-xl border border-white/5">
+                    {tx(
+                      "Se necesitan al menos 2 sesiones de control en este formato para ver la tendencia.",
+                      "At least 2 scored sessions in this format are required to show a trend."
+                    )}
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <div className="w-full h-28 relative">
+                      <svg viewBox="0 0 100 40" className="w-full h-full overflow-visible">
+                        <path
+                          d={trendFilteredSessions
+                            .slice(0, 6)
+                            .reverse()
+                            .map((s, idx, arr) => {
+                              const step = arr.length > 1 ? 86 / (arr.length - 1) : 86;
+                              const x = 7 + idx * step;
+                              const pct =
+                                getSessionMaxScore(s) > 0
+                                  ? getSessionScore(s) / getSessionMaxScore(s)
+                                  : 0;
+                              const y = 35 - pct * 27;
+                              return `${idx === 0 ? "M" : "L"} ${x.toFixed(1)},${y.toFixed(1)}`;
+                            })
+                            .join(" ")}
+                          fill="none"
+                          stroke="#00E5FF"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        {trendFilteredSessions
+                          .slice(0, 6)
+                          .reverse()
+                          .map((s, idx, arr) => {
+                            const step = arr.length > 1 ? 86 / (arr.length - 1) : 86;
+                            const x = 7 + idx * step;
+                            const labelX = Math.max(8, Math.min(92, x));
+                            const pct =
+                              getSessionMaxScore(s) > 0
+                                ? getSessionScore(s) / getSessionMaxScore(s)
+                                : 0;
+                            const y = 35 - pct * 27;
+                            return (
+                              <g key={s.id || idx}>
+                                <circle
+                                  cx={x}
+                                  cy={y}
+                                  r="1.6"
+                                  className="fill-cyan-neon stroke-black stroke-[0.4px]"
+                                />
+                                <text
+                                  x={labelX}
+                                  y={y - 2.6}
+                                  fontSize="3.2"
+                                  fontWeight="bold"
+                                  fill="white"
+                                  textAnchor="middle"
+                                  className="tabular-nums"
+                                >
+                                  {getSessionScore(s)}
+                                </text>
+                              </g>
+                            );
+                          })}
+                      </svg>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="bg-neutral-950/60 p-2.5 rounded-xl border border-white/5">
+                        <span className="text-[9.5px] text-white/80 uppercase font-bold block">
+                          {tx("Puntaje Promedio", "Average Score")}
+                        </span>
+                        <span className="text-base font-black text-white tabular-nums">
+                          {Math.round(
+                            trendFilteredSessions.reduce((acc, s) => acc + getSessionScore(s), 0) /
+                              trendFilteredSessions.length
+                          )}
+                        </span>
+                      </div>
+                      <div className="bg-neutral-950/60 p-2.5 rounded-xl border border-white/5">
+                        <span className="text-[9.5px] text-white/80 uppercase font-bold block">
+                          {tx("Puntaje Máximo", "Highest Score")}
+                        </span>
+                        <span className="text-base font-black text-yellow-gold tabular-nums">
+                          {Math.max(...trendFilteredSessions.map((s) => getSessionScore(s)))}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="bg-neutral-900/40 p-4 rounded-2xl border border-white/5 flex flex-col gap-3">
                 <span className="text-[11.6px] text-cyan-neon font-black tracking-wider uppercase">
                   {t("bowConfig")}
@@ -564,13 +775,13 @@ export default function AthleteDetailSheet({
                       <div>
                         <span className="text-[10.5px] text-white block">{t("height")}</span>
                         <span className="text-white text-xs font-bold tabular-nums">
-                          {athlete.physicalData?.height || "—"} cm
+                          {formatHeightRegional(athlete.physicalData?.height, unitSystem)}
                         </span>
                       </div>
                       <div>
                         <span className="text-[10.5px] text-white block">{t("weight")}</span>
                         <span className="text-white text-xs font-bold tabular-nums">
-                          {athlete.physicalData?.weight || "—"} kg
+                          {formatWeightRegional(athlete.physicalData?.weight, unitSystem)}
                         </span>
                       </div>
                     </div>
@@ -632,14 +843,147 @@ export default function AthleteDetailSheet({
             </div>
           )}
 
-          {/* TAB 2: PUNTUACIONES */}
-          {activeTab === "SESIONES" && (
+          {/* TAB 2: SESIONES (Puntajes + Volumen) */}
+          {activeTab === "SESIONES" && (() => {
+            const activeScoredList = scoredSessions.filter((s) => s.deletedByArcher !== true);
+            const volumeList = athleteSessions.filter(
+              (s) => s.deletedByArcher !== true && getSessionArrows(s) > 0
+            );
+            const totalArrowsAll = volumeList.reduce(
+              (acc, s) => acc + getSessionArrows(s),
+              0
+            );
+
+            return (
             <div className="flex flex-col gap-4">
+              {/* Sub-switcher: Puntajes | Volumen */}
+              <div className="grid grid-cols-2 gap-1.5 bg-neutral-900/70 p-1 rounded-2xl border border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setSessionsSubView("SCORES")}
+                  className={`h-9 px-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 cursor-pointer transition tabular-nums ${
+                    sessionsSubView === "SCORES"
+                      ? "bg-cyan-neon text-black"
+                      : "text-white hover:bg-white/[0.05]"
+                  }`}
+                >
+                  <span>{tx("Puntajes", "Scores")}</span>
+                  <span className={sessionsSubView === "SCORES" ? "text-black/75" : "text-cyan-neon"}>
+                    ({activeScoredList.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSessionsSubView("VOLUME")}
+                  className={`h-9 px-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1 cursor-pointer transition tabular-nums ${
+                    sessionsSubView === "VOLUME"
+                      ? "bg-cyan-neon text-black"
+                      : "text-white hover:bg-white/[0.05]"
+                  }`}
+                >
+                  <span>{t("practiceVolume")}</span>
+                  <span className={sessionsSubView === "VOLUME" ? "text-black/75" : "text-cyan-neon"}>
+                    ({volumeList.length})
+                  </span>
+                </button>
+              </div>
+
+              {sessionsSubView === "VOLUME" ? (
+                <div className="flex flex-col gap-4">
+                  <div className="bg-neutral-900/50 p-4 rounded-2xl border border-white/5 flex items-center justify-between gap-2">
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-[10.5px] text-cyan-neon font-black uppercase tracking-wider">
+                        {t("totalVolume")}
+                      </span>
+                      <span className="text-[11.6px] text-white mt-0.5 break-words leading-tight">
+                        {tx(
+                          "Incluye sesiones de volumen y de puntajes",
+                          "Includes both volume and scored sessions"
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex flex-col text-end shrink-0">
+                      <span className="text-2xl font-black text-cyan-neon tabular-nums">
+                        {totalArrowsAll}
+                      </span>
+                      <span className="text-[9.3px] text-white font-bold uppercase">
+                        {t("arrowsLabel")}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-2.5">
+                    <span className="text-[10.5px] text-white font-black uppercase tracking-wider ps-1 tabular-nums">
+                      {tx(
+                        `Flechas Tiradas por Sesión (${volumeList.length})`,
+                        `Arrows Shot per Session (${volumeList.length})`
+                      )}
+                    </span>
+                    {volumeList.length === 0 ? (
+                      <p className="text-[12.8px] text-white text-center py-6 bg-neutral-900/10 border border-white/5 rounded-2xl">
+                        {tx(
+                          "Este atleta aún no tiene flechas registradas.",
+                          "This athlete has not logged any arrows yet."
+                        )}
+                      </p>
+                    ) : (
+                      volumeList.map((sess) => {
+                        const dateStr = formatRegionalDate(sess.timestamp, language, {
+                          weekday: "short",
+                          day: "numeric",
+                          month: "short"
+                        });
+                        const arrowsCount = getSessionArrows(sess);
+
+                        return (
+                          <div
+                            key={sess.id}
+                            className="bg-neutral-900/40 rounded-2xl border border-white/5 p-3.5 flex justify-between items-center gap-2"
+                          >
+                            <div className="flex flex-col min-w-0 flex-1">
+                              <span className="text-[12.8px] text-white font-extrabold uppercase break-words leading-tight">
+                                {dateStr}
+                              </span>
+                              <span className="text-[10.5px] text-white mt-0.5 break-words leading-tight tabular-nums">
+                                {formatPracticeType(sess.practiceType, t("navSession"))} ·{" "}
+                                {formatShootingDistance(
+                                  Number(sess.distance) || 18,
+                                  unitSystem,
+                                  sess.distanceUnit,
+                                  sess.distanceValue
+                                )} ·{" "}
+                                {getSessionActiveKcal(sess, athlete)} kcal ·{" "}
+                                {formatWalkedDistanceRegional(
+                                  getSessionDistanceWalkedM(sess),
+                                  unitSystem
+                                )}
+                                {(() => {
+                                  const hr = getSessionHeartRateStats(sess);
+                                  return hr.avgHeartRateBpm ? ` · ${hr.avgHeartRateBpm} BPM` : "";
+                                })()}
+                              </span>
+                            </div>
+                            <div className="flex flex-col text-end shrink-0">
+                              <span className="text-base font-black text-cyan-neon tabular-nums">
+                                {arrowsCount}
+                              </span>
+                              <span className="text-[9.3px] text-white font-bold">
+                                {t("arrowsLabel")}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              ) : (
+              <>
               <div className="flex flex-col gap-3">
                 <span className="text-[10.5px] text-white font-black uppercase tracking-wider ps-1">
                   {tx("Puntajes Reportados", "Reported Scores")}
                 </span>
-                {scoredSessions.filter((s) => s.deletedByArcher !== true).length === 0 ? (
+                {activeScoredList.length === 0 ? (
                   <p className="text-[12.8px] text-white text-center py-6 bg-neutral-900/10 border border-white/5 rounded-2xl">
                     {tx(
                       "Este atleta no tiene puntuaciones reportadas aún.",
@@ -647,9 +991,7 @@ export default function AthleteDetailSheet({
                     )}
                   </p>
                 ) : (
-                  scoredSessions
-                    .filter((s) => s.deletedByArcher !== true)
-                    .map((sess) => {
+                  activeScoredList.map((sess) => {
                       const isExpanded = expandedSessionId === sess.id;
                       const dateStr = formatRegionalDate(sess.timestamp, language, {
                         weekday: "short",
@@ -671,9 +1013,18 @@ export default function AthleteDetailSheet({
                                 {formatPracticeType(sess.practiceType)} · {formatSessionFormat(sess.format)}
                               </span>
                               <span className="text-[10.5px] text-white mt-0.5 break-words leading-tight tabular-nums">
-                                {dateStr} · {sess.distance}m ·{" "}
+                                {dateStr} ·{" "}
+                                {formatShootingDistance(
+                                  Number(sess.distance) || 18,
+                                  unitSystem,
+                                  sess.distanceUnit,
+                                  sess.distanceValue
+                                )} ·{" "}
                                 {getSessionActiveKcal(sess, athlete)} kcal ·{" "}
-                                {formatKmAndMiles(getSessionDistanceWalkedM(sess), false)}
+                                {formatWalkedDistanceRegional(
+                                  getSessionDistanceWalkedM(sess),
+                                  unitSystem
+                                )}
                                 {(() => {
                                   const hr = getSessionHeartRateStats(sess);
                                   return hr.avgHeartRateBpm ? ` · ${hr.avgHeartRateBpm} BPM` : "";
@@ -859,7 +1210,7 @@ export default function AthleteDetailSheet({
                                                 )}
                                               </span>
                                               <span className="text-[11.6px] tabular-nums font-black text-white">
-                                                Ø {analysis.spreadCm.toFixed(1)} cm
+                                                Ø {formatSpreadMetric(analysis.spreadCm)}
                                               </span>
                                             </div>
                                             <div className="flex items-center justify-between text-[11.6px]">
@@ -868,7 +1219,7 @@ export default function AthleteDetailSheet({
                                               </span>
                                               <span className="font-bold text-yellow-gold tabular-nums">
                                                 {analysis.clockDirection} (
-                                                {analysis.distanceFromCenterCm.toFixed(1)} cm)
+                                                {formatSpreadMetric(analysis.distanceFromCenterCm)})
                                               </span>
                                             </div>
                                             <div className="text-[11.6px] text-white leading-snug bg-neutral-950/70 border border-white/5 rounded-xl p-2 mt-0.5">
@@ -895,7 +1246,10 @@ export default function AthleteDetailSheet({
                                               {t("cardWalked")}
                                             </span>
                                             <span className="text-sm font-black text-white tabular-nums mt-0.5 break-words leading-tight">
-                                              {formatKmAndMiles(getSessionDistanceWalkedM(sess), false)}
+                                              {formatWalkedDistanceRegional(
+                                                getSessionDistanceWalkedM(sess),
+                                                unitSystem
+                                              )}
                                             </span>
                                           </div>
                                           {hr.avgHeartRateBpm && (
@@ -924,26 +1278,37 @@ export default function AthleteDetailSheet({
                                         {tx("Puntajes por Tanda", "End Scores")}
                                       </span>
                                       <div className="flex flex-col gap-1">
-                                        {sess.ends.map((end: any, idx: number) => (
-                                          <div
-                                            key={idx}
-                                            className="flex justify-between items-center gap-2 text-[11.6px] bg-neutral-900/30 px-3 py-1.5 rounded-lg border border-white/[0.02]"
-                                          >
-                                            <span className="text-white font-black tabular-nums shrink-0">
-                                              {String(idx + 1).padStart(2, "0")}
-                                            </span>
-                                            <div className="flex gap-1 flex-wrap justify-end">
-                                              {end.arrows.map((arr: string, aIdx: number) => (
-                                                <span
-                                                  key={aIdx}
-                                                  className="w-5 h-5 rounded bg-neutral-950 border border-white/5 flex items-center justify-center font-extrabold text-[10.5px] text-white tabular-nums shrink-0"
-                                                >
-                                                  {arr || "—"}
-                                                </span>
-                                              ))}
+                                        {sess.ends.map((end: any, idx: number) => {
+                                          const endArrows: string[] = Array.isArray(end.arrows)
+                                            ? end.arrows
+                                            : [];
+                                          const endTotal = getEndScore(endArrows);
+                                          return (
+                                            <div
+                                              key={idx}
+                                              className="flex justify-between items-center gap-2 text-[11.6px] bg-neutral-900/50 px-3 py-1.5 rounded-lg border border-white/[0.04]"
+                                            >
+                                              <span className="text-white font-black tabular-nums shrink-0">
+                                                {String(idx + 1).padStart(2, "0")}
+                                              </span>
+                                              <div className="flex gap-1 flex-wrap justify-center flex-1 min-w-0">
+                                                {endArrows.map((arr: string, aIdx: number) => (
+                                                  <span
+                                                    key={aIdx}
+                                                    className={`w-5 h-5 rounded border flex items-center justify-center font-black text-[10.5px] tabular-nums shrink-0 ${getArrowColorClass(
+                                                      arr
+                                                    )}`}
+                                                  >
+                                                    {arr || "—"}
+                                                  </span>
+                                                ))}
+                                              </div>
+                                              <span className="text-white font-extrabold text-[11.2px] tabular-nums shrink-0 whitespace-nowrap min-w-[38px] text-end">
+                                                {endTotal} pts
+                                              </span>
                                             </div>
-                                          </div>
-                                        ))}
+                                          );
+                                        })}
                                       </div>
                                     </div>
                                   )}
@@ -1003,7 +1368,13 @@ export default function AthleteDetailSheet({
                                 </span>
                               </span>
                               <span className="text-[10.5px] text-white mt-0.5 tabular-nums">
-                                {dateStr} · {sess.distance}m
+                                {dateStr} ·{" "}
+                                {formatShootingDistance(
+                                  Number(sess.distance) || 18,
+                                  unitSystem,
+                                  sess.distanceUnit,
+                                  sess.distanceValue
+                                )}
                               </span>
                             </div>
                             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -1175,26 +1546,37 @@ export default function AthleteDetailSheet({
                                         {tx("Puntajes por Tanda", "End Scores")}
                                       </span>
                                       <div className="flex flex-col gap-1">
-                                        {sess.ends.map((end: any, idx: number) => (
-                                          <div
-                                            key={idx}
-                                            className="flex justify-between items-center gap-2 text-[11.6px] bg-neutral-900/30 px-3 py-1.5 rounded-lg border border-white/[0.02]"
-                                          >
-                                            <span className="text-white font-black tabular-nums shrink-0">
-                                              {String(idx + 1).padStart(2, "0")}
-                                            </span>
-                                            <div className="flex gap-1 flex-wrap justify-end">
-                                              {end.arrows.map((arr: string, aIdx: number) => (
-                                                <span
-                                                  key={aIdx}
-                                                  className="w-5 h-5 rounded bg-neutral-950 border border-white/5 flex items-center justify-center font-extrabold text-[10.5px] text-white tabular-nums shrink-0"
-                                                >
-                                                  {arr || "—"}
-                                                </span>
-                                              ))}
+                                        {sess.ends.map((end: any, idx: number) => {
+                                          const endArrows: string[] = Array.isArray(end.arrows)
+                                            ? end.arrows
+                                            : [];
+                                          const endTotal = getEndScore(endArrows);
+                                          return (
+                                            <div
+                                              key={idx}
+                                              className="flex justify-between items-center gap-2 text-[11.6px] bg-neutral-900/50 px-3 py-1.5 rounded-lg border border-white/[0.04]"
+                                            >
+                                              <span className="text-white font-black tabular-nums shrink-0">
+                                                {String(idx + 1).padStart(2, "0")}
+                                              </span>
+                                              <div className="flex gap-1 flex-wrap justify-center flex-1 min-w-0">
+                                                {endArrows.map((arr: string, aIdx: number) => (
+                                                  <span
+                                                    key={aIdx}
+                                                    className={`w-5 h-5 rounded border flex items-center justify-center font-black text-[10.5px] tabular-nums shrink-0 ${getArrowColorClass(
+                                                      arr
+                                                    )}`}
+                                                  >
+                                                    {arr || "—"}
+                                                  </span>
+                                                ))}
+                                              </div>
+                                              <span className="text-white font-extrabold text-[11.2px] tabular-nums shrink-0 whitespace-nowrap min-w-[38px] text-end">
+                                                {endTotal} pts
+                                              </span>
                                             </div>
-                                          </div>
-                                        ))}
+                                          );
+                                        })}
                                       </div>
                                     </div>
                                   )}
@@ -1207,104 +1589,13 @@ export default function AthleteDetailSheet({
                     })}
                 </div>
               )}
+              </>
+              )}
             </div>
-          )}
+            );
+          })()}
 
-          {/* TAB 2.5: VOLUMEN */}
-          {activeTab === "VOLUMEN" &&
-            (() => {
-              const volumeList = athleteSessions.filter(
-                (s) => s.deletedByArcher !== true && getSessionArrows(s) > 0
-              );
-              const totalArrowsAll = volumeList.reduce(
-                (acc, s) => acc + getSessionArrows(s),
-                0
-              );
-
-              return (
-                <div className="flex flex-col gap-4">
-                  <div className="bg-neutral-900/50 p-4 rounded-2xl border border-white/5 flex items-center justify-between">
-                    <div className="flex flex-col">
-                      <span className="text-[10.5px] text-cyan-neon font-black uppercase tracking-wider">
-                        {t("totalVolume")}
-                      </span>
-                      <span className="text-[11.6px] text-white mt-0.5">
-                        {tx(
-                          "Incluye sesiones de volumen y de puntajes",
-                          "Includes both volume and scored sessions"
-                        )}
-                      </span>
-                    </div>
-                    <div className="flex flex-col text-end">
-                      <span className="text-2xl font-black text-cyan-neon tabular-nums">
-                        {totalArrowsAll}
-                      </span>
-                      <span className="text-[9.3px] text-white font-bold uppercase">
-                        {t("arrowsLabel")}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-2.5">
-                    <span className="text-[10.5px] text-white font-black uppercase tracking-wider ps-1 tabular-nums">
-                      {tx(
-                        `Flechas Tiradas por Sesión (${volumeList.length})`,
-                        `Arrows Shot per Session (${volumeList.length})`
-                      )}
-                    </span>
-                    {volumeList.length === 0 ? (
-                      <p className="text-[12.8px] text-white text-center py-6 bg-neutral-900/10 border border-white/5 rounded-2xl">
-                        {tx(
-                          "Este atleta aún no tiene flechas registradas.",
-                          "This athlete has not logged any arrows yet."
-                        )}
-                      </p>
-                    ) : (
-                      volumeList.map((sess) => {
-                        const dateStr = formatRegionalDate(sess.timestamp, language, {
-                          weekday: "short",
-                          day: "numeric",
-                          month: "short"
-                        });
-                        const arrowsCount = getSessionArrows(sess);
-
-                        return (
-                          <div
-                            key={sess.id}
-                            className="bg-neutral-900/40 rounded-2xl border border-white/5 p-3.5 flex justify-between items-center gap-2"
-                          >
-                            <div className="flex flex-col min-w-0 flex-1">
-                              <span className="text-[12.8px] text-white font-extrabold uppercase break-words leading-tight">
-                                {dateStr}
-                              </span>
-                              <span className="text-[10.5px] text-white mt-0.5 break-words leading-tight tabular-nums">
-                                {formatPracticeType(sess.practiceType, t("navSession"))} · {sess.distance || 18}m ·{" "}
-                                {getSessionActiveKcal(sess, athlete)} kcal ·{" "}
-                                {formatKmAndMiles(getSessionDistanceWalkedM(sess), false)}
-                                {(() => {
-                                  const hr = getSessionHeartRateStats(sess);
-                                  return hr.avgHeartRateBpm ? ` · ${hr.avgHeartRateBpm} BPM` : "";
-                                })()}
-                              </span>
-                            </div>
-                            <div className="flex flex-col text-end shrink-0">
-                              <span className="text-base font-black text-cyan-neon tabular-nums">
-                                {arrowsCount}
-                              </span>
-                              <span className="text-[9.3px] text-white font-bold">
-                                {t("arrowsLabel")}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-
-          {/* TAB: ANÁLISIS BIOMECÁNICO */}
+          {/* TAB 3: ANÁLISIS BIOMECÁNICO */}
           {activeTab === "ANALISIS" && (
             <CoachAthleteAnalysisInspector
               athleteFirstName={athlete.fullName?.trim().split(/\s+/)[0] || athlete.fullName}
@@ -1319,160 +1610,7 @@ export default function AthleteDetailSheet({
             />
           )}
 
-          {/* TAB 3: RECORDS */}
-          {activeTab === "RECORDS" && (
-            <div className="flex flex-col gap-3">
-              {Object.keys(pbs).length === 0 ? (
-                <p className="text-[12.8px] text-white text-center py-6">
-                  {tx(
-                    "Aún no hay mejores marcas registradas.",
-                    "No personal best records logged yet."
-                  )}
-                </p>
-              ) : (
-                Object.entries(pbs).map(([format, record]) => (
-                  <div
-                    key={format}
-                    className="bg-neutral-900/40 p-4 rounded-2xl border border-white/5 flex items-center justify-between gap-2"
-                  >
-                    <div className="flex flex-col min-w-0 flex-1">
-                      <span className="text-[11.6px] text-white uppercase font-black tracking-wider">
-                        {t("personalBest")}
-                      </span>
-                      <span className="text-white text-base font-extrabold break-words leading-tight">{format}</span>
-                      <span className="text-[10.5px] text-yellow-gold mt-1 tabular-nums">
-                        {formatRegionalDate(record.date, language, {
-                          day: "numeric",
-                          month: "short",
-                          year: "numeric"
-                        })}
-                      </span>
-                    </div>
-                    <div className="flex flex-col items-end shrink-0 tabular-nums">
-                      <span className="text-2xl font-black text-cyan-neon">{record.score}</span>
-                      <span className="text-[9.3px] text-white">/ {record.maxScore}</span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {/* TAB 4: TENDENCIAS */}
-          {activeTab === "TENDENCIAS" && (
-            <div className="flex flex-col gap-4">
-              <div className="bg-neutral-900/40 p-4 rounded-2xl border border-white/5 flex flex-col gap-3">
-                <span className="text-[11.6px] text-cyan-neon font-black tracking-wider uppercase">
-                  {tx("Progresión de Rendimiento", "Performance Progression")}
-                </span>
-
-                {scoredSessions.length < 2 ? (
-                  <p className="text-[12.8px] text-white text-center py-6">
-                    {tx(
-                      "Se necesitan al menos 2 sesiones de control para calcular la tendencia de rendimiento.",
-                      "At least 2 scored sessions are required to calculate a performance trend."
-                    )}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    <div className="w-full h-32 relative">
-                      <svg viewBox="0 0 100 40" className="w-full h-full">
-                        <path
-                          d={`M 5,35 ${scoredSessions
-                            .slice(0, 6)
-                            .reverse()
-                            .map((s, idx, arr) => {
-                              const step = arr.length > 1 ? 90 / (arr.length - 1) : 90;
-                              const x = 5 + idx * step;
-                              const pct =
-                                getSessionMaxScore(s) > 0
-                                  ? getSessionScore(s) / getSessionMaxScore(s)
-                                  : 0;
-                              const y = 38 - pct * 30;
-                              return `L ${x},${y}`;
-                            })
-                            .join(" ")}`}
-                          fill="none"
-                          stroke="#00E5FF"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                        />
-                        {scoredSessions
-                          .slice(0, 6)
-                          .reverse()
-                          .map((s, idx, arr) => {
-                            const step = arr.length > 1 ? 90 / (arr.length - 1) : 90;
-                            const x = 5 + idx * step;
-                            const labelX = Math.max(8, Math.min(92, x));
-                            const pct =
-                              getSessionMaxScore(s) > 0
-                                ? getSessionScore(s) / getSessionMaxScore(s)
-                                : 0;
-                            const y = 38 - pct * 30;
-                            return (
-                              <g key={idx}>
-                                <circle
-                                  cx={x}
-                                  cy={y}
-                                  r="1.5"
-                                  className="fill-cyan-neon stroke-black stroke-[0.4px]"
-                                />
-                                <text
-                                  x={labelX}
-                                  y={y - 2.5}
-                                  fontSize="3"
-                                  fontWeight="bold"
-                                  fill="white"
-                                  textAnchor="middle"
-                                  className="tabular-nums"
-                                >
-                                  {getSessionScore(s)}
-                                </text>
-                              </g>
-                            );
-                          })}
-                      </svg>
-                    </div>
-                    <span className="text-[9.3px] text-white uppercase font-black text-center mt-1 tabular-nums">
-                      {tx(
-                        "Últimos 6 entrenamientos · Escala de puntuación",
-                        "Last 6 sessions · Score progression"
-                      )}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {/* Progress Summary Cards */}
-              <div className="grid grid-cols-2 gap-3">
-                <div className="bg-neutral-900/60 p-3 rounded-xl border border-white/5">
-                  <span className="text-[9.3px] text-white uppercase block">
-                    {tx("Puntaje Promedio", "Average Score")}
-                  </span>
-                  <span className="text-base font-black text-white tabular-nums">
-                    {scoredSessions.length > 0
-                      ? Math.round(
-                          scoredSessions.reduce((acc, s) => acc + getSessionScore(s), 0) /
-                            scoredSessions.length
-                        )
-                      : "—"}
-                  </span>
-                </div>
-                <div className="bg-neutral-900/60 p-3 rounded-xl border border-white/5">
-                  <span className="text-[9.3px] text-white uppercase block">
-                    {tx("Puntaje Máximo", "Highest Score")}
-                  </span>
-                  <span className="text-base font-black text-yellow-gold tabular-nums">
-                    {scoredSessions.length > 0
-                      ? Math.max(...scoredSessions.map((s) => getSessionScore(s)))
-                      : "—"}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 6: NOTAS COACH */}
+          {/* TAB 4: NOTAS COACH */}
           {activeTab === "NOTAS" && (
             <div className="flex flex-col gap-4">
               {/* Form to add note */}

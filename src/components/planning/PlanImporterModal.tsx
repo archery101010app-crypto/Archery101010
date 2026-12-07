@@ -41,6 +41,7 @@ import {
   Trash2
 } from "lucide-react";
 import { motion } from "framer-motion";
+import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 
 interface PlanImporterModalProps {
   isOpen: boolean;
@@ -313,6 +314,13 @@ export default function PlanImporterModal({
     loadRoster();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, propAthletes, preselectedAthleteIds, isCoachUser, canonicalClubId, user.clubId, user.uid]);
+
+  // Register Android back / edge-swipe dismissal while modal is open
+  useEffect(() => {
+    if (isOpen) {
+      return registerModalDismiss(() => onClose());
+    }
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -994,8 +1002,21 @@ export default function PlanImporterModal({
             </div>
           )}
 
-          {/* Paso 2: Selector de Mes/Año + Botones Rápidos para Pegar de Hoja de Cálculo */}
+          {/* Paso 2: Nombre del Plan + Selector de Mes/Año + Botones Rápidos para Pegar de Hoja de Cálculo */}
           <div className="bg-[#0D1017] border border-white/10 rounded-2xl p-3.5 flex flex-col gap-3">
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] text-white font-black uppercase tracking-wider">
+                {tx("Nombre del Plan", "Plan Name")}
+              </label>
+              <input
+                type="text"
+                value={importPlanName}
+                onChange={(e) => setImportPlanName(e.target.value)}
+                placeholder={tx("Ej. Plan Mensual de Entrenamiento", "e.g. Monthly Training Plan")}
+                className="w-full bg-neutral-950 border border-white/15 focus:border-cyan-neon rounded-xl px-3 py-2 text-white text-xs font-bold outline-none transition placeholder:text-white/40"
+              />
+            </div>
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-white font-black uppercase tracking-wider shrink-0">
@@ -1014,19 +1035,27 @@ export default function PlanImporterModal({
                     </option>
                   ))}
                 </select>
-                <input
-                  type="number"
-                  min={2025}
-                  max={2035}
+                <select
                   value={refYear}
                   onChange={(e) =>
-                    handleMonthYearChange(
-                      Number(e.target.value) || new Date().getFullYear(),
-                      refMonth
-                    )
+                    handleMonthYearChange(Number(e.target.value), refMonth)
                   }
-                  className="w-20 bg-neutral-950 border border-white/15 rounded-xl px-2 py-1.5 text-white text-xs font-black outline-none focus:border-cyan-neon text-center tabular-nums"
-                />
+                  aria-label={tx("Año", "Year")}
+                  className="w-24 bg-neutral-950 border border-white/15 rounded-xl px-2.5 py-1.5 text-white text-xs font-black outline-none focus:border-cyan-neon cursor-pointer tabular-nums"
+                >
+                  {Array.from(
+                    new Set([
+                      refYear,
+                      ...Array.from({ length: 11 }, (_, idx) => 2025 + idx)
+                    ])
+                  )
+                    .sort((a, b) => a - b)
+                    .map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                </select>
               </div>
 
               <input
@@ -1125,8 +1154,8 @@ export default function PlanImporterModal({
                   onChange={(e) => setPasteBoxText(e.target.value)}
                   rows={4}
                   placeholder={tx(
-                    "Mantén presionado aquí y selecciona 'Pegar'...",
-                    "Long-press or press Ctrl+V to paste here..."
+                    "Mantén presionado y pega aquí...",
+                    "Long-press and paste here..."
                   )}
                   className="bg-neutral-950 border border-cyan-neon/40 rounded-xl p-3 text-xs text-white outline-none"
                 />
@@ -1257,7 +1286,7 @@ export default function PlanImporterModal({
               )}
             </div>
 
-            <div className="divide-y divide-white/[0.06] max-h-[42vh] overflow-y-auto">
+            <div className="divide-y divide-white/[0.06]">
               {dayRows.map((row) => {
                 const isSunday = row.weekdayIndex === 0;
                 const hasContent = row.text.trim().length > 0 || Number(row.arrows) > 0;
@@ -1306,16 +1335,17 @@ export default function PlanImporterModal({
                             type="button"
                             onClick={() => handleRepeatWeekdayInMonth(row)}
                             aria-label={tx(
-                              `Copiar a todos los ${row.weekdayShort} de ${monthNames[refMonth - 1]}`,
-                              `Copy to every ${row.weekdayShort} in ${monthNames[refMonth - 1]}`
+                              `Repetir en todos los ${row.weekdayShort} de ${monthNames[refMonth - 1]}`,
+                              `Repeat on every ${row.weekdayShort} in ${monthNames[refMonth - 1]}`
                             )}
                             title={tx(
-                              `Copiar a todos los ${row.weekdayShort} de ${monthNames[refMonth - 1]}`,
-                              `Copy to every ${row.weekdayShort} in ${monthNames[refMonth - 1]}`
+                              `Repetir en todos los ${row.weekdayShort} de ${monthNames[refMonth - 1]}`,
+                              `Repeat on every ${row.weekdayShort} in ${monthNames[refMonth - 1]}`
                             )}
-                            className="w-9 h-9 flex items-center justify-center rounded-xl bg-white/5 hover:bg-cyan-neon/20 text-cyan-neon border border-white/10 transition cursor-pointer shrink-0"
+                            className="h-9 px-2.5 flex items-center justify-center gap-1 rounded-xl bg-white/5 hover:bg-cyan-neon/20 text-cyan-neon border border-white/10 text-[10.5px] font-black uppercase tracking-wider transition cursor-pointer shrink-0 whitespace-nowrap"
                           >
-                            <Copy size={13} aria-hidden="true" />
+                            <Copy size={12} aria-hidden="true" className="shrink-0" />
+                            <span>{tx("Repetir", "Repeat")}</span>
                           </button>
                         )}
                       </div>

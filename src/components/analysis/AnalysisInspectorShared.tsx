@@ -120,7 +120,7 @@ export function AnalysisHistoryListSection({
           }`}
         >
           <span className="text-[9.5px] font-extrabold uppercase tracking-[0.06em] text-white break-words leading-tight">
-            {tx("Prep. Media", "Avg Prep")}
+            {tx("Subida Media", "Avg Raise")}
           </span>
           <span className="text-[18px] font-black text-white tabular-nums leading-tight">
             {globalSummary.avgPrepSeconds.toFixed(1)}
@@ -306,7 +306,7 @@ export function AnalysisHistoryListSection({
 
                   <div className="flex flex-col gap-1 text-[11.5px] font-bold text-white tabular-nums">
                     <div className="flex justify-between">
-                      <span>{tx("Prep. / Apunt.", "Prep / Aim")}</span>
+                      <span>{tx("Subida / Apunt.", "Raise / Aim")}</span>
                       <span>
                         {activeShot.prepSeconds.toFixed(1)}s · {activeShot.aimSeconds.toFixed(1)}s
                       </span>
@@ -329,10 +329,10 @@ export function AnalysisHistoryListSection({
                         [sess.id]: (prev[sess.id] || 0) + 1
                       }));
                     }}
-                    className="h-[34px] rounded-[10px] bg-white text-black text-[11.5px] font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 active:bg-[#00BFFF] transition"
+                    className="min-h-[36px] rounded-[10px] bg-white text-black text-[12px] font-black flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 active:bg-[#00BFFF] transition"
                   >
                     <Play size={12} fill="#000000" aria-hidden="true" />
-                    <span>{tx("Analizar Tiro", "Analyze Shot")}</span>
+                    <span>{tx("Reproducir trazo", "Replay trace")}</span>
                   </button>
                 </div>
               </div>
@@ -340,17 +340,17 @@ export function AnalysisHistoryListSection({
 
             {/* Shot-by-Shot Table */}
             {shots.length > 0 && (
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1.5">
                 <div
                   className={`grid ${
                     isEs
-                      ? "grid-cols-[44px_52px_1fr_1fr_42px_42px]"
-                      : "grid-cols-[50px_52px_1fr_1fr_42px_42px]"
-                  } gap-1.5 px-2 text-[9px] font-extrabold uppercase tracking-[0.06em] text-white`}
+                      ? "grid-cols-[46px_54px_1fr_1fr_38px_42px]"
+                      : "grid-cols-[50px_54px_1fr_1fr_38px_42px]"
+                  } gap-1.5 px-2.5 text-[10px] font-extrabold uppercase tracking-[0.04em] text-white`}
                 >
                   <span className={isEs ? undefined : "text-start"}>{tx("Tiro", "Shot")}</span>
                   <span className="text-center">{tx("Diana", "Ring")}</span>
-                  <span className={isEs ? "text-right" : "text-end"}>{tx("Prep.", "Prep")}</span>
+                  <span className={isEs ? "text-right" : "text-end"}>{tx("Subida", "Raise")}</span>
                   <span className={isEs ? "text-right" : "text-end"}>{tx("Apunt.", "Aim")}</span>
                   <span className={isEs ? "text-right" : "text-end"}>BPM</span>
                   <span className={isEs ? "text-right" : "text-end"}>{tx("Estab.", "Stab.")}</span>
@@ -365,11 +365,11 @@ export function AnalysisHistoryListSection({
                       onClick={() =>
                         setSelectedShotBySess((prev) => ({ ...prev, [sess.id]: idx }))
                       }
-                      className={`h-[40px] rounded-[12px] px-2 grid ${
+                      className={`min-h-[44px] py-1.5 rounded-[12px] px-2.5 grid ${
                         isEs
-                          ? "grid-cols-[44px_52px_1fr_1fr_42px_42px]"
-                          : "grid-cols-[50px_52px_1fr_1fr_42px_42px]"
-                      } items-center gap-1.5 text-[11.5px] font-bold text-white tabular-nums cursor-pointer transition ${
+                          ? "grid-cols-[46px_54px_1fr_1fr_38px_42px]"
+                          : "grid-cols-[50px_54px_1fr_1fr_38px_42px]"
+                      } items-center gap-1.5 text-[12px] font-bold text-white tabular-nums cursor-pointer transition ${
                         isSel
                           ? "bg-[#0E131D] border border-[#00BFFF]/45"
                           : "bg-[#07090E] border border-white/[0.07]"
@@ -559,8 +559,8 @@ export function CoachAthleteAnalysisInspector({
               <Play size={13} fill="#000000" aria-hidden="true" />
               <span>
                 {tx(
-                  `Analizar Tiro ${activeShot.shotNumber}`,
-                  `Analyze Shot ${activeShot.shotNumber}`
+                  `Reproducir trazo · Tiro ${activeShot.shotNumber}`,
+                  `Replay trace · Shot ${activeShot.shotNumber}`
                 )}
               </span>
             </button>
@@ -581,7 +581,7 @@ export function CoachAthleteAnalysisInspector({
             <div className="grid grid-cols-[1fr_1px_1fr_1px_1fr_1px_1fr] items-center gap-2 tabular-nums">
               <div className="flex flex-col">
                 <span className="text-[9.5px] font-extrabold uppercase text-white">
-                  {tx("Prep.", "Prep")}
+                  {tx("Subida", "Raise")}
                 </span>
                 <span className="text-[18px] font-black text-white">
                   {activeShot.prepSeconds.toFixed(1)}
@@ -633,13 +633,13 @@ export function CoachAthleteAnalysisInspector({
             <div
               className={`grid ${
                 isEs
-                  ? "grid-cols-[44px_52px_1fr_1fr_42px_42px]"
-                  : "grid-cols-[50px_52px_1fr_1fr_42px_42px]"
-              } gap-1.5 px-2 text-[9px] font-extrabold uppercase tracking-[0.06em] text-white`}
+                  ? "grid-cols-[46px_54px_1fr_1fr_38px_42px]"
+                  : "grid-cols-[50px_54px_1fr_1fr_38px_42px]"
+              } gap-1.5 px-2.5 text-[10px] font-extrabold uppercase tracking-[0.04em] text-white`}
             >
               <span className={isEs ? undefined : "text-start"}>{tx("Tiro", "Shot")}</span>
               <span className="text-center">{tx("Diana", "Ring")}</span>
-              <span className={isEs ? "text-right" : "text-end"}>{tx("Prep.", "Prep")}</span>
+              <span className={isEs ? "text-right" : "text-end"}>{tx("Subida", "Raise")}</span>
               <span className={isEs ? "text-right" : "text-end"}>{tx("Apunt.", "Aim")}</span>
               <span className={isEs ? "text-right" : "text-end"}>BPM</span>
               <span className={isEs ? "text-right" : "text-end"}>{tx("Estab.", "Stab.")}</span>
@@ -652,11 +652,11 @@ export function CoachAthleteAnalysisInspector({
                   key={s.id}
                   type="button"
                   onClick={() => setSelectedShotIdx(idx)}
-                  className={`h-[40px] rounded-[12px] px-2 grid ${
+                  className={`min-h-[44px] py-1.5 rounded-[12px] px-2.5 grid ${
                     isEs
-                      ? "grid-cols-[44px_52px_1fr_1fr_42px_42px]"
-                      : "grid-cols-[50px_52px_1fr_1fr_42px_42px]"
-                  } items-center gap-1.5 text-[11.5px] font-bold text-white tabular-nums cursor-pointer transition ${
+                      ? "grid-cols-[46px_54px_1fr_1fr_38px_42px]"
+                      : "grid-cols-[50px_54px_1fr_1fr_38px_42px]"
+                  } items-center gap-1.5 text-[12px] font-bold text-white tabular-nums cursor-pointer transition ${
                     isSel
                       ? "bg-[#0E131D] border border-[#00BFFF]/45"
                       : "bg-[#07090E] border border-white/[0.07]"

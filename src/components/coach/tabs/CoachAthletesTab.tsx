@@ -17,12 +17,15 @@ import { motion, AnimatePresence } from "framer-motion";
 import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 import { getSessionScore, hasRealScore } from "@/lib/scoring/sessionMetrics";
 import { showOledAlert } from "@/lib/oledDialog";
+import { formatShootingDistance } from "@/lib/i18n/regionalUtils";
+import { COUNTRIES } from "@/lib/countries";
 
 interface CoachAthletesTabProps {
   athletes: UserProfile[];
   onViewAthlete: (athlete: UserProfile) => void;
   sessions: any[];
   coachUid?: string;
+  coachCountry?: string;
   activeClubId?: string;
   onCreateAthlete?: (newAthlete: UserProfile) => void;
   onOpenPlanImporter?: (preselectedAthleteId?: string) => void;
@@ -33,12 +36,28 @@ export default function CoachAthletesTab({
   onViewAthlete,
   sessions,
   coachUid,
+  coachCountry,
   activeClubId,
   onCreateAthlete,
   onOpenPlanImporter
 }: CoachAthletesTabProps) {
-  const { language, t, tx } = useLanguage();
+  const { language, unitSystem, t, tx } = useLanguage();
   const isEs = language === "es";
+  const coachCountryItem = COUNTRIES.find(
+    (c) => c.code === (coachCountry || "").trim().toUpperCase()
+  );
+  const resolvedCountryCode =
+    coachCountryItem?.code || (unitSystem === "imperial" ? "US" : "INT");
+  const resolvedDialCode =
+    coachCountryItem?.dialCode && coachCountryItem.dialCode !== "+"
+      ? coachCountryItem.dialCode
+      : unitSystem === "imperial"
+      ? "+1"
+      : "+";
+  const phonePlaceholder =
+    resolvedDialCode === "+"
+      ? tx("+Código y número", "+Country code & number")
+      : `${resolvedDialCode} 0000 0000`;
   const [searchTerm, setSearchTerm] = useState("");
   const [bowFilter, setBowFilter] = useState<string>("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -167,8 +186,8 @@ export default function CoachAthletesTab({
       nickname: cleanNick,
       email: cleanEmail,
       birthDate: "2004-01-01",
-      country: "CR",
-      city: "San José",
+      country: resolvedCountryCode,
+      city: "",
       gender,
       clubId: activeClubId || null,
       clubName: null,
@@ -346,19 +365,32 @@ export default function CoachAthletesTab({
         </div>
 
         {filteredAthletes.length === 0 ? (
-          <div className="text-center py-10 bg-[#0D1017] border border-white/[0.07] rounded-2xl flex flex-col items-center justify-center gap-2">
+          <div className="text-center py-10 px-4 bg-[#0D1017] border border-white/[0.07] rounded-2xl flex flex-col items-center justify-center gap-2">
             <User size={28} className="text-white" />
             <p className="text-xs text-white font-bold">
-              {tx(
-                "No hay alumnos que coincidan con la búsqueda.",
-                "No athletes match the current search."
-              )}
+              {searchTerm || bowFilter !== "ALL"
+                ? tx(
+                    "No hay alumnos que coincidan con la búsqueda.",
+                    "No athletes match the current search."
+                  )
+                : tx(
+                    "Aún no tienes alumnos vinculados en tu equipo.",
+                    "No athletes linked to your team yet."
+                  )}
             </p>
+            {!searchTerm && bowFilter === "ALL" && (
+              <p className="text-[11px] text-white/75 max-w-[280px] leading-relaxed">
+                {tx(
+                  "Comparte tu código de 6 dígitos arriba para que se vinculen desde su app, o crea una ficha manual (sin app).",
+                  "Share your 6-digit code above so they can link from their app, or create a manual profile (without app)."
+                )}
+              </p>
+            )}
             <button
               onClick={() => setIsModalOpen(true)}
               className="mt-2 text-[11.6px] text-cyan-neon uppercase tracking-wider font-extrabold border-b border-cyan-neon/50 hover:border-cyan-neon transition cursor-pointer"
             >
-              {tx("+ Crear el primer alumno ahora", "+ Create your first athlete now")}
+              {tx("+ Crear ficha manual (sin app)", "+ Create manual profile (no app)")}
             </button>
           </div>
         ) : (
@@ -401,7 +433,7 @@ export default function CoachAthletesTab({
                     </div>
                     <span className="text-[11.5px] text-white break-words leading-tight tabular-nums">
                       {bowLabel} · {ath.bowConfig?.poundage ? `${ath.bowConfig.poundage}#` : "—"} ·{" "}
-                      {ath.bowConfig?.defaultDistance || 70}m · {stats.count}{" "}
+                      {formatShootingDistance(Number(ath.bowConfig?.defaultDistance) || 70, unitSystem)} · {stats.count}{" "}
                       {stats.count === 1
                         ? tx("control", "session")
                         : tx("controles", "sessions")}
@@ -459,12 +491,12 @@ export default function CoachAthletesTab({
                   </div>
                   <div>
                     <h3 className="text-white text-sm font-black uppercase tracking-wider">
-                      {tx("Crear Perfil de Alumno", "Create Athlete Profile")}
+                      {tx("Ficha manual (sin app)", "Manual Profile (No App)")}
                     </h3>
-                    <p className="text-[11.6px] text-white">
+                    <p className="text-[11px] text-white/80 leading-snug">
                       {tx(
-                        "Registra a un nuevo atleta bajo tu dirección",
-                        "Register a new athlete on your coaching roster"
+                        "Para control interno. Si el alumno tiene la app, invítalo con tu código de 6 dígitos.",
+                        "For offline tracking. If the athlete has the app, invite them with your 6-digit code."
                       )}
                     </p>
                   </div>
@@ -573,11 +605,15 @@ export default function CoachAthletesTab({
                       onChange={(e) => setDefaultDistance(Number(e.target.value))}
                       className="w-full min-w-0 bg-neutral-900/80 border border-white/10 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-cyan-neon transition cursor-pointer tabular-nums"
                     >
-                      <option value={18}>{tx("18 Metros (Sala)", "18m (Indoor)")}</option>
-                      <option value={30}>{tx("30 Metros", "30m")}</option>
-                      <option value={50}>{tx("50 Metros", "50m")}</option>
-                      <option value={60}>{tx("60 Metros", "60m")}</option>
-                      <option value={70}>{tx("70 Metros (Olímpico)", "70m (Olympic)")}</option>
+                      <option value={18}>
+                        {formatShootingDistance(18, unitSystem)} ({tx("Sala", "Indoor")})
+                      </option>
+                      <option value={30}>{formatShootingDistance(30, unitSystem)}</option>
+                      <option value={50}>{formatShootingDistance(50, unitSystem)}</option>
+                      <option value={60}>{formatShootingDistance(60, unitSystem)}</option>
+                      <option value={70}>
+                        {formatShootingDistance(70, unitSystem)} ({tx("Olímpico", "Olympic")})
+                      </option>
                     </select>
                   </div>
 
@@ -589,7 +625,7 @@ export default function CoachAthletesTab({
                       type="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+506 8888 8888"
+                      placeholder={phonePlaceholder}
                       className="w-full min-w-0 bg-neutral-900/80 border border-white/10 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-cyan-neon transition tabular-nums"
                     />
                   </div>

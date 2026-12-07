@@ -12,10 +12,10 @@ import { UserProfile } from "@/lib/authService";
 import { getLocalSessions, deleteLocalSession, addToSyncQueue, generateResilientId, getLocalSession, saveLocalSession, getLocalSetting, isFictitiousSession, sanitizeForFirestore } from "@/lib/db/indexedDB";
 import { runSync } from "@/lib/db/syncManager";
 import { motion, AnimatePresence } from "framer-motion";
-import { Filter, Target, Trash2, ArrowLeft, Share2, FileText, ChevronRight, Camera, Download } from "lucide-react";
+import { Filter, Target, Trash2, ArrowLeft, Share2, FileText, ChevronRight, Download, Edit3, Check, X, TrendingUp, Crosshair } from "lucide-react";
 import { DIANA_PRESETS, getDianaPresetKey } from "../scoring/ScoringView";
 import { calculateDispersionStats, calculateDispersionAnalysis } from "@/lib/scoring/dispersionAnalytics";
-import { shareTargetShotChart, shareScorecardWhatsAppNative, ShareTargetResult } from "@/lib/scoring/targetImageGenerator";
+import { shareTargetShotChart, ShareTargetResult } from "@/lib/scoring/targetImageGenerator";
 import {
   getSessionDistanceWalkedM,
   getSessionActiveKcal,
@@ -31,6 +31,8 @@ import { downloadOrShareFile } from "@/lib/fileDownload";
 interface HistoryViewProps {
   user: UserProfile;
   initialTab?: "SESSIONS" | "VOLUME" | "ANALYSIS";
+  initialSessionId?: string | null;
+  onConsumeInitialSessionId?: () => void;
   coachViewMode?: boolean;
   onBack: () => void;
 }
@@ -38,6 +40,8 @@ interface HistoryViewProps {
 export default function HistoryView({
   user,
   initialTab,
+  initialSessionId,
+  onConsumeInitialSessionId,
   coachViewMode = false,
   onBack
 }: HistoryViewProps) {
@@ -128,7 +132,35 @@ export default function HistoryView({
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [stravaSharePreview, setStravaSharePreview] = useState<ShareTargetResult | null>(null);
 
-  // Intercept Android hardware back button when viewing session detail or delete confirmation modal
+  // Inline note editor state
+  const [isEditingNote, setIsEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [isSavingNote, setIsSavingNote] = useState(false);
+
+  // Auto-open a specific session when initialSessionId is passed from parent
+  useEffect(() => {
+    if (!initialSessionId || sessions.length === 0) return;
+    const found = sessions.find((s) => s.id === initialSessionId || s.uid === initialSessionId);
+    if (found) {
+      if (isAnalysisOnlySession(found)) {
+        setActiveTab("ANALYSIS");
+      } else if (isVolumeSession(found)) {
+        setActiveTab("VOLUME");
+      } else {
+        setActiveTab("SESSIONS");
+      }
+      setSelectedSession(found);
+      onConsumeInitialSessionId?.();
+    }
+  }, [initialSessionId, sessions, onConsumeInitialSessionId]);
+
+  // Reset inline note editor whenever selected session changes
+  useEffect(() => {
+    setIsEditingNote(false);
+    setNoteDraft(selectedSession?.sessionNote || "");
+  }, [selectedSession?.id]);
+
+  // Intercept Android hardware back button when viewing session detail, delete confirmation, or share modal
   useEffect(() => {
     if (selectedSession) {
       return registerModalDismiss(() => setSelectedSession(null));
@@ -140,6 +172,12 @@ export default function HistoryView({
       return registerModalDismiss(() => setConfirmDeleteId(null));
     }
   }, [confirmDeleteId]);
+
+  useEffect(() => {
+    if (stravaSharePreview) {
+      return registerModalDismiss(() => setStravaSharePreview(null));
+    }
+  }, [stravaSharePreview]);
 
   const handleShareSessionShotChart = async (session: any) => {
     if (!session) return;
@@ -206,56 +244,36 @@ export default function HistoryView({
     }
   };
 
-  const handleShareSessionWhatsApp = async (session: any) => {
-    if (!session) return;
-    setIsGeneratingImage(true);
+  const handleSaveSessionNote = async () => {
+    if (!selectedSession) return;
+    setIsSavingNote(true);
     try {
-      const isVol = isVolumeSession(session);
-      const sessionArrows = getSessionArrows(session);
-      const archerName = isCoachResultsView
-        ? getSessionAthleteName(session)
-        : user.nickname || user.fullName || defaultArcherLabel;
-      const presetType = getDianaPresetKey(session.bowType, session.distance, session.format, session.targetType);
-      const tens = isVol
-        ? 0
-        : (session.ends || []).reduce((acc: number, e: any) => acc + (e.arrows || []).filter((a: string) => a === "10" || a === "X").length, 0);
-      const xs = isVol
-        ? 0
-        : (session.ends || []).reduce((acc: number, e: any) => acc + (e.arrows || []).filter((a: string) => a === "X").length, 0);
-      const dateStr = formatRegionalDate(session.timestamp, language);
-      const distanceLabel = getSessionShootingDistLabel(session);
-
-      const result = await shareScorecardWhatsAppNative({
-        impacts: isVol ? [] : session.impacts || [],
-        ends: session.ends || [],
-        presetType,
-        score: getSessionScore(session),
-        maxScore: getSessionMaxScore(session),
-        tensCount: tens,
-        xsCount: xs,
-        isVolumeOnly: isVol,
-        practiceType: session.practiceType,
-        arrowsCount: sessionArrows,
-        arrowsPerEnd: Number(session.arrowsPerEnd) || 6,
-        distanceM: Number(session.distance) || 18,
-        distanceLabel,
-        bowType: session.bowType || "Recurve",
-        format: session.format || "World Archery",
-        archerName,
-        dateStr,
-        sessionNote: session.sessionNote,
-        activeKcal: getSessionActiveKcal(session, user),
-        distanceWalkedM: getSessionDistanceWalkedM(session),
-        bowPoundageLbs: parseBowPoundageLbs(user, session.bowPoundageLbs),
-        ...getSessionHeartRateStats(session),
-        lang: language,
-        unitSystem
+      const existing = (await getLocalSession(selectedSession.id)) || selectedSession;
+      const updatedAt = Date.now();
+      const updatedSession = sanitizeForFirestore({
+        ...existing,
+        sessionNote: noteDraft.trim(),
+        updatedAt
       });
-      setStravaSharePreview(result);
+      await saveLocalSession(selectedSession.id, updatedSession);
+      await addToSyncQueue({
+        id: generateResilientId("TXN"),
+        collection: "sessions",
+        operation: "UPDATE",
+        payloadId: selectedSession.id,
+        payload: updatedSession,
+        timestamp: updatedAt
+      });
+      runSync();
+      setSelectedSession(updatedSession);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === selectedSession.id ? updatedSession : s))
+      );
+      setIsEditingNote(false);
     } catch (err) {
-      console.error("Error sharing scorecard from History:", err);
+      console.error("Could not save session note:", err);
     } finally {
-      setIsGeneratingImage(false);
+      setIsSavingNote(false);
     }
   };
 
@@ -263,7 +281,7 @@ export default function HistoryView({
     const sourceList =
       customSessions ||
       (activeTab === "VOLUME"
-        ? sessions.filter((s) => s.deletedByArcher !== true && getSessionArrows(s) > 0)
+        ? dateFilteredSessions.filter((s) => getSessionArrows(s) > 0)
         : filteredSessions);
     if (!sourceList || sourceList.length === 0) return;
 
@@ -558,32 +576,41 @@ export default function HistoryView({
     };
   }, [user?.uid, user?.clubId, coachViewMode, isCoachResultsView]);
 
+  // Date-filtered sessions shared across all 3 tabs (Puntuaciones, Volumen, Análisis)
+  const dateFilteredSessions = React.useMemo(() => {
+    const active = sessions.filter((s) => s.deletedByArcher !== true);
+    if (dateFilter === "ALL") return active;
+    const now = Date.now();
+    const limitMs =
+      dateFilter === "7DAYS"
+        ? now - 7 * 24 * 60 * 60 * 1000
+        : now - 30 * 24 * 60 * 60 * 1000;
+    return active.filter((s) => (s.timestamp || 0) >= limitMs);
+  }, [sessions, dateFilter]);
+
+  const hasActiveFilters = dateFilter !== "ALL" || practiceFilter !== "ALL" || bowFilter !== "ALL";
+  const handleClearFilters = () => {
+    setDateFilter("ALL");
+    setPracticeFilter("ALL");
+    setBowFilter("ALL");
+  };
+
   // Filter application trigger (only scored sessions for Puntuaciones tab)
   useEffect(() => {
-    let result = [...sessions].filter(s => s.deletedByArcher !== true && hasRealScore(s));
+    let result = dateFilteredSessions.filter((s) => hasRealScore(s));
 
-    // 1. Date range filter
-    const now = Date.now();
-    if (dateFilter === "7DAYS") {
-      const limit = now - 7 * 24 * 60 * 60 * 1000;
-      result = result.filter((s) => s.timestamp >= limit);
-    } else if (dateFilter === "MONTH") {
-      const limit = now - 30 * 24 * 60 * 60 * 1000;
-      result = result.filter((s) => s.timestamp >= limit);
-    }
-
-    // 2. Practice Type filter
+    // Practice Type filter
     if (practiceFilter !== "ALL") {
       result = result.filter((s) => s.practiceType === practiceFilter);
     }
 
-    // 3. Bow Type filter
+    // Bow Type filter
     if (bowFilter !== "ALL") {
       result = result.filter((s) => s.bowType === bowFilter);
     }
 
     setFilteredSessions(result);
-  }, [dateFilter, practiceFilter, bowFilter, sessions]);
+  }, [dateFilteredSessions, practiceFilter, bowFilter]);
 
   // Personal Best (Best Score) calculation separated by athlete (in Coach mode) + format + bowType + distance + maxScore
   const getCategoryKey = (s: any) =>
@@ -664,7 +691,12 @@ export default function HistoryView({
     });
   };
 
-  // Volume stats calculations
+  // Volume stats calculations (respecting active timeframe filter)
+  const volumeSessions = React.useMemo(
+    () => dateFilteredSessions.filter((s) => getSessionArrows(s) > 0),
+    [dateFilteredSessions]
+  );
+
   const calculateVolumeStats = () => {
     let total = 0;
     let recurve = 0;
@@ -674,8 +706,7 @@ export default function HistoryView({
     let practice = 0;
     let volume = 0;
 
-    sessions.forEach((s) => {
-      if (s.deletedByArcher) return;
+    dateFilteredSessions.forEach((s) => {
       const arrows = getSessionArrows(s);
       total += arrows;
       
@@ -692,6 +723,14 @@ export default function HistoryView({
   };
 
   const volStats = calculateVolumeStats();
+
+  const formatSpreadMetric = (cmValue: number): string => {
+    const safe = Number(cmValue) || 0;
+    if (unitSystem === "imperial") {
+      return `${(safe / 2.54).toFixed(1)} in`;
+    }
+    return `${safe.toFixed(1)} cm`;
+  };
 
   return (
     <div className="flex flex-col gap-3.5 py-3 min-h-full">
@@ -743,7 +782,7 @@ export default function HistoryView({
                 type="button"
                 onClick={() => setShowFilters((v) => !v)}
                 className={`h-9 px-3 rounded-xl border text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer shrink-0 active:scale-95 transition ${
-                  showFilters || dateFilter !== "ALL" || practiceFilter !== "ALL" || bowFilter !== "ALL"
+                  showFilters || practiceFilter !== "ALL" || bowFilter !== "ALL"
                     ? "bg-cyan-neon/15 border-cyan-neon/35 text-cyan-neon"
                     : "bg-[#0D1017] border-white/[0.08] text-white hover:bg-white/[0.05]"
                 }`}
@@ -751,7 +790,7 @@ export default function HistoryView({
               >
                 <Filter size={13} />
                 <span>{tx("Filtrar", "Filter")}</span>
-                {(dateFilter !== "ALL" || practiceFilter !== "ALL" || bowFilter !== "ALL") && (
+                {(practiceFilter !== "ALL" || bowFilter !== "ALL") && (
                   <span className="w-1.5 h-1.5 rounded-full bg-cyan-neon" />
                 )}
               </button>
@@ -795,6 +834,31 @@ export default function HistoryView({
             <span className={isEs ? "break-words leading-tight" : "break-words leading-tight max-w-full text-center"}>{t("navAnalysis")}</span>
           </button>
         </div>
+
+        {/* Quick Timeframe Filter Pills (7D | 30D | Todo) shared across all 3 tabs */}
+        <div className="grid grid-cols-3 gap-1.5">
+          {[
+            { id: "7DAYS" as const, label: tx("7D", "7D") },
+            { id: "MONTH" as const, label: tx("30D", "30D") },
+            { id: "ALL" as const, label: tx("Todo", "All") }
+          ].map((tf) => {
+            const active = dateFilter === tf.id;
+            return (
+              <button
+                key={tf.id}
+                type="button"
+                onClick={() => setDateFilter(tf.id)}
+                className={`h-8 px-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center cursor-pointer transition tabular-nums whitespace-nowrap border ${
+                  active
+                    ? "bg-cyan-neon/15 border-cyan-neon/40 text-cyan-neon"
+                    : "bg-[#0D1017] border-white/[0.07] text-white/80 hover:text-white hover:bg-white/[0.04]"
+                }`}
+              >
+                {tf.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {activeTab === "SESSIONS" ? (
@@ -809,33 +873,6 @@ export default function HistoryView({
                 className="overflow-hidden"
               >
                 <div className="bg-[#0D1017] p-3.5 rounded-2xl border border-white/[0.08] flex flex-col gap-2.5 text-start">
-                  {/* Date Pills */}
-                  <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                    <span className="text-[11px] text-white font-bold uppercase tracking-wider min-w-[46px] shrink-0">
-                      {tx("Fecha:", "Date:")}
-                    </span>
-                    <div className="flex gap-1.5">
-                      {[
-                        { id: "ALL", label: t("allTime") },
-                        { id: "7DAYS", label: t("last7Days") },
-                        { id: "MONTH", label: t("thisMonth") }
-                      ].map((f) => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setDateFilter(f.id as any)}
-                          className={`min-h-[36px] h-9 px-3 rounded-lg text-[11.6px] font-bold flex items-center justify-center cursor-pointer transition shrink-0 whitespace-nowrap ${
-                            dateFilter === f.id
-                              ? "bg-cyan-neon/15 text-cyan-neon border border-cyan-neon/35"
-                              : "bg-[#090B0E] border border-white/[0.06] text-white hover:text-white"
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
                   {/* Practice Type Filters */}
                   <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
                     <span className="text-[11px] text-white font-bold uppercase tracking-wider min-w-[46px] shrink-0">
@@ -895,19 +932,131 @@ export default function HistoryView({
             )}
           </AnimatePresence>
 
+          {/* Compact Evolution Sparkline Card (>= 2 scored sessions) */}
+          {filteredSessions.length >= 2 && (() => {
+            const sparkSessions = filteredSessions.slice(0, 8).reverse();
+            const points = sparkSessions.map((s) => {
+              const sc = getSessionScore(s);
+              const mx = getSessionMaxScore(s);
+              const pct = mx > 0 ? Math.max(0, Math.min(1, sc / mx)) : 0;
+              return { id: s.id, score: sc, maxScore: mx, pct };
+            });
+            const minPct = Math.min(...points.map((p) => p.pct));
+            const maxPct = Math.max(...points.map((p) => p.pct));
+            const range = Math.max(0.08, maxPct - minPct);
+            const padX = 14;
+            const width = 240;
+            const topY = 12;
+            const bottomY = 48;
+            const coords = points.map((p, idx) => {
+              const x =
+                points.length > 1
+                  ? padX + (idx / (points.length - 1)) * (width - padX * 2)
+                  : width / 2;
+              const norm = (p.pct - minPct) / range;
+              const y = bottomY - norm * (bottomY - topY);
+              return { ...p, x, y };
+            });
+            const pathD = coords
+              .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+              .join(" ");
+            const latest = points[points.length - 1];
+            const prev = points[points.length - 2];
+            const pctDelta = Math.round((latest.pct - prev.pct) * 100);
+
+            return (
+              <div className="bg-[#0D1017] border border-white/[0.08] rounded-2xl p-3.5 flex flex-col gap-2 text-start">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <TrendingUp size={13} className="text-cyan-neon shrink-0" />
+                    <span className="text-[11px] text-white font-black uppercase tracking-wider break-words leading-tight">
+                      {tx("Evolución (últimas sesiones)", "Trend (recent sessions)")}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                    <span className="text-xs font-black text-white">
+                      {Math.round(latest.pct * 100)}%
+                    </span>
+                    <span
+                      className={`text-[10px] font-black px-1.5 py-0.5 rounded-md border ${
+                        pctDelta >= 0
+                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-400"
+                          : "bg-white/10 border-white/20 text-white"
+                      }`}
+                    >
+                      {pctDelta >= 0 ? `+${pctDelta}%` : `${pctDelta}%`}
+                    </span>
+                  </div>
+                </div>
+                <svg viewBox="0 0 240 60" className="w-full h-14 overflow-visible">
+                  <line x1="10" y1="48" x2="230" y2="48" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke="#00BFFF"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {coords.map((pt, idx) => {
+                    const isLast = idx === coords.length - 1;
+                    return (
+                      <g key={pt.id || idx}>
+                        <circle
+                          cx={pt.x}
+                          cy={pt.y}
+                          r={isLast ? 3.5 : 2.3}
+                          fill={isLast ? "#FFE500" : "#00BFFF"}
+                          stroke="#06080C"
+                          strokeWidth="1"
+                        />
+                        {(isLast || idx === 0) && (
+                          <text
+                            x={pt.x}
+                            y={pt.y > 22 ? pt.y - 6 : pt.y + 11}
+                            textAnchor="middle"
+                            fontSize="8.5"
+                            fontWeight="800"
+                            fill={isLast ? "#FFE500" : "rgba(255,255,255,0.85)"}
+                          >
+                            {pt.score}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            );
+          })()}
+
           {/* Session list items */}
           <div className="flex-1 flex flex-col gap-2.5">
             {filteredSessions.length === 0 ? (
-              <div className="bg-[#0D1017]/70 border border-white/[0.06] rounded-3xl py-12 px-6 flex flex-col items-center justify-center text-center gap-1.5 my-2">
+              <div className="bg-[#0D1017]/70 border border-white/[0.06] rounded-3xl py-12 px-6 flex flex-col items-center justify-center text-center gap-2 my-2">
                 <span className="text-white font-bold text-sm">
                   {tx("No se encontraron sesiones registradas", "No recorded sessions found")}
                 </span>
                 <span className="text-white/60 text-xs max-w-[260px]">
-                  {tx(
-                    "Tus sesiones de entrenamiento y controles aparecerán aquí automáticamente.",
-                    "Your training and scoring sessions will appear here automatically."
-                  )}
+                  {hasActiveFilters
+                    ? tx(
+                        "No hay sesiones que coincidan con los filtros activos.",
+                        "No sessions match your active filters."
+                      )
+                    : tx(
+                        "Tus sesiones de entrenamiento y controles aparecerán aquí automáticamente.",
+                        "Your training and scoring sessions will appear here automatically."
+                      )}
                 </span>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="mt-2 h-9 px-4 rounded-xl bg-cyan-neon/15 hover:bg-cyan-neon/25 border border-cyan-neon/35 text-cyan-neon text-xs font-black uppercase tracking-wider cursor-pointer active:scale-95 transition"
+                  >
+                    {tx("Limpiar filtros", "Clear filters")}
+                  </button>
+                )}
               </div>
             ) : (
               filteredSessions.map((session) => {
@@ -1073,19 +1222,32 @@ export default function HistoryView({
             </h4>
             
             <div className="flex flex-col gap-2">
-              {sessions.filter(s => s.deletedByArcher !== true && getSessionArrows(s) > 0).length === 0 ? (
-                <div className="text-center py-8 text-white text-xs">
-                  {tx("No hay sesiones para calcular volumen.", "No sessions available to calculate volume.")}
+              {volumeSessions.length === 0 ? (
+                <div className="text-center py-8 px-4 bg-[#0D1017]/60 border border-white/[0.06] rounded-2xl flex flex-col items-center gap-2">
+                  <span className="text-white text-xs font-bold">
+                    {tx("No hay sesiones para calcular volumen.", "No sessions available to calculate volume.")}
+                  </span>
+                  {dateFilter !== "ALL" && (
+                    <button
+                      type="button"
+                      onClick={() => setDateFilter("ALL")}
+                      className="h-8 px-3.5 rounded-xl bg-cyan-neon/15 hover:bg-cyan-neon/25 border border-cyan-neon/35 text-cyan-neon text-[11px] font-black uppercase tracking-wider cursor-pointer active:scale-95 transition"
+                    >
+                      {tx("Limpiar filtros", "Clear filters")}
+                    </button>
+                  )}
                 </div>
               ) : (
-                sessions.filter(s => s.deletedByArcher !== true && getSessionArrows(s) > 0).map((s) => {
+                volumeSessions.map((s) => {
                   const arrows = getSessionArrows(s);
                   return (
-                    <div
+                    <motion.div
                       key={s.id}
-                      className="bg-[#0D1017] border border-white/[0.08] p-3.5 rounded-2xl flex justify-between items-center"
+                      onClick={() => setSelectedSession(s)}
+                      whileHover={{ scale: 1.01 }}
+                      className="bg-[#0D1017] border border-white/[0.08] hover:border-cyan-neon/25 p-3.5 rounded-2xl flex justify-between items-center gap-2 cursor-pointer transition-all duration-200 group"
                     >
-                      <div className="flex flex-col gap-0.5 min-w-0 pe-2">
+                      <div className="flex flex-col gap-0.5 min-w-0 pe-2 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {isCoachResultsView && (
                             <span className="text-[9px] bg-cyan-neon/10 text-cyan-neon px-1.5 py-0.5 rounded border border-cyan-neon/25 font-black uppercase tracking-wider break-words leading-tight max-w-[140px]">
@@ -1103,13 +1265,16 @@ export default function HistoryView({
                           })()}
                         </span>
                       </div>
-                      <div className="text-end">
-                        <span className="text-base font-black text-cyan-neon tabular-nums">{arrows}</span>
-                        <span className="text-[10.5px] text-white block font-bold">
-                          {t("arrowsLabel")}
-                        </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-end">
+                          <span className="text-base font-black text-cyan-neon tabular-nums">{arrows}</span>
+                          <span className="text-[10.5px] text-white block font-bold">
+                            {t("arrowsLabel")}
+                          </span>
+                        </div>
+                        <ChevronRight size={16} className="text-white/70 group-hover:text-white transition-colors rtl:rotate-180 shrink-0" />
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })
               )}
@@ -1121,7 +1286,7 @@ export default function HistoryView({
 
       {activeTab === "ANALYSIS" && (
         <AnalysisHistoryListSection
-          sessions={sessions}
+          sessions={dateFilteredSessions}
           isCoachResultsView={isCoachResultsView}
           onDeleteSession={(id) => setConfirmDeleteId(id)}
         />
@@ -1156,16 +1321,6 @@ export default function HistoryView({
                 >
                   <Download size={15} aria-hidden="true" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleShareSessionShotChart(selectedSession)}
-                  disabled={isGeneratingImage}
-                  aria-label={t("shareNativeBtn")}
-                  className="w-9 h-9 flex items-center justify-center rounded-xl bg-neutral-900 border border-gray-border text-cyan-neon hover:border-cyan-neon transition cursor-pointer disabled:opacity-50"
-                  title={t("shareNativeBtn")}
-                >
-                  <Share2 size={16} aria-hidden="true" />
-                </button>
                 {(!isCoachResultsView || !selectedSession.userId || selectedSession.userId === user.uid) && (
                   <button
                     type="button"
@@ -1190,6 +1345,16 @@ export default function HistoryView({
                     {getSessionAthleteName(selectedSession)}
                   </span>
                 )}
+                {selectedSession.sightMark !== undefined &&
+                  selectedSession.sightMark !== null &&
+                  String(selectedSession.sightMark).trim() !== "" && (
+                    <span className="text-[10.5px] bg-cyan-neon/15 text-cyan-neon px-2.5 py-0.5 rounded-full border border-cyan-neon/35 font-black uppercase tracking-wider inline-flex items-center gap-1 tabular-nums">
+                      <Crosshair size={11} className="shrink-0" />
+                      <span>
+                        {tx("Marca de Mira", "Sight Mark")}: {selectedSession.sightMark}
+                      </span>
+                    </span>
+                  )}
               </div>
               <p className="text-xs text-white mt-0.5">
                 {formatDate(selectedSession.timestamp)} · {selectedSession.format === "Libre" ? tx("Libre", "Custom") : selectedSession.format}
@@ -1210,80 +1375,83 @@ export default function HistoryView({
                   <p className="text-base font-black text-yellow-gold leading-tight">{t("practiceVolume")}</p>
                 </div>
               </div>
-            ) : (
-              <div className="bg-neutral-900/60 p-4 rounded-3xl border border-white/5 flex justify-between items-center">
-                <div className="flex flex-col">
-                  <span className="text-[10.5px] text-white font-bold uppercase tracking-widest">{t("totalPoints")}</span>
-                  <span className="text-3xl font-black text-white tabular-nums">
-                    {getSessionScore(selectedSession)} <span className="text-xs text-white">/ {getSessionMaxScore(selectedSession)}</span>
-                  </span>
-                  <span className="text-[10.5px] text-white font-bold mt-0.5 tabular-nums">{getSessionArrows(selectedSession)} {t("arrowsLabel")}</span>
+            ) : (() => {
+              const tensCount = (selectedSession.ends || []).reduce(
+                (acc: number, e: any) =>
+                  acc + (e.arrows || []).filter((a: string) => a === "10" || a === "X").length,
+                0
+              );
+              const xsCount = (selectedSession.ends || []).reduce(
+                (acc: number, e: any) => acc + (e.arrows || []).filter((a: string) => a === "X").length,
+                0
+              );
+              return (
+                <div className="bg-neutral-900/60 p-4 rounded-3xl border border-white/5 flex flex-col gap-3">
+                  <div className="flex justify-between items-center">
+                    <div className="flex flex-col">
+                      <span className="text-[10.5px] text-white font-bold uppercase tracking-widest">{t("totalPoints")}</span>
+                      <span className="text-3xl font-black text-white tabular-nums">
+                        {getSessionScore(selectedSession)} <span className="text-xs text-white">/ {getSessionMaxScore(selectedSession)}</span>
+                      </span>
+                      <span className="text-[10.5px] text-white font-bold mt-0.5 tabular-nums">{getSessionArrows(selectedSession)} {t("arrowsLabel")}</span>
+                    </div>
+                    <div className="text-end">
+                      <span className="text-[10.5px] text-white font-bold uppercase tracking-widest">{t("precisionLabel")}</span>
+                      <p className="text-2xl font-black text-yellow-gold leading-tight tabular-nums">
+                        {getSessionMaxScore(selectedSession) > 0 ? Math.round((getSessionScore(selectedSession) / getSessionMaxScore(selectedSession)) * 100) : 0}%
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-white/[0.06] tabular-nums">
+                    <div className="bg-neutral-950/60 border border-white/[0.06] rounded-xl px-3 py-1.5 flex items-center justify-between">
+                      <span className="text-[10.5px] font-black uppercase tracking-wider text-white/80">
+                        10s ({tx("incl. X", "incl. X")})
+                      </span>
+                      <span className="text-sm font-black text-yellow-gold">{tensCount}</span>
+                    </div>
+                    <div className="bg-neutral-950/60 border border-white/[0.06] rounded-xl px-3 py-1.5 flex items-center justify-between">
+                      <span className="text-[10.5px] font-black uppercase tracking-wider text-white/80">
+                        Xs
+                      </span>
+                      <span className="text-sm font-black text-cyan-neon">{xsCount}</span>
+                    </div>
+                  </div>
                 </div>
-                <div className="text-end">
-                  <span className="text-[10.5px] text-white font-bold uppercase tracking-widest">{t("precisionLabel")}</span>
-                  <p className="text-2xl font-black text-yellow-gold leading-tight tabular-nums">
-                    {getSessionMaxScore(selectedSession) > 0 ? Math.round((getSessionScore(selectedSession) / getSessionMaxScore(selectedSession)) * 100) : 0}%
-                  </p>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
-            {/* Metadata Chips Grid */}
-            <div className="grid grid-cols-4 gap-2">
-              <div
-                className={
-                  isEs
-                    ? "bg-neutral-900/30 border border-white/5 p-2 rounded-xl text-center min-w-0"
-                    : "bg-neutral-900/30 border border-white/5 py-2 px-1.5 rounded-xl text-center min-w-0 overflow-hidden"
-                }
-              >
-                <span className={isEs ? "text-[9.3px] text-white uppercase block" : "text-[9.3px] text-white uppercase block break-words leading-tight w-full text-center"}>
+            {/* Metadata Chips Grid (2x2 clean layout) */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="bg-neutral-900/30 border border-white/5 px-3 py-2.5 rounded-xl text-center min-w-0">
+                <span className="text-[10px] text-white/80 uppercase font-bold tracking-wider block break-words leading-tight w-full text-center">
                   {t("distance")}
                 </span>
-                <span className={isEs ? "text-xs font-extrabold text-cyan-neon mt-0.5 block tabular-nums" : "text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center tabular-nums"}>
+                <span className="text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center tabular-nums">
                   {getSessionShootingDistLabel(selectedSession)}
                 </span>
               </div>
-              <div
-                className={
-                  isEs
-                    ? "bg-neutral-900/30 border border-white/5 p-2 rounded-xl text-center min-w-0"
-                    : "bg-neutral-900/30 border border-white/5 py-2 px-1.5 rounded-xl text-center min-w-0 overflow-hidden"
-                }
-              >
-                <span className={isEs ? "text-[9.3px] text-white uppercase block" : "text-[9.3px] text-white uppercase block break-words leading-tight w-full text-center"}>
+              <div className="bg-neutral-900/30 border border-white/5 px-3 py-2.5 rounded-xl text-center min-w-0">
+                <span className="text-[10px] text-white/80 uppercase font-bold tracking-wider block break-words leading-tight w-full text-center">
                   {t("bowType")}
                 </span>
-                <span className={isEs ? "text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight" : "text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center"}>
+                <span className="text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center">
                   {getLocalizedBowName(selectedSession.bowType)}
                 </span>
               </div>
-              <div
-                className={
-                  isEs
-                    ? "bg-neutral-900/30 border border-white/5 p-2 rounded-xl text-center min-w-0"
-                    : "bg-neutral-900/30 border border-white/5 py-2 px-1.5 rounded-xl text-center min-w-0 overflow-hidden"
-                }
-              >
-                <span className={isEs ? "text-[9.3px] text-white uppercase block" : "text-[9.3px] text-white uppercase block break-words leading-tight w-full text-center"}>
+              <div className="bg-neutral-900/30 border border-white/5 px-3 py-2.5 rounded-xl text-center min-w-0">
+                <span className="text-[10px] text-white/80 uppercase font-bold tracking-wider block break-words leading-tight w-full text-center">
                   {t("practiceType")}
                 </span>
-                <span className={isEs ? "text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight" : "text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center"}>
+                <span className="text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center">
                   {getLocalizedPracticeName(selectedSession.practiceType)}
                 </span>
               </div>
-              <div
-                className={
-                  isEs
-                    ? "bg-neutral-900/30 border border-white/5 p-2 rounded-xl text-center min-w-0"
-                    : "bg-neutral-900/30 border border-white/5 py-2 px-1.5 rounded-xl text-center min-w-0 overflow-hidden"
-                }
-              >
-                <span className={isEs ? "text-[9.3px] text-white uppercase block" : "text-[9.3px] text-white uppercase block break-words leading-tight w-full text-center"}>
+              <div className="bg-neutral-900/30 border border-white/5 px-3 py-2.5 rounded-xl text-center min-w-0">
+                <span className="text-[10px] text-white/80 uppercase font-bold tracking-wider block break-words leading-tight w-full text-center">
                   {t("rounds")}
                 </span>
-                <span className={isEs ? "text-xs font-extrabold text-cyan-neon mt-0.5 block tabular-nums" : "text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center tabular-nums"}>
-                  {selectedSession.endsCount} {t("rounds")}
+                <span className="text-xs font-extrabold text-cyan-neon mt-0.5 block break-words leading-tight w-full text-center tabular-nums">
+                  {selectedSession.endsCount || (selectedSession.ends?.length ?? 0)} {t("rounds")}
                 </span>
               </div>
             </div>
@@ -1482,76 +1650,117 @@ export default function HistoryView({
                             <span className="text-[9.3px] text-white uppercase font-bold block">
                               {tx("Agrupación Real", "Group Spread")}
                             </span>
-                            <span className="text-xs font-black text-cyan-neon tabular-nums">{disp.groupRadiusCm} cm</span>
+                            <span className="text-xs font-black text-cyan-neon tabular-nums">
+                              {formatSpreadMetric(disp.groupRadiusCm)}
+                            </span>
                           </div>
                           <div className="bg-neutral-950/60 border border-white/5 rounded-xl p-2">
                             <span className="text-[9.3px] text-white uppercase font-bold block">
                               {tx("Centro (+) vs X", "Center (+) vs X")}
                             </span>
                             <span className="text-xs font-black text-white tabular-nums">
-                              {Math.hypot(disp.offsetCmX, disp.offsetCmY).toFixed(1)} cm
+                              {formatSpreadMetric(Math.hypot(disp.offsetCmX, disp.offsetCmY))}
                             </span>
                           </div>
                         </div>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleShareSessionShotChart(selectedSession)}
-                        disabled={isGeneratingImage}
-                        className="w-full py-3 mt-1 rounded-xl bg-white hover:bg-neutral-200 text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer disabled:opacity-50"
-                      >
-                        <Camera size={15} />
-                        <span>{isGeneratingImage ? t("loading") : t("shareNativeBtn")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleShareSessionWhatsApp(selectedSession)}
-                        disabled={isGeneratingImage}
-                        className="w-full py-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/15 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer disabled:opacity-50"
-                      >
-                        <Share2 size={15} aria-hidden="true" />
-                        <span>{t("shareScorecardMessaging")}</span>
-                      </button>
                     </>
                   );
                 })()}
               </div>
             )}
 
-            {(!selectedSession.impacts || selectedSession.impacts.length === 0) && (
-              <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleShareSessionShotChart(selectedSession)}
-                  disabled={isGeneratingImage}
-                  className="w-full py-3 rounded-xl bg-white hover:bg-neutral-200 text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer disabled:opacity-50"
-                >
-                  <Camera size={15} aria-hidden="true" />
-                  <span>{isGeneratingImage ? t("loading") : t("shareNativeBtn")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleShareSessionWhatsApp(selectedSession)}
-                  disabled={isGeneratingImage}
-                  className="w-full py-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] border border-white/15 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer disabled:opacity-50"
-                >
-                  <Share2 size={15} aria-hidden="true" />
-                  <span>{t("shareScorecardMessaging")}</span>
-                </button>
-              </div>
-            )}
+            {/* Single Primary Share Action -> Opens Telemetry Share Modal */}
+            <button
+              type="button"
+              onClick={() => handleShareSessionShotChart(selectedSession)}
+              disabled={isGeneratingImage}
+              className="w-full py-3.5 rounded-xl bg-white hover:bg-neutral-200 text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer disabled:opacity-50"
+            >
+              <Share2 size={15} aria-hidden="true" />
+              <span>{isGeneratingImage ? t("loading") : tx("Compartir", "Share")}</span>
+            </button>
 
-            {/* Session final Notes sumary card */}
-            {selectedSession.sessionNote && (
-              <div className="bg-neutral-900/40 border border-white/5 rounded-2xl p-4 flex flex-col gap-1.5">
-                <span className="text-xs text-white font-bold uppercase tracking-wider">
-                  {tx("Notas de la Sesión", "Session Notes")}
-                </span>
-                <p className="text-xs text-white leading-relaxed italic">
-                  &ldquo;{selectedSession.sessionNote}&rdquo;
-                </p>
-              </div>
-            )}
+            {/* Session final Notes summary & quick inline editor */}
+            {(() => {
+              const canEditNote =
+                !isCoachResultsView ||
+                !selectedSession.userId ||
+                selectedSession.userId === user.uid;
+              if (!selectedSession.sessionNote && !canEditNote) return null;
+              return (
+                <div className="bg-neutral-900/40 border border-white/5 rounded-2xl p-4 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-white font-bold uppercase tracking-wider">
+                      {tx("Notas de la Sesión", "Session Notes")}
+                    </span>
+                    {canEditNote && !isEditingNote && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNoteDraft(selectedSession.sessionNote || "");
+                          setIsEditingNote(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-neon/15 hover:bg-cyan-neon/25 border border-cyan-neon/35 text-cyan-neon text-[10.5px] font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer transition"
+                      >
+                        <Edit3 size={11} />
+                        <span>
+                          {selectedSession.sessionNote
+                            ? tx("Editar nota", "Edit note")
+                            : tx("Añadir nota", "Add note")}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {isEditingNote ? (
+                    <div className="flex flex-col gap-2">
+                      <textarea
+                        rows={3}
+                        value={noteDraft}
+                        onChange={(e) => setNoteDraft(e.target.value)}
+                        placeholder={tx(
+                          "Anota sensaciones, viento, ajustes de mira o técnica...",
+                          "Log feel, wind, sight adjustments, or form cues..."
+                        )}
+                        className="w-full bg-neutral-950 border border-cyan-neon/40 rounded-xl p-3 text-xs text-white outline-none resize-y leading-relaxed placeholder:text-white/40"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsEditingNote(false);
+                            setNoteDraft(selectedSession.sessionNote || "");
+                          }}
+                          disabled={isSavingNote}
+                          className="h-9 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-bold flex items-center gap-1 cursor-pointer transition"
+                        >
+                          <X size={12} />
+                          <span>{t("cancel")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveSessionNote}
+                          disabled={isSavingNote}
+                          className="h-9 px-3.5 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black text-xs font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer transition disabled:opacity-50"
+                        >
+                          <Check size={12} />
+                          <span>{isSavingNote ? t("loading") : t("save")}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : selectedSession.sessionNote ? (
+                    <p className="text-xs text-white leading-relaxed italic break-words">
+                      &ldquo;{selectedSession.sessionNote}&rdquo;
+                    </p>
+                  ) : (
+                    <p className="text-xs text-white/55">
+                      {tx("Sin notas registradas para esta sesión.", "No notes logged for this session.")}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Bottom spacer */}
             <div className="h-10" />

@@ -15,7 +15,10 @@ import { DIANA_PRESETS, getDianaPresetKey } from "../scoring/ScoringView";
 import { calculateDispersionStats, getExactTargetDimensions } from "@/lib/scoring/dispersionAnalytics";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import { getSpeechLocale, pickVoiceForLanguage } from "@/lib/i18n/regionalUtils";
+import { registerModalDismiss } from "@/lib/navigation/backNavigation";
 import { logger } from "@/lib/logger";
+
+const MATCHPLAY_RULES_SEEN_KEY = "archery101010_matchplay_rules_seen_v1";
 
 import { COUNTRIES } from "@/lib/countries";
 
@@ -115,8 +118,40 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
   const [reviewTab, setReviewTab] = useState<"PHOTO" | "TARGET">("PHOTO");
   const [endSummaryMsg, setEndSummaryMsg] = useState<string | null>(null);
 
-  // General overlays
-  const [showRules, setShowRules] = useState(!config.currentEnd);
+  // Friend duel detection (RIV-BOT-* and legacy RIV-1..5 are bots; all real UIDs & RIV-FRIEND-* are real online friends)
+  const isBotRival = /^RIV-(BOT-|\d+$)/i.test(config?.rival?.uid || "");
+  const isFriendDuel = !isBotRival;
+
+  // General overlays (persist rules seen in localStorage so it only auto-opens the first time)
+  const [showRules, setShowRules] = useState<boolean>(() => {
+    if (config.currentEnd) return false;
+    if (typeof window !== "undefined") {
+      try {
+        return window.localStorage.getItem(MATCHPLAY_RULES_SEEN_KEY) !== "1";
+      } catch {
+        return true;
+      }
+    }
+    return true;
+  });
+
+  const handleDismissRules = () => {
+    setShowRules(false);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(MATCHPLAY_RULES_SEEN_KEY, "1");
+      } catch {
+        // Ignore storage errors in private mode
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (showRules) {
+      return registerModalDismiss(handleDismissRules);
+    }
+  }, [showRules]);
+
   const [endSummary, setEndSummary] = useState<string | null>(null);
   const endSummaryRef = useRef<string | null>(null);
   const pendingRemoteNextEndRef = useRef<number | null>(null);
@@ -124,17 +159,14 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     endSummaryRef.current = endSummary;
   }, [endSummary]);
 
-  // Ready Check States
-  const [isReadyCheckActive, setIsReadyCheckActive] = useState<boolean>(true);
+  // Ready Check States (only active for online friend duels; skipped for Bot / Solo matches)
+  const [isReadyCheckActive, setIsReadyCheckActive] = useState<boolean>(isFriendDuel);
   const [isUserPresent, setIsUserPresent] = useState<boolean>(false);
   const [isRivalPresent, setIsRivalPresent] = useState<boolean>(false);
   const [isUserReady, setIsUserReady] = useState<boolean>(false);
   const [isRivalReady, setIsRivalReady] = useState<boolean>(false);
   const [readyCountdown, setReadyCountdown] = useState<number | null>(null);
 
-  // Friend duel connection/readiness simulator (RIV-BOT-* and legacy RIV-1..5 are bots; all real UIDs & RIV-FRIEND-* are real online friends)
-  const isBotRival = /^RIV-(BOT-|\d+$)/i.test(config?.rival?.uid || "");
-  const isFriendDuel = !isBotRival;
   const [isRivalConnected, setIsRivalConnected] = useState<boolean>(!isFriendDuel);
   const isRivalFirestoreConnectedRef = useRef<boolean>(!isFriendDuel);
   const rivalUidRef = useRef<string>(
@@ -2247,9 +2279,15 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     }
 
     setEndSummaryMsg(summaryMsg);
-    setUserPhoto(null);
-    setRivalPhoto(null);
-    setValidationPhase("UPLOAD");
+    if (isFriendDuel) {
+      setUserPhoto(null);
+      setRivalPhoto(null);
+      setValidationPhase("UPLOAD");
+    } else {
+      // Bot / Solo matches skip mandatory photo verification and advance smoothly to end summary
+      setValidationPhase("IDLE");
+      setEndSummary(summaryMsg);
+    }
   };
 
   // Simulate rival shoot-off arrow
@@ -2815,7 +2853,7 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     setIsRivalPresent(false);
     setIsUserReady(false);
     setIsRivalReady(false);
-    setIsReadyCheckActive(true);
+    setIsReadyCheckActive(isFriendDuel);
     if (isFriendDuel) {
       sendDataMessage({ type: "next-end", nextEnd: targetNextEnd });
       updateOurReadyState(false);
@@ -3026,8 +3064,16 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
           )}
         </div>
         
-        {/* Countdown timer placeholder */}
-        <div className="w-9 flex justify-end" />
+        {/* Reopen 1v1 Official Rules (?) button */}
+        <button
+          type="button"
+          onClick={() => setShowRules(true)}
+          aria-label={tx("Reglas Oficiales 1v1", "Official 1v1 Rules")}
+          title={tx("Reglas Oficiales 1v1", "Official 1v1 Rules")}
+          className="w-9 h-9 rounded-xl bg-[#0D1017] border border-white/[0.08] text-white hover:border-cyan-neon/40 hover:text-cyan-neon flex items-center justify-center cursor-pointer transition shrink-0"
+        >
+          <HelpCircle size={16} aria-hidden="true" />
+        </button>
       </div>
 
       {connectionBanner && (
@@ -3847,7 +3893,7 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
               onClick={() => handleScoreInput("M")}
               className="col-span-4 py-3.5 min-h-[44px] rounded-xl border border-white/10 bg-[#0D1017] text-white font-black text-xs flex items-center justify-center uppercase cursor-pointer hover:bg-neutral-800 hover:text-white active:scale-95 transition"
             >
-              Miss (M)
+              {tx("Fallo (M)", "Miss (M)")}
             </button>
           </div>
         </div>
@@ -3872,49 +3918,63 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
         </div>
       )}
 
-      {/* Target Zoom Lupa Hovering box */}
-      {lupaState.active && (
-        <div
-          className="fixed pointer-events-none z-[99999] border-2 border-yellow-gold/60 rounded-full overflow-hidden shadow-2xl bg-neutral-950"
-          style={{
-            left: lupaState.clientX - 65,
-            top: lupaState.clientY - 145,
-            width: "130px",
-            height: "130px"
-          }}
-        >
-          <svg
-            viewBox={`${lupaState.x - 12} ${lupaState.y - 12} 24 24`}
-            className="w-full h-full"
+      {/* Target Zoom Lupa Hovering box (clamped inside viewport bounds) */}
+      {lupaState.active && (() => {
+        const lupaSize = 130;
+        const vw = typeof window !== "undefined" ? window.innerWidth : 360;
+        const vh = typeof window !== "undefined" ? window.innerHeight : 640;
+        const clampedLeft = Math.max(
+          8,
+          Math.min(Math.max(8, vw - lupaSize - 8), lupaState.clientX - lupaSize / 2)
+        );
+        const preferredTop = lupaState.clientY - lupaSize - 15;
+        const clampedTop =
+          preferredTop < 8
+            ? Math.min(Math.max(8, vh - lupaSize - 8), lupaState.clientY + 24)
+            : Math.max(8, Math.min(Math.max(8, vh - lupaSize - 8), preferredTop));
+        return (
+          <div
+            className="fixed pointer-events-none z-[99999] border-2 border-yellow-gold/60 rounded-full overflow-hidden shadow-2xl bg-neutral-950"
+            style={{
+              left: clampedLeft,
+              top: clampedTop,
+              width: `${lupaSize}px`,
+              height: `${lupaSize}px`
+            }}
           >
-            {[...presetRings].sort((a, b) => b.r - a.r).map((ring, idx) => (
+            <svg
+              viewBox={`${lupaState.x - 12} ${lupaState.y - 12} 24 24`}
+              className="w-full h-full"
+            >
+              {[...presetRings].sort((a, b) => b.r - a.r).map((ring, idx) => (
+                <circle
+                  key={idx}
+                  cx="50"
+                  cy="50"
+                  r={ring.r}
+                  fill={ring.fill}
+                  stroke={ring.stroke}
+                  strokeWidth="0.2"
+                />
+              ))}
               <circle
-                key={idx}
-                cx="50"
-                cy="50"
-                r={ring.r}
-                fill={ring.fill}
-                stroke={ring.stroke}
-                strokeWidth="0.2"
+                cx={lupaState.x}
+                cy={lupaState.y}
+                r="0.5"
+                className="fill-cyan-neon stroke-white stroke-[0.1px]"
               />
-            ))}
-            <circle
-              cx={lupaState.x}
-              cy={lupaState.y}
-              r="0.5"
-              className="fill-cyan-neon stroke-white stroke-[0.1px]"
-            />
-            <line x1={lupaState.x - 2} y1={lupaState.y} x2={lupaState.x + 2} y2={lupaState.y} stroke="white" strokeWidth="0.1" />
-            <line x1={lupaState.x} y1={lupaState.y - 2} x2={lupaState.x} y2={lupaState.y + 2} stroke="white" strokeWidth="0.1" />
-          </svg>
-          <div className="absolute bottom-1.5 inset-x-0 text-[11.6px] font-black text-center text-yellow-gold drop-shadow-[0_1px_2px_rgba(0,0,0,1)] uppercase leading-none tabular-nums">
-            {lupaState.value}
+              <line x1={lupaState.x - 2} y1={lupaState.y} x2={lupaState.x + 2} y2={lupaState.y} stroke="white" strokeWidth="0.1" />
+              <line x1={lupaState.x} y1={lupaState.y - 2} x2={lupaState.x} y2={lupaState.y + 2} stroke="white" strokeWidth="0.1" />
+            </svg>
+            <div className="absolute bottom-1.5 inset-x-0 text-[11.6px] font-black text-center text-yellow-gold drop-shadow-[0_1px_2px_rgba(0,0,0,1)] uppercase leading-none tabular-nums">
+              {lupaState.value}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
-      {/* VoIP Floating Controller */}
-      {!duelFinished && (
+      {/* VoIP Floating Controller (Online Friend Duels only) */}
+      {!duelFinished && isFriendDuel && (
         <div className="fixed bottom-40 end-4 z-[80] flex flex-col items-end gap-2.5 pointer-events-auto">
           {/* Active Call UI badge/explanation */}
           <AnimatePresence>
@@ -4566,7 +4626,7 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
               </div>
 
               <button
-                onClick={() => setShowRules(false)}
+                onClick={handleDismissRules}
                 className="w-full h-11 mt-4 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center whitespace-nowrap cursor-pointer active:scale-95 transition"
               >
                 {tx("Comprendido y Listo", "Got It · Ready")}

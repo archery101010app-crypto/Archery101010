@@ -69,9 +69,24 @@ export default function CoachMacrocycleTab({
   sessions: externalSessions
 }: CoachMacrocycleTabProps) {
   const { language, t, tx } = useLanguage();
+  const isEs = language === "es";
   const isPro = isProActive(user);
   const canonicalClubId =
     user.clubId && user.clubId !== "CLB-DEMO" ? user.clubId : `CLB-${user.uid}`;
+
+  const formatBowLabel = (type?: string) => {
+    const raw =
+      type === "Recurve"
+        ? t("bowRecurve")
+        : type === "Compound"
+        ? t("bowCompound")
+        : type === "Barebow"
+        ? t("bowBarebow")
+        : type === "Traditional"
+        ? tx("Tradicional", "Traditional")
+        : type || "";
+    return isEs ? raw : raw.replace(/\s*\([^)]*\)/g, "").trim() || raw;
+  };
 
   const [macrocycles, setMacrocycles] = useState<Macrocycle[]>([]);
   const [selectedMacro, setSelectedMacro] = useState<Macrocycle | null>(null);
@@ -84,6 +99,7 @@ export default function CoachMacrocycleTab({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [step, setStep] = useState(1);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [step1Error, setStep1Error] = useState<string | null>(null);
 
   // Form Fields
   const [name, setName] = useState("");
@@ -390,6 +406,7 @@ export default function CoachMacrocycleTab({
     setAssignmentType("club");
     setAssignedAthleteIds([]);
     setGroupName("");
+    setStep1Error(null);
     setStep(1);
     setShowCreateModal(true);
   };
@@ -404,6 +421,7 @@ export default function CoachMacrocycleTab({
     setAssignmentType(macro.assignmentType);
     setAssignedAthleteIds(macro.assignedAthleteIds);
     setGroupName(macro.groupName || "");
+    setStep1Error(null);
     setStep(1);
     setShowCreateModal(true);
   };
@@ -462,7 +480,16 @@ export default function CoachMacrocycleTab({
   };
 
   const handleSaveMacrocycle = async () => {
-    if (!name.trim()) return;
+    if (!name.trim()) {
+      setStep1Error(
+        tx(
+          "Ingresa un nombre para el plan antes de guardar.",
+          "Please enter a plan name before saving."
+        )
+      );
+      setStep(1);
+      return;
+    }
 
     const id = editingId || generateResilientId("MAC");
     const nowStr = new Date().toISOString();
@@ -1078,7 +1105,7 @@ export default function CoachMacrocycleTab({
                                   {athlete.fullName}
                                 </span>
                                 <span className="text-[10.5px] text-white uppercase block break-words leading-tight">
-                                  {athlete.bowConfig?.type || ""}
+                                  {formatBowLabel(athlete.bowConfig?.type)}
                                 </span>
                               </div>
                             </div>
@@ -1157,9 +1184,23 @@ export default function CoachMacrocycleTab({
                       type="text"
                       placeholder={tx("Ej. Plan de Temporada", "e.g. Season Plan")}
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      className="bg-neutral-900 border border-white/10 rounded-xl px-3 py-2 text-white text-xs outline-none focus:border-cyan-neon min-w-0 w-full"
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (step1Error && e.target.value.trim()) {
+                          setStep1Error(null);
+                        }
+                      }}
+                      className={`bg-neutral-900 border rounded-xl px-3 py-2 text-white text-xs outline-none min-w-0 w-full transition ${
+                        step1Error
+                          ? "border-yellow-gold focus:border-yellow-gold"
+                          : "border-white/10 focus:border-cyan-neon"
+                      }`}
                     />
+                    {step1Error && (
+                      <span className="text-[11px] text-yellow-gold font-bold mt-0.5 leading-snug">
+                        {step1Error}
+                      </span>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
@@ -1599,7 +1640,19 @@ export default function CoachMacrocycleTab({
                 {step < 4 ? (
                   <button
                     type="button"
-                    onClick={() => setStep(step + 1)}
+                    onClick={() => {
+                      if (step === 1 && !name.trim()) {
+                        setStep1Error(
+                          tx(
+                            "Escribe un nombre para el plan antes de continuar.",
+                            "Please enter a plan name before continuing."
+                          )
+                        );
+                        return;
+                      }
+                      setStep1Error(null);
+                      setStep(step + 1);
+                    }}
                     className="flex-1 py-2.5 rounded-2xl bg-cyan-neon text-black font-black text-xs uppercase flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <span>{t("next")}</span>
@@ -1811,7 +1864,7 @@ export default function CoachMacrocycleTab({
                                 >
                                   <span className="text-xs font-bold break-words leading-tight min-w-0 flex-1">
                                     {ath.fullName || ath.email} ·{" "}
-                                    {ath.bowConfig?.type || t("roleAthlete")}
+                                    {formatBowLabel(ath.bowConfig?.type) || t("roleAthlete")}
                                   </span>
                                   <div
                                     className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
