@@ -2519,14 +2519,25 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       "Garmin CIQ must skip custom bitmap font heap loads on 96KB low-RAM devices and self-recover mLinkReqInFlight after 10s"
     );
 
-    // Inspect all 87 compiled .prg binaries inside public/Archery101010.iq
+    // Inspect all 87 compiled .prg binaries inside public/Archery101010.iq (7z on Linux/macOS, bsdtar on Windows)
     const iqPath = path.resolve(process.cwd(), "public/Archery101010.iq");
     const appDataDir = process.env.APPDATA || "";
     const devRoot = appDataDir ? path.join(appDataDir, "Garmin", "ConnectIQ", "Devices") : "";
     const unpackDir = path.join(os.tmpdir(), `archery_iq_audit_${process.pid}`);
     fs.mkdirSync(unpackDir, { recursive: true });
     try {
-      execFileSync("tar", ["-xf", iqPath, "-C", unpackDir], { stdio: "pipe" });
+      let unpacked = false;
+      try {
+        execFileSync("7z", ["x", iqPath, `-o${unpackDir}`, "-y"], { stdio: "pipe" });
+        unpacked = true;
+      } catch {
+        if (process.platform === "win32") {
+          execFileSync("tar", ["-xf", iqPath, "-C", unpackDir], { stdio: "pipe" });
+          unpacked = true;
+        }
+      }
+      assert.equal(unpacked, true, "Must unpack public/Archery101010.iq via 7z or Windows bsdtar");
+
       const partToDevice = new Map<string, { id: string; mem: number; ciqMajor: number }>();
       if (devRoot && fs.existsSync(devRoot)) {
         for (const d of fs.readdirSync(devRoot)) {
@@ -2544,8 +2555,16 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
         }
       }
 
+      const instinct96KbParts = new Set([
+        "006-B3888-00",
+        "006-B4071-00",
+        "006-B4091-00",
+        "006-B3889-00",
+        "006-B4394-00"
+      ]);
       const entries = fs.readdirSync(unpackDir, { withFileTypes: true }).filter((e) => e.isDirectory());
-      assert.ok(entries.length >= 80, `Expected >= 80 device partNumbers in Archery101010.iq, found ${entries.length}`);
+      assert.equal(entries.length, 87, `Expected all 87 device partNumbers in Archery101010.iq, found ${entries.length}`);
+      let ciq5PlusCount = 0;
       for (const dir of entries) {
         const prgPath = path.join(unpackDir, dir.name, "Archery101010.prg");
         assert.ok(fs.existsSync(prgPath), `Missing Archery101010.prg in ${dir.name}`);
@@ -2571,6 +2590,14 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
           }
           off += 8 + secLen;
         }
+        const maxAllowedStatic = instinct96KbParts.has(dir.name) ? 98304 - 7000 : 95000;
+        assert.ok(
+          codeLen > 20000 && staticLoad <= maxAllowedStatic,
+          `Unexpected section size in ${dir.name}: code=${codeLen}, static=${staticLoad}, maxAllowed=${maxAllowedStatic}`
+        );
+        if (codeLen < 65536 && maxExcPc < 65536) {
+          ciq5PlusCount++;
+        }
         const meta = partToDevice.get(dir.name);
         if (meta && meta.ciqMajor >= 5) {
           assert.ok(
@@ -2585,6 +2612,7 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
           );
         }
       }
+      assert.ok(ciq5PlusCount >= 58, `All 58 CIQ 5+/6+ partNumbers must stay < 64KB CODE & maxExcPc (found ${ciq5PlusCount})`);
     } finally {
       fs.rmSync(unpackDir, { recursive: true, force: true });
     }
@@ -2632,7 +2660,7 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
         watchOsSrc.includes("isPollingCloud") &&
         watchOsSrc.includes("latestMutatingCloudCmdId") &&
         watchOsSrc.includes("if prevAnalysis != fsAnalysis || prevAuto != fsAuto") &&
-        watchOsSrc.includes('Button(vm.tr("Vincular Código", "Link Code")) {\n                vm.screenIndex = 0\n            }'),
+        /Button\(vm\.tr\("Vincular Código",\s*"Link Code"\)\)\s*\{\s*vm\.screenIndex\s*=\s*0\s*\}/.test(watchOsSrc),
       "watchOS app must support 3-digit watch_link_requests pairing, avoid DispatchQueue.main.sync deadlocks, serialize cloud polls with cmdId protection, sync sensors on fsAuto toggle, and route Link Code CTA to screen 0"
     );
 
