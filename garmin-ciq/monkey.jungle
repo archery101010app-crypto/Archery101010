@@ -1,7 +1,15 @@
 project.manifest = manifest.xml
+base.excludeAnnotations = monoOnly
 instinct2.resourcePath = $(instinct2.resourcePath);resources-mono
+instinct2.excludeAnnotations = colorOnly;touchOnly
 instinct2s.resourcePath = $(instinct2s.resourcePath);resources-mono-compact
+instinct2s.excludeAnnotations = colorOnly;touchOnly
 instinct2x.resourcePath = $(instinct2x.resourcePath);resources-mono
+instinct2x.excludeAnnotations = colorOnly;touchOnly
+fr55.excludeAnnotations = monoOnly;touchOnly
+fr245.excludeAnnotations = monoOnly;touchOnly
+fr645.excludeAnnotations = monoOnly;touchOnly
+fr935.excludeAnnotations = monoOnly;touchOnly
 vivoactive4s.resourcePath = $(vivoactive4s.resourcePath);resources-icon-30
 vivoactive4.resourcePath = $(vivoactive4.resourcePath);resources-icon-35
 fr70.resourcePath = $(fr70.resourcePath);resources-icon-54

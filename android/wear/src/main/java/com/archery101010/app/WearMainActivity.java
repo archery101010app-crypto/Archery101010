@@ -836,7 +836,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     private int distanceMeters = 18;
     private float drawWeightLbs = 38f;
 
-    // 3-Digit Cloud Pairing -> 256-Bit Session Token Handshake state
+    // 3-Digit Cloud Pairing -> 256-Bit Session Token Handshake state (Smart-TV Reverse Link + Legacy Fallback)
     private final int[] pairingDigits = new int[]{1, 0, 0};
     private boolean hasPairingCode = false;
     private String pairingCode = "";
@@ -847,11 +847,37 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     private boolean isEditingCode = false;
     private int editDigitPos = 0;
     private volatile boolean isCloudSynced = false;
+    private volatile boolean linkRequestPublished = false;
+    private volatile long linkRequestPublishedAtMs = 0L;
+    private volatile boolean userEditedPairingCode = false;
     // "" | LINKING | SYNCED | EXPIRED_OR_INVALID | NOT_FOUND | NO_NET
     private volatile String cloudLinkStatus = "";
     private final ExecutorService cloudExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean cloudPollInFlight = new AtomicBoolean(false);
     private final AtomicBoolean cloudHeartbeatInFlight = new AtomicBoolean(false);
+
+    private void generateFreshWearLinkCode() {
+        int curVal = 0;
+        try {
+            if (pairingCode != null && pairingCode.matches("^[0-9]{3}$")) {
+                curVal = Integer.parseInt(pairingCode);
+            }
+        } catch (Exception ignored) {}
+        int nextVal = 100 + new java.security.SecureRandom().nextInt(900);
+        if (nextVal == curVal) {
+            nextVal = 100 + ((nextVal - 99) % 900);
+        }
+        String fresh = String.format(Locale.US, "%03d", nextVal);
+        pairingCode = fresh;
+        hasPairingCode = true;
+        parsePairingDigitsFromString(fresh);
+        linkRequestPublished = false;
+        linkRequestPublishedAtMs = 0L;
+        userEditedPairingCode = false;
+        if (isTerminalCloudErrorStatus()) {
+            cloudLinkStatus = "";
+        }
+    }
 
     private boolean isValidSessionTokenFormat(String token) {
         return token != null && token.matches("^[A-Za-z0-9_-]{32,64}$");
@@ -947,6 +973,9 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         if (analysisMode && !wearDataLayerRecent) {
             return 2_500L;
         }
+        if (screenIndex == 0 && !isCloudSynced && !isValidSessionTokenFormat(cloudSessionToken) && !wearDataLayerRecent) {
+            return 2_500L;
+        }
         if (idleMs < 90_000L) {
             return wearDataLayerRecent ? 20_000L : 5_000L;
         } else if (idleMs < 300_000L) {
@@ -957,6 +986,9 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
 
     private long getAdaptiveHeartbeatDelayMs(long now) {
         if (analysisMode) {
+            return 2_500L;
+        }
+        if (screenIndex == 0 && !isCloudSynced && !isValidSessionTokenFormat(cloudSessionToken) && !isDirectBluetoothPhoneLinkLive()) {
             return 2_500L;
         }
         long idleMs = Math.max(0L, now - lastActivityMs);
@@ -1448,6 +1480,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         String savedToken = prefs.getString("cloudSessionToken", "");
         if (hasPairingCode && isValidSessionTokenFormat(savedToken)) {
             cloudSessionToken = savedToken;
+        } else if (!hasPairingCode) {
+            generateFreshWearLinkCode();
+            prefs.edit()
+                .putString("pairingCode", pairingCode)
+                .putString("cloudPairingCode", pairingCode)
+                .apply();
         }
         try {
             String rawQueue = prefs.getString("pendingCloudCommandsJson", "[]");
@@ -1513,8 +1551,18 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             }, 450L);
         }
         if (hasPairingCode && pairingCode.length() == 3) {
-            pollFirestoreCloud();
-            flushPendingCloudCommandsAsync();
+            if (isValidSessionTokenFormat(cloudSessionToken)) {
+                pollFirestoreCloud();
+                flushPendingCloudCommandsAsync();
+            } else {
+                // Brief 1.2s grace window so direct Bluetooth phone connection suppresses redundant proxy HTTPS traffic
+                heartbeatHandler.postDelayed(() -> {
+                    if (!isFinishing() && canSyncWithCloudNow()) {
+                        pollFirestoreCloud();
+                        flushPendingCloudCommandsAsync();
+                    }
+                }, 1200L);
+            }
         }
     }
 
@@ -1893,6 +1941,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     && !incomingSessionToken.equals(cloudSessionToken)
                     && !incomingSessionToken.equals(lastRejectedSessionToken)) {
                 cloudSessionToken = incomingSessionToken;
+                linkRequestPublished = false;
+                userEditedPairingCode = false;
                 isCloudSynced = true;
                 cloudLinkStatus = "SYNCED";
                 saveState();
@@ -2221,13 +2271,34 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         int cur = pairingDigits[editDigitPos];
         pairingDigits[editDigitPos] = (cur + delta + 10) % 10;
         isEditingCode = true;
+        userEditedPairingCode = true;
         syncBackNavigationCallback();
         markUserActivity(true);
         triggerHaptic(20);
         if (canvasView != null) canvasView.invalidate();
     }
 
+    private void regenerateWearLinkCodeInteractive() {
+        clearCloudSessionToken();
+        generateFreshWearLinkCode();
+        isEditingCode = false;
+        isCloudSynced = false;
+        cloudLinkStatus = "LINKING";
+        lastRemoteCloudSig = "";
+        lastCloudHeartbeatTouchMs = 0L;
+        syncBackNavigationCallback();
+        markUserActivity(true);
+        saveState();
+        triggerHaptic(40);
+        pollFirestoreCloud();
+        if (canvasView != null) canvasView.invalidate();
+    }
+
     private void commitPairingDigits() {
+        if (!isEditingCode && !isCloudSynced && linkRequestPublished && !isDirectBluetoothPhoneLinkLive()) {
+            regenerateWearLinkCodeInteractive();
+            return;
+        }
         StringBuilder sb = new StringBuilder(3);
         for (int i = 0; i < 3; i++) {
             sb.append(pairingDigits[i]);
@@ -2236,6 +2307,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         lastRejectedSessionToken = "";
         if (!nextCode.equals(pairingCode) || isTerminalCloudErrorStatus()) {
             clearCloudSessionToken();
+            linkRequestPublished = false;
         }
         pairingCode = nextCode;
         hasPairingCode = true;
@@ -2356,8 +2428,119 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         }
     }
 
+    private boolean publishWearLinkRequestBlocking(final String targetCode) {
+        if (targetCode == null || !targetCode.matches("^[0-9]{3}$")) return false;
+        String activeCode = targetCode;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                long nowMs = System.currentTimeMillis();
+                JSONObject fields = new JSONObject();
+                fields.put("code", new JSONObject().put("stringValue", activeCode));
+                fields.put("watchDeviceId", new JSONObject().put("stringValue", watchDeviceId));
+                fields.put("watchSource", new JSONObject().put("stringValue", "WEAR_OS"));
+                fields.put("status", new JSONObject().put("stringValue", "PENDING"));
+                fields.put("sessionToken", new JSONObject().put("stringValue", ""));
+                fields.put("ownerHash", new JSONObject().put("stringValue", ""));
+                fields.put("createdAt", new JSONObject().put("integerValue", String.valueOf(nowMs)));
+                fields.put("updatedAt", new JSONObject().put("integerValue", String.valueOf(nowMs)));
+                fields.put("expiresAt", new JSONObject().put("integerValue", String.valueOf(nowMs + 840_000L)));
+
+                JSONObject updateDoc = new JSONObject();
+                updateDoc.put(
+                    "name",
+                    "projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" + activeCode
+                );
+                updateDoc.put("fields", fields);
+                JSONObject writeEntry = new JSONObject().put("update", updateDoc);
+                JSONObject commitBody = new JSONObject().put("writes", new JSONArray().put(writeEntry));
+
+                conn = (HttpURLConnection) new URL(
+                    "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit"
+                ).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setConnectTimeout(5500);
+                conn.setReadTimeout(5500);
+                conn.setDoOutput(true);
+                byte[] payloadBytes = commitBody.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payloadBytes);
+                }
+                int rc = conn.getResponseCode();
+                if (rc >= 200 && rc < 300) {
+                    final String publishedCode = activeCode;
+                    linkRequestPublished = true;
+                    linkRequestPublishedAtMs = nowMs;
+                    if ("NO_NET".equals(cloudLinkStatus) || "LINKING".equals(cloudLinkStatus)) {
+                        cloudLinkStatus = "";
+                    }
+                    runOnUiThread(() -> {
+                        if (!publishedCode.equals(pairingCode)) {
+                            pairingCode = publishedCode;
+                            hasPairingCode = true;
+                            parsePairingDigitsFromString(publishedCode);
+                            saveState();
+                        }
+                        if (canvasView != null) canvasView.invalidate();
+                    });
+                    return true;
+                }
+                if (rc == 403 && !userEditedPairingCode) {
+                    int nextVal = 100 + new java.security.SecureRandom().nextInt(900);
+                    activeCode = String.format(Locale.US, "%03d", nextVal);
+                    continue;
+                }
+                return false;
+            } catch (Exception e) {
+                return false;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return false;
+    }
+
+    private void scrubClaimedWearLinkRequestBlocking(final String claimedCode) {
+        if (claimedCode == null || !claimedCode.matches("^[0-9]{3}$")) return;
+        HttpURLConnection conn = null;
+        try {
+            long nowMs = System.currentTimeMillis();
+            JSONObject claimFields = new JSONObject();
+            claimFields.put("status", new JSONObject().put("stringValue", "CLAIMED"));
+            claimFields.put("sessionToken", new JSONObject().put("stringValue", ""));
+            claimFields.put("updatedAt", new JSONObject().put("integerValue", String.valueOf(nowMs)));
+
+            String scrubUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/"
+                    + claimedCode
+                    + "?updateMask.fieldPaths=status"
+                    + "&updateMask.fieldPaths=sessionToken"
+                    + "&updateMask.fieldPaths=updatedAt"
+                    + "&currentDocument.exists=true";
+            conn = (HttpURLConnection) new URL(scrubUrl).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setDoOutput(true);
+            byte[] body = new JSONObject().put("fields", claimFields).toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body);
+            }
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     /**
-     * Spark-safe single-use 6-digit watch_pairings -> 256-bit watch_sessions token handshake.
+     * Dual-compatible 3-digit Cloud Pairing -> 256-bit watch_sessions token handshake:
+     *  1. Smart-TV reverse pairing via watch_link_requests/{code} (watch displays 3 digits, phone approves)
+     *  2. Direct legacy fallback via watch_pairings/{code} when digits were manually entered on watch
      * Runs strictly on single-threaded cloudExecutor.
      */
     private String ensureCloudSessionTokenBlocking(final String code) {
@@ -2375,6 +2558,91 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             saveState();
         }
 
+        long nowCheckMs = System.currentTimeMillis();
+        if (!userEditedPairingCode
+                && (!linkRequestPublished || (nowCheckMs - linkRequestPublishedAtMs) >= 780_000L)) {
+            if (!publishWearLinkRequestBlocking(code)) {
+                isCloudSynced = false;
+                cloudLinkStatus = "NO_NET";
+                runOnUiThread(() -> { if (canvasView != null) canvasView.invalidate(); });
+                return "";
+            }
+        }
+
+        // 1. Poll watch_link_requests/{pairingCode} for phone approval (APPROVED + 256-bit sessionToken)
+        String activeCode = pairingCode != null && pairingCode.matches("^[0-9]{3}$") ? pairingCode : code;
+        HttpURLConnection reqConn = null;
+        try {
+            String reqUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" + activeCode;
+            reqConn = (HttpURLConnection) new URL(reqUrl).openConnection();
+            reqConn.setRequestMethod("GET");
+            reqConn.setUseCaches(false);
+            reqConn.setRequestProperty("Cache-Control", "no-cache");
+            reqConn.setConnectTimeout(5000);
+            reqConn.setReadTimeout(5000);
+            int reqRc = reqConn.getResponseCode();
+            if (reqRc == 200) {
+                StringBuilder reqSb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(reqConn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) reqSb.append(line);
+                }
+                JSONObject reqDoc = new JSONObject(reqSb.toString());
+                JSONObject rFields = reqDoc.optJSONObject("fields");
+                if (rFields != null) {
+                    String reqStatus = rFields.optJSONObject("status") != null
+                            ? rFields.optJSONObject("status").optString("stringValue", "")
+                            : "";
+                    String approvedTok = rFields.optJSONObject("sessionToken") != null
+                            ? rFields.optJSONObject("sessionToken").optString("stringValue", "").trim()
+                            : "";
+                    if ("APPROVED".equals(reqStatus) && isValidSessionTokenFormat(approvedTok)) {
+                        linkRequestPublished = false;
+                        userEditedPairingCode = false;
+                        persistCloudSessionToken(approvedTok);
+                        scrubClaimedWearLinkRequestBlocking(activeCode);
+                        isCloudSynced = true;
+                        cloudLinkStatus = "SYNCED";
+                        runOnUiThread(() -> {
+                            if (screenIndex == 0 && !isEditingCode) {
+                                screenIndex = 1;
+                                syncBackNavigationCallback();
+                            }
+                            triggerDoubleHaptic();
+                            if (canvasView != null) canvasView.invalidate();
+                        });
+                        return approvedTok;
+                    }
+                    if ("PENDING".equals(reqStatus) && !userEditedPairingCode) {
+                        linkRequestPublished = true;
+                        if ("NO_NET".equals(cloudLinkStatus) || "LINKING".equals(cloudLinkStatus)) {
+                            cloudLinkStatus = "";
+                            runOnUiThread(() -> { if (canvasView != null) canvasView.invalidate(); });
+                        }
+                        return "";
+                    }
+                }
+            } else if ((reqRc == 404 || reqRc == 403) && !userEditedPairingCode) {
+                linkRequestPublished = false;
+                publishWearLinkRequestBlocking(activeCode);
+                return "";
+            }
+        } catch (Exception ignored) {
+            if (!userEditedPairingCode) {
+                isCloudSynced = false;
+                cloudLinkStatus = "NO_NET";
+                runOnUiThread(() -> { if (canvasView != null) canvasView.invalidate(); });
+                return "";
+            }
+        } finally {
+            if (reqConn != null) reqConn.disconnect();
+        }
+
+        if (!userEditedPairingCode) {
+            return "";
+        }
+
+        // 2. Fallback for manually edited 3-digit codes: check watch_pairings/{code}, else publish watch_link_requests/{code}
         HttpURLConnection getConn = null;
         HttpURLConnection patchConn = null;
         try {
@@ -2387,6 +2655,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             getConn.setReadTimeout(5500);
 
             int getRc = getConn.getResponseCode();
+            if (getRc == 404) {
+                if (publishWearLinkRequestBlocking(code)) {
+                    userEditedPairingCode = false;
+                    return "";
+                }
+            }
             if (getRc == 404 || getRc == 403 || getRc == 401) {
                 clearCloudSessionToken();
                 isCloudSynced = false;
@@ -4812,7 +5086,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             lastAimSec = aimSec;
             lastSwayCm = swayCm;
             lastStabilityPct = stabPct;
-            lastShotHrBpm = (syncedHeartRateBpm >= 30 && syncedHeartRateBpm <= 245) ? syncedHeartRateBpm : 0;
+            int activeShotHr = isLocalHeartRateFresh() ? localSensorHrBpm : syncedHeartRateBpm;
+            lastShotHrBpm = (activeShotHr >= 30 && activeShotHr <= 245) ? activeShotHr : 0;
             lastPrepX = pX;
             lastPrepY = pY;
             lastAimX = aX;
@@ -5302,7 +5577,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     return;
                 }
                 if (btnRightSecondary.contains(x, y)) {
-                    if (!currentEndArrows.isEmpty()) {
+                    if (currentEndArrows.size() >= syncedArrowsPerEnd && currentEnd < syncedEndsCount) {
                         markUserActivity(true);
                         currentEndArrows.clear();
                         currentEnd = Math.min(syncedEndsCount, currentEnd + 1);
@@ -5311,8 +5586,22 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                         saveState();
                         sendToPhone("{\"type\":\"NEXT_END\"}");
                         invalidate();
+                    } else if (currentEndArrows.size() < syncedArrowsPerEnd) {
+                        markUserActivity(false);
+                        triggerHaptic(20);
+                        android.widget.Toast.makeText(
+                            WearMainActivity.this,
+                            tr("Completa " + syncedArrowsPerEnd + " flechas", "Complete " + syncedArrowsPerEnd + " arrows"),
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show();
                     } else {
                         markUserActivity(false);
+                        triggerDoubleHaptic();
+                        android.widget.Toast.makeText(
+                            WearMainActivity.this,
+                            tr("Última tanda · Guarda en Resumen", "Final end · Save in Summary"),
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show();
                     }
                     return;
                 }
@@ -6510,6 +6799,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 useYellowPill = true;
             } else if (isCloudSynced) {
                 headerPill = tr("VINCULADO ✓", "SYNCED ✓");
+            } else if (linkRequestPublished) {
+                headerPill = tr("INGRESA EN CELULAR", "ENTER ON PHONE");
             } else {
                 headerPill = tr("CÓDIGO NUBE", "CLOUD CODE");
             }
@@ -6657,6 +6948,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                 saveCta = tr("VINCULADO ✓", "SYNCED ✓");
             } else if (isErrorState) {
                 saveCta = tr("REINTENTAR", "RETRY");
+            } else if (linkRequestPublished) {
+                saveCta = tr("NUEVO CÓDIGO", "NEW CODE");
             } else {
                 saveCta = tr("VINCULAR", "LINK CODE");
             }

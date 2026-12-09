@@ -376,8 +376,8 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
         let isEs = (Locale.current.languageCode ?? "es").lowercased().hasPrefix("es")
         let title = isEs ? "Instalar en tu Reloj" : "Install on Your Watch"
         let message = isEs
-            ? "Abre la aplicación Reloj en tu teléfono, desplázate hasta ARCHERY 101010 en Apps Disponibles y pulsa Instalar. También puedes vincular al instante con el código de 6 dígitos."
-            : "Open the Watch companion app on your phone, scroll to ARCHERY 101010 under Available Apps, and tap Install. You can also link instantly using the 6-digit code."
+            ? "Abre la aplicación Reloj en tu teléfono, desplázate hasta ARCHERY 101010 en Apps Disponibles y pulsa Instalar. También puedes vincular al instante con el código de 3 dígitos."
+            : "Open the Watch companion app on your phone, scroll to ARCHERY 101010 under Available Apps, and tap Install. You can also link instantly using the 3-digit code."
         let okTitle = isEs ? "Entendido" : "Got it"
 
         guard let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,

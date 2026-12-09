@@ -116,7 +116,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     @Published var showFinishConfirmation: Bool = false
     @Published var showUnlinkedSaveWarning: Bool = false
 
-    // 3-Digit -> 256-Bit Cloud Sync state
+    // 3-Digit -> 256-Bit Cloud Sync state (Smart-TV Reverse Link + Legacy Fallback)
     @Published var pairingDigits: [Int] = [1, 0, 0]
     @Published var hasPairingCode: Bool = false
     @Published var pairingCode: String = ""
@@ -125,6 +125,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     @Published var editDigitPos: Int = 0
     @Published var isCloudSynced: Bool = false
     @Published var isClaimingPairing: Bool = false
+    @Published var linkRequestPublished: Bool = false
     @Published var cloudStatusMessage: String = ""
     @Published var pendingQueueCount: Int = 0
 
@@ -181,6 +182,11 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     private(set) var watchDeviceId: String = ""
     private var pendingCloudCmdQueue: [QueuedCloudWatchCommand] = []
     private var isSendingCloudCmd: Bool = false
+    private var isPollingCloud: Bool = false
+    private var pollInFlightStartedMs: Int64 = 0
+    private var latestMutatingCloudCmdId: String = ""
+    private var linkRequestPublishedAtMs: Int64 = 0
+    private var userEditedPairingCode: Bool = false
     private var pairingTerminalError: Bool = false
 
     private lazy var cloudUrlSession: URLSession = {
@@ -311,7 +317,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
         currentSessionId = defaults.string(forKey: "currentSessionId") ?? ""
 
-        // 4. Persisted 6-digit pairingCode & 256-bit cloudSessionToken
+        // 4. Persisted 3-digit pairingCode & 256-bit cloudSessionToken
         if let savedCode = defaults.string(forKey: pairingCodePrefsKey), Self.isValidPairingCode(savedCode) {
             pairingCode = savedCode
             hasPairingCode = true
@@ -319,6 +325,9 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         }
         if let savedToken = defaults.string(forKey: sessionTokenPrefsKey), Self.isValidSessionToken(savedToken) {
             cloudSessionToken = savedToken
+        } else if !hasPairingCode {
+            generateFreshWatchLinkCode()
+            defaults.set(pairingCode, forKey: pairingCodePrefsKey)
         }
 
         if WCSession.isSupported() {
@@ -335,10 +344,16 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
         if hasPairingCode {
             if !cloudSessionToken.isEmpty {
-                pollFirestoreCloud()
                 processPendingCloudCmdQueue()
+                pollFirestoreCloud()
             } else {
-                claimPairingTokenIfNeeded()
+                // Brief 1.2s WCSession grace window so iPhone companion pushes sessionToken before standalone cloud link publishes
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                    guard let self = self else { return }
+                    if self.cloudSessionToken.isEmpty && !self.isPhoneConnected {
+                        self.claimPairingTokenIfNeeded()
+                    }
+                }
             }
         }
         startCloudPollingTimer()
@@ -628,7 +643,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         if Thread.isMainThread {
             applyCrownSign()
         } else {
-            DispatchQueue.main.sync(execute: applyCrownSign)
+            DispatchQueue.main.async(execute: applyCrownSign)
         }
     }
 
@@ -1250,18 +1265,53 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         }
     }
 
+    func generateFreshWatchLinkCode() {
+        let curVal = Int(pairingCode) ?? 0
+        var nextVal = Int.random(in: 100...999)
+        if nextVal == curVal {
+            nextVal = 100 + ((nextVal - 99) % 900)
+        }
+        let fresh = String(format: "%03d", nextVal)
+        pairingCode = fresh
+        hasPairingCode = true
+        parsePairingDigits(fresh)
+        linkRequestPublished = false
+        linkRequestPublishedAtMs = 0
+        userEditedPairingCode = false
+        pairingTerminalError = false
+        cloudStatusMessage = ""
+    }
+
     func adjustSelectedCodeDigit(delta: Int) {
         guard delta != 0 else { return }
         let step = delta > 0 ? 1 : -1
         let cur = pairingDigits[editDigitPos]
         pairingDigits[editDigitPos] = (cur + step + 10) % 10
         isEditingCode = true
+        userEditedPairingCode = true
         cloudStatusMessage = ""
         markUserActivity(isWriteAction: true)
         WKInterfaceDevice.current().play(.click)
     }
 
+    func regenerateWatchLinkCodeInteractive() {
+        clearCloudSessionToken()
+        generateFreshWatchLinkCode()
+        isEditingCode = false
+        isCloudSynced = false
+        lastRemoteStateSig = ""
+        UserDefaults.standard.set(pairingCode, forKey: pairingCodePrefsKey)
+        markUserActivity(isWriteAction: true)
+        WKInterfaceDevice.current().play(.click)
+        publishWatchLinkRequest(targetCode: pairingCode, retriesLeft: 3)
+        scheduleNextCloudPoll()
+    }
+
     func commitPairingDigits() {
+        if !isEditingCode && !isCloudSynced && linkRequestPublished && cloudSessionToken.isEmpty {
+            regenerateWatchLinkCodeInteractive()
+            return
+        }
         let built = pairingDigits.map { String($0) }.joined()
         guard Self.isValidPairingCode(built) else {
             cloudStatusMessage = tr("CÓDIGO INVÁLIDO", "INVALID CODE")
@@ -1276,6 +1326,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         lastRemoteStateSig = ""
         if codeChanged {
             clearCloudSessionToken()
+            linkRequestPublished = false
         }
         markUserActivity(isWriteAction: true)
         UserDefaults.standard.set(built, forKey: pairingCodePrefsKey)
@@ -1284,22 +1335,24 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         if cloudSessionToken.isEmpty {
             claimPairingTokenIfNeeded()
         } else {
-            pollFirestoreCloud()
             enqueueCloudWatchCommand(eventType: "SYNC_TELEMETRY_FROM_WATCH", extraValue: nil)
+            pollFirestoreCloud()
         }
         scheduleNextCloudPoll()
     }
 
     func unlinkCloudSession() {
-        hasPairingCode = false
-        pairingCode = ""
         isEditingCode = false
         pairingTerminalError = false
         isCloudSynced = false
         cloudStatusMessage = ""
         clearCloudSessionToken()
-        UserDefaults.standard.removeObject(forKey: pairingCodePrefsKey)
+        generateFreshWatchLinkCode()
+        UserDefaults.standard.set(pairingCode, forKey: pairingCodePrefsKey)
         WKInterfaceDevice.current().play(.click)
+        if !isPhoneConnected {
+            publishWatchLinkRequest(targetCode: pairingCode, retriesLeft: 3)
+        }
     }
 
     private func saveCloudSessionToken(_ token: String) {
@@ -1314,6 +1367,96 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         UserDefaults.standard.removeObject(forKey: sessionTokenPrefsKey)
     }
 
+    func publishWatchLinkRequest(targetCode: String, retriesLeft: Int = 3) {
+        guard Self.isValidPairingCode(targetCode),
+              cloudSessionToken.isEmpty,
+              !isClaimingPairing else { return }
+        guard let commitUrl = URL(string: "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit") else {
+            return
+        }
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let reqFields: [String: Any] = [
+            "code": ["stringValue": targetCode],
+            "watchDeviceId": ["stringValue": watchDeviceId],
+            "watchSource": ["stringValue": "WATCHOS"],
+            "status": ["stringValue": "PENDING"],
+            "sessionToken": ["stringValue": ""],
+            "ownerHash": ["stringValue": ""],
+            "createdAt": ["integerValue": "\(nowMs)"],
+            "updatedAt": ["integerValue": "\(nowMs)"],
+            "expiresAt": ["integerValue": "\(nowMs + 840_000)"]
+        ]
+        let commitPayload: [String: Any] = [
+            "writes": [
+                [
+                    "update": [
+                        "name": "projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/\(targetCode)",
+                        "fields": reqFields
+                    ]
+                ]
+            ]
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: commitPayload) else { return }
+
+        isClaimingPairing = true
+        var req = URLRequest(url: commitUrl)
+        req.httpMethod = "POST"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        cloudUrlSession.dataTask(with: req) { [weak self] _, resp, err in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isClaimingPairing = false
+                guard let http = resp as? HTTPURLResponse else {
+                    if err != nil {
+                        self.cloudStatusMessage = self.tr("SIN CONEXIÓN", "OFFLINE")
+                    }
+                    return
+                }
+                if (200..<300).contains(http.statusCode) {
+                    if targetCode != self.pairingCode {
+                        self.pairingCode = targetCode
+                        self.hasPairingCode = true
+                        self.parsePairingDigits(targetCode)
+                        UserDefaults.standard.set(targetCode, forKey: self.pairingCodePrefsKey)
+                    }
+                    self.linkRequestPublished = true
+                    self.linkRequestPublishedAtMs = nowMs
+                    self.pairingTerminalError = false
+                    self.cloudStatusMessage = ""
+                } else if http.statusCode == 403 && retriesLeft > 0 && !self.userEditedPairingCode {
+                    let nextCode = String(format: "%03d", Int.random(in: 100...999))
+                    self.publishWatchLinkRequest(targetCode: nextCode, retriesLeft: retriesLeft - 1)
+                }
+            }
+        }.resume()
+    }
+
+    private func scrubClaimedWatchLinkRequest(claimedCode: String) {
+        guard Self.isValidPairingCode(claimedCode) else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let scrubUrlStr = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/\(claimedCode)?updateMask.fieldPaths=status&updateMask.fieldPaths=sessionToken&updateMask.fieldPaths=updatedAt&currentDocument.exists=true"
+        let scrubFields: [String: Any] = [
+            "status": ["stringValue": "CLAIMED"],
+            "sessionToken": ["stringValue": ""],
+            "updatedAt": ["integerValue": "\(nowMs)"]
+        ]
+        guard let url = URL(string: scrubUrlStr),
+              let body = try? JSONSerialization.data(withJSONObject: ["fields": scrubFields]) else {
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("PATCH", forHTTPHeaderField: "X-HTTP-Method-Override")
+        req.httpBody = body
+        cloudUrlSession.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
     func claimPairingTokenIfNeeded() {
         guard hasPairingCode,
               Self.isValidPairingCode(pairingCode),
@@ -1321,12 +1464,87 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
               !isClaimingPairing,
               !pairingTerminalError else { return }
 
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let targetCode = pairingCode
-        guard let getUrl = URL(string: "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_pairings/\(targetCode)") else {
+
+        // 1. Smart-TV reverse pairing: publish watch_link_requests/{code} if not published or nearing 14m expiry
+        if !userEditedPairingCode && (!linkRequestPublished || (nowMs - linkRequestPublishedAtMs) >= 780_000) {
+            publishWatchLinkRequest(targetCode: targetCode, retriesLeft: 3)
             return
         }
 
+        // 2. Poll watch_link_requests/{code} for phone approval (APPROVED + 256-bit sessionToken)
+        guard let reqUrl = URL(string: "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/\(targetCode)") else {
+            return
+        }
         isClaimingPairing = true
+        var reqGet = URLRequest(url: reqUrl)
+        reqGet.httpMethod = "GET"
+        reqGet.cachePolicy = .reloadIgnoringLocalCacheData
+
+        cloudUrlSession.dataTask(with: reqGet) { [weak self] data, resp, err in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard let http = resp as? HTTPURLResponse else {
+                    self.isClaimingPairing = false
+                    if err != nil {
+                        self.cloudStatusMessage = self.tr("SIN CONEXIÓN", "OFFLINE")
+                    }
+                    return
+                }
+
+                if http.statusCode == 200,
+                   let data = data,
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let fields = root["fields"] as? [String: Any] {
+                    let statusVal = ((fields["status"] as? [String: Any])?["stringValue"] as? String) ?? ""
+                    let approvedTok = ((fields["sessionToken"] as? [String: Any])?["stringValue"] as? String) ?? ""
+                    if statusVal == "APPROVED" && Self.isValidSessionToken(approvedTok) {
+                        self.isClaimingPairing = false
+                        self.linkRequestPublished = false
+                        self.userEditedPairingCode = false
+                        self.saveCloudSessionToken(approvedTok)
+                        self.scrubClaimedWatchLinkRequest(claimedCode: targetCode)
+                        self.isCloudSynced = true
+                        self.cloudStatusMessage = ""
+                        if self.screenIndex == 0 && !self.isEditingCode {
+                            self.screenIndex = 1
+                        }
+                        WKInterfaceDevice.current().play(.success)
+                        self.enqueueCloudWatchCommand(eventType: "SYNC_TELEMETRY_FROM_WATCH", extraValue: nil)
+                        self.pollFirestoreCloud()
+                        return
+                    }
+                    if statusVal == "PENDING" && !self.userEditedPairingCode {
+                        self.isClaimingPairing = false
+                        self.linkRequestPublished = true
+                        self.cloudStatusMessage = ""
+                        return
+                    }
+                } else if (http.statusCode == 403 || http.statusCode == 404) && !self.userEditedPairingCode {
+                    self.isClaimingPairing = false
+                    self.linkRequestPublished = false
+                    self.publishWatchLinkRequest(targetCode: targetCode, retriesLeft: 3)
+                    return
+                }
+
+                if !self.userEditedPairingCode {
+                    self.isClaimingPairing = false
+                    return
+                }
+
+                // 3. Fallback for manually edited 3-digit codes: check watch_pairings/{code}, else publish watch_link_requests/{code}
+                self.checkLegacyWatchPairingDoc(targetCode: targetCode)
+            }
+        }.resume()
+    }
+
+    private func checkLegacyWatchPairingDoc(targetCode: String) {
+        guard let getUrl = URL(string: "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_pairings/\(targetCode)") else {
+            isClaimingPairing = false
+            return
+        }
+
         var getReq = URLRequest(url: getUrl)
         getReq.httpMethod = "GET"
         getReq.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1342,13 +1560,18 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                     return
                 }
 
-                if http.statusCode == 403 || http.statusCode == 404 {
+                if http.statusCode == 404 {
+                    self.isClaimingPairing = false
+                    self.userEditedPairingCode = false
+                    self.publishWatchLinkRequest(targetCode: targetCode, retriesLeft: 0)
+                    return
+                }
+
+                if http.statusCode == 403 {
                     self.isClaimingPairing = false
                     self.isCloudSynced = false
                     self.pairingTerminalError = true
-                    self.cloudStatusMessage = (http.statusCode == 404)
-                        ? self.tr("CÓDIGO INVÁLIDO", "INVALID CODE")
-                        : self.tr("CÓDIGO EXPIRADO", "CODE EXPIRED")
+                    self.cloudStatusMessage = self.tr("CÓDIGO EXPIRADO", "CODE EXPIRED")
                     return
                 }
 
@@ -1483,6 +1706,9 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         )
 
         // Coalesce back-to-back pure telemetry items while preserving every shot/score/end/finish command strictly in FIFO order
+        if eventType != "SYNC_TELEMETRY_FROM_WATCH" {
+            latestMutatingCloudCmdId = cmdId
+        }
         if eventType == "SYNC_TELEMETRY_FROM_WATCH",
            let lastIdx = pendingCloudCmdQueue.indices.last,
            !(lastIdx == 0 && isSendingCloudCmd),
@@ -1683,6 +1909,9 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         if analysisMode {
             return manualAnalysisRecording ? 1_200 : 1_800
         }
+        if cloudSessionToken.isEmpty && !isPhoneConnected {
+            return screenIndex == 0 ? 2_500 : 5_500
+        }
         let idleMs = max(0, nowMs - lastActivityMs)
         if idleMs < 90_000 {
             return 8_000
@@ -1704,9 +1933,12 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 guard let self = self else { return }
                 if !self.isEditingCode && !self.pairingTerminalError {
                     if !self.cloudSessionToken.isEmpty {
-                        self.pollFirestoreCloud()
-                        self.processPendingCloudCmdQueue()
-                    } else if self.hasPairingCode {
+                        if !self.pendingCloudCmdQueue.isEmpty {
+                            self.processPendingCloudCmdQueue()
+                        } else {
+                            self.pollFirestoreCloud()
+                        }
+                    } else if self.hasPairingCode && !self.isPhoneConnected {
                         self.claimPairingTokenIfNeeded()
                     }
                 }
@@ -1745,23 +1977,38 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     func pollFirestoreCloud() {
         if cloudSessionToken.isEmpty {
-            if hasPairingCode && !pairingTerminalError {
+            if hasPairingCode && !pairingTerminalError && !isPhoneConnected {
                 claimPairingTokenIfNeeded()
             }
+            return
+        }
+        if isSendingCloudCmd {
+            return
+        }
+        let nowCheckMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if isPollingCloud && (nowCheckMs - pollInFlightStartedMs) < 10_000 {
             return
         }
         guard Self.isValidSessionToken(cloudSessionToken),
               let url = URL(string: "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_sessions/\(cloudSessionToken)") else {
             return
         }
-        lastCloudPollMs = Int64(Date().timeIntervalSince1970 * 1000)
+        isPollingCloud = true
+        pollInFlightStartedMs = nowCheckMs
+        lastCloudPollMs = nowCheckMs
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.cachePolicy = .reloadIgnoringLocalCacheData
 
         cloudUrlSession.dataTask(with: req) { [weak self] data, resp, _ in
-            guard let self = self, let http = resp as? HTTPURLResponse else { return }
+            guard let self = self else { return }
+            defer {
+                DispatchQueue.main.async {
+                    self.isPollingCloud = false
+                }
+            }
+            guard let http = resp as? HTTPURLResponse else { return }
             if http.statusCode == 200,
                let data = data,
                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1837,7 +2084,13 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                         self.scheduleNextCloudPoll()
                     }
 
-                    let hasUnflushedLocalWrites = !self.pendingCloudCmdQueue.isEmpty || self.isSendingCloudCmd || ((nowMs - self.lastLocalActionMs) < 3_500)
+                    let fsLastCmdId = ((fields["lastWatchCmdId"] as? [String: Any])?["stringValue"] as? String) ?? ""
+                    let queueEmpty = self.pendingCloudCmdQueue.isEmpty && !self.isSendingCloudCmd
+                    if queueEmpty && !self.latestMutatingCloudCmdId.isEmpty && fsLastCmdId == self.latestMutatingCloudCmdId && fsArrows == self.arrowCount {
+                        self.latestMutatingCloudCmdId = ""
+                    }
+                    let protectWindowMs: Int64 = self.latestMutatingCloudCmdId.isEmpty ? 3_500 : 25_000
+                    let hasUnflushedLocalWrites = !queueEmpty || ((nowMs - self.lastLocalActionMs) < protectWindowMs)
 
                     if !sessionActive {
                         if !hasUnflushedLocalWrites && (self.arrowCount > 0 || self.totalScore > 0 || self.stepsCount > 0 || !self.currentSessionId.isEmpty) {
@@ -1885,8 +2138,13 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                         self.bowTypeStr = btStr
                     }
 
+                    let prevAuto = self.autoDetectEnabled
+                    let prevAnalysis = self.analysisMode
                     self.autoDetectEnabled = fsAuto
-                    if self.analysisMode != fsAnalysis {
+                    if prevAuto != fsAuto {
+                        UserDefaults.standard.set(fsAuto, forKey: "autoDetectEnabled_v2")
+                    }
+                    if prevAnalysis != fsAnalysis {
                         self.analysisMode = fsAnalysis
                         if fsAnalysis && self.screenIndex == 0 {
                             self.screenIndex = 1
@@ -1895,6 +2153,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                             self.manualStartPhoneTs = 0
                             self.manualTimer?.invalidate()
                         }
+                    }
+                    if prevAnalysis != fsAnalysis || prevAuto != fsAuto {
                         self.syncShotDetectionMotionSensors()
                     }
 
@@ -3080,6 +3340,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         }
         if Self.isValidSessionToken(tokenCandidate) && tokenCandidate != cloudSessionToken {
             saveCloudSessionToken(tokenCandidate)
+            linkRequestPublished = false
+            userEditedPairingCode = false
             isCloudSynced = true
             cloudStatusMessage = ""
             tokenUpdated = true
@@ -3980,7 +4242,7 @@ struct SummaryWatchScreen: View {
             isPresented: $vm.showUnlinkedSaveWarning
         ) {
             Button(vm.tr("Vincular Código", "Link Code")) {
-                vm.screenIndex = 4
+                vm.screenIndex = 0
             }
             Button(vm.tr("Descartar Local", "Discard Local"), role: .destructive) {
                 vm.discardLocalUnlinkedSession()
@@ -4016,6 +4278,9 @@ struct CloudCodeWatchScreen: View {
             }
             if vm.isCloudSynced {
                 return vm.tr("CÓDIGO NUBE · SYNC", "CLOUD CODE · SYNC")
+            }
+            if vm.linkRequestPublished {
+                return vm.tr("INGRESA EN CELULAR", "ENTER ON PHONE")
             }
             return vm.hasPairingCode
                 ? vm.tr("CÓDIGO NUBE", "CLOUD CODE")
@@ -4114,9 +4379,13 @@ struct CloudCodeWatchScreen: View {
                     Text(
                         vm.isClaimingPairing
                             ? vm.tr("VINCULANDO", "LINKING")
-                            : (vm.isEditingCode || !vm.isCloudSynced
+                            : (vm.isEditingCode
                                 ? vm.tr("VINCULAR CÓDIGO", "LINK CODE")
-                                : vm.tr("VINCULADO · RENOVAR", "SYNCED · REFRESH"))
+                                : (!vm.isCloudSynced && vm.linkRequestPublished
+                                    ? vm.tr("NUEVO CÓDIGO", "NEW CODE")
+                                    : (!vm.isCloudSynced
+                                        ? vm.tr("VINCULAR CÓDIGO", "LINK CODE")
+                                        : vm.tr("VINCULADO · RENOVAR", "SYNCED · REFRESH"))))
                     )
                     .font(.system(size: 9.5, weight: .black, design: .rounded))
                     .foregroundColor(.white)

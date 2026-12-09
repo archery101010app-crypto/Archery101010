@@ -2013,7 +2013,7 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
             } else if ("NEXT_END".equals(cmdType)) {
-                if (curEndIdx < endsCount - 1) {
+                if (curEndArrows.length() >= arrowsPerEnd && curEndIdx < endsCount - 1) {
                     state.put("currentEndIndex", curEndIdx + 1);
                     state.put("currentEndArrows", new JSONArray());
                 }

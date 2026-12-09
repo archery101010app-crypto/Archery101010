@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.205";
+    hidden const BOOT_GUARD_VER = "2.206";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -202,7 +202,12 @@ class Archery101010WatchApp extends Application.AppBase {
     }
 
     function onStop(state) as Void {
-        setGpsLocationActive(false);
+        if (mGpsEnabled) {
+            try {
+                Position.enableLocationEvents(Position.LOCATION_DISABLE, method(:onPosition));
+            } catch (ex) {}
+            mGpsEnabled = false;
+        }
         mIsAppActive = false;
         if (Sensor has :setEnabledSensors) {
             try {
@@ -521,8 +526,13 @@ class Archery101010WatchView extends WatchUi.View {
         mApp.bootStage("S_CLOUD");
         if (!mApp.isBootSkipped("S_CLOUD")) {
             markUserActivity(false);
-            if (hasPairingCode && $.isValidPairingCode(pairingCode) && !isCloudSynced) {
-                pollFirestoreCloud();
+            if ($.isValidSessionToken(mCloudSessionToken)) {
+                if (!isCloudSynced) {
+                    pollFirestoreCloud();
+                }
+            } else if (!mLinkReqPublished && !mLinkReqInFlight) {
+                mLastCloudPollMs = System.getTimer();
+                publishWatchLinkRequest();
             }
         }
         mApp.bootStage("U_WAIT");
@@ -639,12 +649,21 @@ class Archery101010WatchView extends WatchUi.View {
     function loadBrandResources() as Void {
         if (!mApp.isBootSkipped("U_LOGO")) {
             try {
-                mUiAssets[0] = WatchUi.loadResource(Rez.Drawables.BrandLogo);
+                var canLoadLogo = true;
+                if (isLowRamDevice) {
+                    var st = System.getSystemStats();
+                    canLoadLogo = (st != null && (st has :freeMemory) && st.freeMemory != null && st.freeMemory >= 16384);
+                }
+                mUiAssets[0] = canLoadLogo ? WatchUi.loadResource(Rez.Drawables.BrandLogo) : null;
             } catch (ex) {
                 mUiAssets[0] = null;
             }
         }
-        if (mApp.isBootSkipped("U_FONT")) {
+        if (isLowRamDevice || mApp.isBootSkipped("U_FONT")) {
+            mUiAssets[1] = Graphics.FONT_XTINY;
+            mUiAssets[2] = Graphics.FONT_XTINY;
+            mUiAssets[3] = Graphics.FONT_SMALL;
+            mUiAssets[4] = Graphics.FONT_NUMBER_MEDIUM;
             return;
         }
         try { mUiAssets[1] = WatchUi.loadResource(Rez.Fonts.OutfitMicro); } catch (ex) { mUiAssets[1] = Graphics.FONT_XTINY; }
@@ -1240,6 +1259,9 @@ class Archery101010WatchView extends WatchUi.View {
             if (!$.isValidSessionToken(mCloudSessionToken)) {
                 if (now < mLastCloudPollMs) {
                     mLastCloudPollMs = now;
+                }
+                if (mLinkReqInFlight && (now - mLastCloudPollMs) >= 10000) {
+                    mLinkReqInFlight = false;
                 }
                 if (!mLinkReqPublished && !mLinkReqInFlight) {
                     if (screenIdx == 0 && (mLastCloudPollMs == 0 || (now - mLastCloudPollMs) >= 3000)) {
@@ -1901,7 +1923,13 @@ class Archery101010WatchView extends WatchUi.View {
             var tsArr = winData[7] as Lang.Array<Lang.Number>;
             var count = winData[8] as Lang.Number;
             var effCount = $.findReleaseEffectiveCount(imu, winData[6] as Lang.Array<Lang.Float>, tsArr, count, isAutoShot ? (startTimer + 9485) : 0, mCalZeroVec, bowTypeStr);
-            winData[6] = null;
+            winData = null;
+            if (isLowRamDevice) {
+                mAnaRing = null;
+                mAnaCount = 0;
+                mAnaIdx = 0;
+                ring = null;
+            }
             var releaseTimer = (effCount < count) ? tsArr[effCount] : tsArr[effCount - 1];
             mLastAnaReleaseTimer = releaseTimer;
             var faceRadiusCm = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr.equals("Compound")) ? 40.0 : 61.0)));
@@ -3125,12 +3153,14 @@ class Archery101010WatchView extends WatchUi.View {
         }
     }
 
-    (:typecheck(false))
-    function drawScreen1HeaderMono(
+    (:monoOnly, :typecheck(false))
+    function drawScreen1Header(
         dc as Graphics.Dc,
         w as Lang.Number,
+        s as Lang.Float,
         ptsStr as Lang.String,
-        slotCount as Lang.Number
+        slotCount as Lang.Number,
+        microH as Lang.Number
     ) as Lang.Number {
         var fMicro = getUiFont(1, Graphics.FONT_XTINY);
         var safeRight = w - 63;
@@ -3164,8 +3194,8 @@ class Archery101010WatchView extends WatchUi.View {
         return 62;
     }
 
-    (:typecheck(false))
-    function drawScreen1HeaderColor(
+    (:colorOnly, :typecheck(false))
+    function drawScreen1Header(
         dc as Graphics.Dc,
         w as Lang.Number,
         s as Lang.Float,
@@ -3254,9 +3284,7 @@ class Archery101010WatchView extends WatchUi.View {
                 ? ("OK·" + endTagPrefix + currentEnd.toString() + "·" + totalScore.toString())
                 : (endTagPrefix + currentEnd.toString() + "·" + totalScore.toString() + "P"));
 
-        var kStartY = isMono
-            ? drawScreen1HeaderMono(dc, w, ptsStr, slotCount)
-            : drawScreen1HeaderColor(dc, w, s, ptsStr, slotCount, microH);
+        var kStartY = drawScreen1Header(dc, w, s, ptsStr, slotCount, microH);
 
         var actH = isMono ? (isCompactMono ? 19 : 21) : (26.0 * s).toNumber();
         if (!isMono && actH < (microH + 4)) { actH = microH + 4; }
@@ -3493,9 +3521,6 @@ class Archery101010WatchView extends WatchUi.View {
         if (!$.isValidSessionToken(mCloudSessionToken) && !hasPairingCode) {
             generateFreshWatchLinkCode();
         }
-        if (!$.isValidSessionToken(mCloudSessionToken) && !mLinkReqPublished && !mLinkReqInFlight) {
-            publishWatchLinkRequest();
-        }
 
         var pairHeader = isCloudSynced
             ? tr("VINCULADO · LIVE", "SYNCED · LIVE")
@@ -3600,7 +3625,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.205";
+const APP_VER_LABEL = "v2.206";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 
@@ -3868,15 +3893,18 @@ function formatWalkedDual(meters as Lang.Number, isImperial as Lang.Boolean) as 
     return isImperial ? (iStr + " · " + mStr) : (mStr + " · " + iStr);
 }
 
-function fmtMilli3(val as Lang.Float) as Lang.String {
-    var clamped = clampF(val, -1.08, 1.08);
-    var neg = (clamped < 0.0);
-    var absVal = neg ? -clamped : clamped;
+function fmtSigned3(val as Lang.Float) as Lang.String {
+    var neg = (val < 0.0);
+    var absVal = neg ? -val : val;
     var scaled = (absVal * 1000.0 + 0.5).toNumber();
     var whole = scaled / 1000;
     var frac = scaled % 1000;
     var pad = (frac < 10) ? "00" : ((frac < 100) ? "0" : "");
     return (neg ? "-" : "") + whole.toString() + "." + pad + frac.toString();
+}
+
+function fmtMilli3(val as Lang.Float) as Lang.String {
+    return fmtSigned3(clampF(val, -1.08, 1.08));
 }
 
 function clampF(val as Lang.Float, minV as Lang.Float, maxV as Lang.Float) as Lang.Float {
@@ -4438,7 +4466,7 @@ function extractDecimatedWindowArrays(anaBufs as Lang.Array, meta as Lang.Array<
         }
     }
 
-    var maxWork = (anaSize <= 185) ? 120 : ((anaSize <= 250) ? 150 : 185);
+    var maxWork = (anaSize <= 185) ? 40 : ((anaSize <= 250) ? 110 : 185);
     var count = (rawCount > maxWork) ? maxWork : rawCount;
     var xs = new [count] as Lang.Array<Lang.Float>;
     var ys = new [count] as Lang.Array<Lang.Float>;
@@ -5353,14 +5381,7 @@ function boxcarGyroRad(arr, i as Lang.Number, n as Lang.Number, nG as Lang.Numbe
 }
 
 function fmtSignedMs2(mgVal as Lang.Number) as Lang.String {
-    var ms2 = mgVal.toFloat() * 0.00980665;
-    var neg = (ms2 < 0.0);
-    var absV = neg ? -ms2 : ms2;
-    var scaled = (absV * 1000.0 + 0.5).toNumber();
-    var whole = scaled / 1000;
-    var frac = scaled % 1000;
-    var pad = (frac < 10) ? "00" : ((frac < 100) ? "0" : "");
-    return (neg ? "-" : "") + whole.toString() + "." + pad + frac.toString();
+    return fmtSigned3(mgVal.toFloat() * 0.00980665);
 }
 
 (:typecheck(false))
@@ -5571,6 +5592,7 @@ class Archery101010WatchDelegate extends WatchUi.BehaviorDelegate {
         return true;
     }
 
+    (:touchOnly)
     function onTap(clickEvent as WatchUi.ClickEvent) {
         try {
         mView.mConfirmExitUntilMs = 0;

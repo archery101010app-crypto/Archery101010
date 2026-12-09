@@ -2495,4 +2495,154 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       }
     }
   });
+
+  it("enforces all-87-device Garmin .iq RAM/CODE safety and full Wear OS + Apple watchOS 3-digit pairing, HR, deadlock, and sync parity", () => {
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    const drawPairMatch = ciqSrc.match(/function\s+drawScreen4Pairing\s*\([\s\S]*?\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
+    assert.ok(drawPairMatch, "drawScreen4Pairing must exist");
+    assert.ok(
+      !drawPairMatch[0].includes("publishWatchLinkRequest("),
+      "drawScreen4Pairing must never invoke publishWatchLinkRequest() inside onUpdate(dc)"
+    );
+    const onStopMatch = ciqSrc.match(/function\s+onStop\s*\([^)]*\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
+    assert.ok(onStopMatch, "onStop(state) must exist");
+    assert.ok(
+      onStopMatch[0].includes("Position.LOCATION_DISABLE"),
+      "onStop(state) must directly disable GPS even after onInactive(state) sets mIsAppActive = false"
+    );
+    assert.ok(
+      ciqSrc.includes("if (isLowRamDevice || mApp.isBootSkipped(\"U_FONT\"))") &&
+        ciqSrc.includes("if (mLinkReqInFlight && (now - mLastCloudPollMs) >= 10000)"),
+      "Garmin CIQ must skip custom bitmap font heap loads on 96KB low-RAM devices and self-recover mLinkReqInFlight after 10s"
+    );
+
+    // Inspect all 87 compiled .prg binaries inside public/Archery101010.iq
+    const iqPath = path.resolve(process.cwd(), "public/Archery101010.iq");
+    const appDataDir = process.env.APPDATA || "";
+    const devRoot = appDataDir ? path.join(appDataDir, "Garmin", "ConnectIQ", "Devices") : "";
+    const unpackDir = path.join(os.tmpdir(), `archery_iq_audit_${process.pid}`);
+    fs.mkdirSync(unpackDir, { recursive: true });
+    try {
+      execFileSync("tar", ["-xf", iqPath, "-C", unpackDir], { stdio: "pipe" });
+      const partToDevice = new Map<string, { id: string; mem: number; ciqMajor: number }>();
+      if (devRoot && fs.existsSync(devRoot)) {
+        for (const d of fs.readdirSync(devRoot)) {
+          const cfgPath = path.join(devRoot, d, "compiler.json");
+          if (!fs.existsSync(cfgPath)) continue;
+          const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as {
+            appTypes?: Array<{ type: string; memoryLimit: number }>;
+            partNumbers?: Array<{ number: string; connectIQVersion?: string }>;
+          };
+          const mem = cfg.appTypes?.find((a) => a.type === "watchApp")?.memoryLimit ?? 0;
+          for (const pn of cfg.partNumbers ?? []) {
+            const major = Number((pn.connectIQVersion ?? "0").split(".")[0]) || 0;
+            partToDevice.set(pn.number, { id: d, mem, ciqMajor: major });
+          }
+        }
+      }
+
+      const entries = fs.readdirSync(unpackDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+      assert.ok(entries.length >= 80, `Expected >= 80 device partNumbers in Archery101010.iq, found ${entries.length}`);
+      for (const dir of entries) {
+        const prgPath = path.join(unpackDir, dir.name, "Archery101010.prg");
+        assert.ok(fs.existsSync(prgPath), `Missing Archery101010.prg in ${dir.name}`);
+        const buf = fs.readFileSync(prgPath);
+        let off = 0;
+        let codeLen = 0;
+        let staticLoad = 0;
+        let maxExcPc = 0;
+        while (off + 8 <= buf.length) {
+          const secType = buf.readUInt32BE(off);
+          const secLen = buf.readUInt32BE(off + 4);
+          if (secType === 0xc0debabe) {
+            codeLen = secLen;
+            staticLoad += secLen;
+          } else if (secType === 0xda7ababe || secType === 0xc1a557b1) {
+            staticLoad += secLen;
+          } else if (secType === 0x0ece7105) {
+            staticLoad += secLen;
+            for (let pos = off + 10; pos + 3 <= off + 8 + secLen; pos += 3) {
+              const pc = (buf[pos] << 16) | (buf[pos + 1] << 8) | buf[pos + 2];
+              if (pc > maxExcPc) maxExcPc = pc;
+            }
+          }
+          off += 8 + secLen;
+        }
+        const meta = partToDevice.get(dir.name);
+        if (meta && meta.ciqMajor >= 5) {
+          assert.ok(
+            codeLen < 65536 && maxExcPc < 65536,
+            `CIQ ${meta.ciqMajor} device ${meta.id} (${dir.name}) exceeded 64KB CODE/PC limit: code=${codeLen}, maxExcPc=${maxExcPc}`
+          );
+        }
+        if (meta && meta.mem > 0) {
+          assert.ok(
+            meta.mem - staticLoad >= 7000,
+            `Device ${meta.id} (${dir.name}) has insufficient runtime heap headroom: mem=${meta.mem}, static=${staticLoad}`
+          );
+        }
+      }
+    } finally {
+      fs.rmSync(unpackDir, { recursive: true, force: true });
+    }
+
+    // Wear OS + Android bridge parity checks
+    const wearSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/wear/src/main/java/com/archery101010/app/WearMainActivity.java"),
+      "utf8"
+    );
+    assert.ok(
+      wearSrc.includes("watch_link_requests/") &&
+        wearSrc.includes("publishWearLinkRequestBlocking") &&
+        wearSrc.includes("scrubClaimedWearLinkRequestBlocking") &&
+        wearSrc.includes('"INGRESA EN CELULAR"') &&
+        wearSrc.includes("int activeShotHr = isLocalHeartRateFresh() ? localSensorHrBpm : syncedHeartRateBpm;") &&
+        wearSrc.includes("if (currentEndArrows.size() >= syncedArrowsPerEnd && currentEnd < syncedEndsCount)"),
+      "WearMainActivity.java must support Smart-TV 3-digit watch_link_requests pairing, live local optical HR on ANALYSIS_SHOT, and complete-end guard on NEXT_END"
+    );
+
+    const androidMainSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/app/src/main/java/com/archery101010/app/MainActivity.java"),
+      "utf8"
+    );
+    const wearServiceSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/app/src/main/java/com/archery101010/app/WearDataLayerService.java"),
+      "utf8"
+    );
+    assert.ok(
+      androidMainSrc.includes("curEndArrows.length() >= arrowsPerEnd && curEndIdx < endsCount - 1") &&
+        wearServiceSrc.includes("curEndArrows.length() >= arrowsPerEnd && curEndIdx < endsCount - 1"),
+      "Android phone bridge & headless WearDataLayerService must match ScoringView NEXT_END completeness guard"
+    );
+
+    // Apple watchOS + iOS bridge parity checks
+    const watchOsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/WatchApp/Archery101010WatchApp.swift"),
+      "utf8"
+    );
+    assert.ok(
+      watchOsSrc.includes("watch_link_requests/") &&
+        watchOsSrc.includes("publishWatchLinkRequest(") &&
+        watchOsSrc.includes("scrubClaimedWatchLinkRequest(") &&
+        watchOsSrc.includes('"INGRESA EN CELULAR"') &&
+        !watchOsSrc.includes("DispatchQueue.main.sync") &&
+        watchOsSrc.includes("isPollingCloud") &&
+        watchOsSrc.includes("latestMutatingCloudCmdId") &&
+        watchOsSrc.includes("if prevAnalysis != fsAnalysis || prevAuto != fsAuto") &&
+        watchOsSrc.includes('Button(vm.tr("Vincular Código", "Link Code")) {\n                vm.screenIndex = 0\n            }'),
+      "watchOS app must support 3-digit watch_link_requests pairing, avoid DispatchQueue.main.sync deadlocks, serialize cloud polls with cmdId protection, sync sensors on fsAuto toggle, and route Link Code CTA to screen 0"
+    );
+
+    const iosBridgeSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios/App/App/ArcheryWatchSessionManager.swift"),
+      "utf8"
+    );
+    assert.ok(
+      !iosBridgeSrc.includes("6 dígitos") && !iosBridgeSrc.includes("6-digit"),
+      "iOS WatchSessionManager must reference 3-digit linking consistently"
+    );
+  });
 });
