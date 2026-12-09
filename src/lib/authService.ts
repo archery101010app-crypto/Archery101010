@@ -513,7 +513,12 @@ function isFunctionsCallableUnavailable(err: unknown): boolean {
     code.includes("not-found") ||
     code.includes("unavailable") ||
     code.includes("unimplemented") ||
-    (code.includes("internal") && (msg.includes("cors") || msg.includes("failed to fetch") || msg === "internal"))
+    code.includes("deadline-exceeded") ||
+    (code.includes("internal") &&
+      (msg.includes("cors") ||
+        msg.includes("failed to fetch") ||
+        msg.includes("network") ||
+        /^internal(\s*\[\d+\])?$/.test(msg)))
   );
 }
 
@@ -638,12 +643,174 @@ export async function promoteUserToCoachClub(
     return merged;
   } catch (err: unknown) {
     if (isFunctionsCallableUnavailable(err)) {
-      throw new Error(
-        txAuth(
-          "El servicio de activación de Entrenador en la nube no está disponible en este momento. Inténtalo más tarde.",
-          "The cloud Coach activation service is unavailable right now. Please try again later."
-        )
-      );
+      if (!auth.currentUser || auth.currentUser.uid !== user.uid) {
+        throw new Error(
+          txAuth(
+            "Tu sesión requiere reautenticación antes de activar tu perfil de Entrenador.",
+            "Your session requires re-authentication before activating your Coach profile."
+          )
+        );
+      }
+
+      const nowTs = Date.now();
+      const canonicalClubId = getCanonicalCoachClubId(user);
+      const resolvedClubName =
+        opts?.clubName !== undefined
+          ? opts.clubName
+            ? String(opts.clubName).trim().slice(0, 100)
+            : null
+          : user.clubName || null;
+      const resolvedClubCountry =
+        (opts?.clubCountry || user.clubCountry || user.country || "CR").trim().slice(0, 100);
+      const resolvedFullName = (user.fullName || auth.currentUser.displayName || "Entrenador")
+        .trim()
+        .slice(0, 100);
+      const resolvedEmail = (user.email || auth.currentUser.email || "").trim().toLowerCase();
+
+      // 1) Ensure users/{uid} exists with adult birthDate populated so coach_invite_codes rule check sees getUserData().birthDate
+      const userDocRef = doc(db, "users", user.uid);
+      const existingSnap = await withTimeout(getDoc(userDocRef), 7000).catch(() => null);
+      if (!existingSnap || !existingSnap.exists()) {
+        await withTimeout(
+          setDoc(
+            userDocRef,
+            sanitizeForFirestore({
+              uid: user.uid,
+              email: resolvedEmail,
+              fullName: resolvedFullName,
+              nickname: (user.nickname || "").slice(0, 50),
+              birthDate: effectiveBirthDate,
+              country: user.country || resolvedClubCountry,
+              city: user.city || "",
+              gender: user.gender || "M",
+              role: "archer",
+              plan: "FREE",
+              isClubCreator: false,
+              clubId: null,
+              coachId: null,
+              clubInviteCode: "",
+              profileSetupCompleted: true,
+              createdAt: user.createdAt || nowTs,
+              lastActiveAt: nowTs,
+              updatedAt: nowTs
+            })
+          ),
+          7000
+        );
+      } else {
+        const cloudBirth = String((existingSnap.data() as Record<string, unknown>)?.birthDate || "").trim();
+        if (cloudBirth !== effectiveBirthDate) {
+          await withTimeout(
+            updateDoc(userDocRef, {
+              birthDate: effectiveBirthDate,
+              updatedAt: nowTs
+            }),
+            7000
+          );
+        }
+      }
+
+      // 2) Claim or refresh unique 6-digit coach_invite_codes/{code} owned strictly by user.uid
+      const existingCode = (user.clubInviteCode || "").trim();
+      let allocatedCode = "";
+      if (/^\d{6}$/.test(existingCode)) {
+        const codeSnap = await withTimeout(getDoc(doc(db, "coach_invite_codes", existingCode)), 5000).catch(
+          () => null
+        );
+        if (!codeSnap || !codeSnap.exists() || codeSnap.data()?.coachUid === user.uid) {
+          const ok = await syncCoachInviteCodeDoc({
+            ...user,
+            fullName: resolvedFullName,
+            role: desiredRole,
+            isClubCreator: true,
+            clubId: canonicalClubId,
+            clubInviteCode: existingCode,
+            clubName: resolvedClubName,
+            clubCountry: resolvedClubCountry
+          });
+          if (ok) {
+            allocatedCode = existingCode;
+          }
+        }
+      }
+
+      for (let attempt = 0; !allocatedCode && attempt < 6; attempt++) {
+        const candidate = await generateUniqueClubInviteCode();
+        const ok = await syncCoachInviteCodeDoc({
+          ...user,
+          fullName: resolvedFullName,
+          role: desiredRole,
+          isClubCreator: true,
+          clubId: canonicalClubId,
+          clubInviteCode: candidate,
+          clubName: resolvedClubName,
+          clubCountry: resolvedClubCountry
+        });
+        if (ok) {
+          allocatedCode = candidate;
+          break;
+        }
+      }
+
+      if (!allocatedCode) {
+        throw new Error(
+          txAuth(
+            "No se pudo reservar un código único de 6 dígitos para tu club. Verifica tu conexión e inténtalo de nuevo.",
+            "Could not reserve a unique 6-digit invite code for your club. Check your connection and try again."
+          )
+        );
+      }
+
+      // 3) Commit verified Coach profile to users/{uid} & PII-free users_public/{uid}
+      const existingCloud = existingSnap && existingSnap.exists() ? (existingSnap.data() as Partial<UserProfile>) : {};
+      const promotedProfile = sanitizeUserProfile({
+        ...existingCloud,
+        ...user,
+        uid: user.uid,
+        email: resolvedEmail || existingCloud.email || user.email,
+        fullName: resolvedFullName,
+        birthDate: effectiveBirthDate,
+        role: desiredRole,
+        isClubCreator: true,
+        clubId: canonicalClubId,
+        clubInviteCode: allocatedCode,
+        clubName: resolvedClubName,
+        clubCountry: resolvedClubCountry,
+        coachId: null,
+        coachName: null,
+        coachEmail: null,
+        joinedWithInviteCode: "",
+        plan: existingCloud.plan === "PRO" ? "PRO" : user.plan === "PRO" ? "PRO" : "FREE",
+        ...(existingCloud.plan === "PRO" && typeof existingCloud.proExpiresAt === "number"
+          ? { proExpiresAt: existingCloud.proExpiresAt }
+          : user.plan === "PRO" && typeof user.proExpiresAt === "number"
+          ? { proExpiresAt: user.proExpiresAt }
+          : {}),
+        profileSetupCompleted: true,
+        updatedAt: nowTs
+      });
+
+      await withTimeout(setDoc(userDocRef, sanitizeForFirestore(promotedProfile), { merge: true }), 8000);
+      await import("@/lib/db/realtimeSync")
+        .then(({ syncPublicUserPresence }) => syncPublicUserPresence(promotedProfile))
+        .catch(() => {});
+
+      markLocalUserWrite(user.uid, nowTs);
+      await saveLocalSetting("current_user", promotedProfile);
+      const usersList = (await getLocalSetting<UserProfile[]>("simulated_users", [])).map(sanitizeUserProfile);
+      const idx = usersList.findIndex((u) => u.uid === user.uid);
+      if (idx !== -1) {
+        usersList[idx] = promotedProfile;
+      } else {
+        usersList.push(promotedProfile);
+      }
+      await saveLocalSetting("simulated_users", usersList);
+
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("current-user-updated", { detail: { user: promotedProfile } }));
+      }
+
+      return promotedProfile;
     }
     throw err instanceof Error
       ? err

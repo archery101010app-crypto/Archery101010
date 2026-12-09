@@ -422,6 +422,121 @@ describe("Firestore Security Rules — M1 Adversarial Verification (Option 1a)",
         clubInviteCode: ""
       })
     );
+
+    // Spark-plan verified Coach Club activation & bounded Launch Promo Coach PRO (<= 370d)
+    const sparkUid = "u-spark-coach";
+    const sparkDb = authedDb(sparkUid);
+    await assertSucceeds(
+      setDoc(doc(sparkDb, "users", sparkUid), {
+        uid: sparkUid,
+        email: "spark.coach@test.com",
+        fullName: "Spark Coach",
+        birthDate: "1991-06-15",
+        role: "archer",
+        plan: "FREE",
+        isClubCreator: false,
+        clubId: null,
+        coachId: null
+      })
+    );
+
+    // Cannot promote to Coach BEFORE claiming own 6-digit coach_invite_codes/{code}
+    await assertFails(
+      updateDoc(doc(sparkDb, "users", sparkUid), {
+        role: "team_admin_coach",
+        isClubCreator: true,
+        clubId: `CLB-${sparkUid}`,
+        clubInviteCode: "845120"
+      })
+    );
+
+    // Step 1: Unlinked user with birthDate claims unclaimed 6-digit coach_invite_codes/845120
+    await assertSucceeds(
+      setDoc(doc(sparkDb, "coach_invite_codes", "845120"), {
+        code: "845120",
+        coachUid: sparkUid,
+        clubId: `CLB-${sparkUid}`,
+        fullName: "Spark Coach",
+        email: null,
+        role: "team_admin_coach",
+        updatedAt: now
+      })
+    );
+
+    // Cannot self-grant PRO while remaining role == 'archer' or with > 370d expiry
+    await assertFails(
+      updateDoc(doc(sparkDb, "users", sparkUid), {
+        clubInviteCode: "845120",
+        plan: "PRO",
+        proExpiresAt: now + 30 * 86400_000
+      })
+    );
+    await assertFails(
+      updateDoc(doc(sparkDb, "users", sparkUid), {
+        role: "team_admin_coach",
+        isClubCreator: true,
+        clubId: `CLB-${sparkUid}`,
+        clubInviteCode: "845120",
+        plan: "PRO",
+        proExpiresAt: now + 400 * 86400_000
+      })
+    );
+
+    // Step 2: Verified Spark Coach Club promotion (FREE) succeeds
+    await assertSucceeds(
+      updateDoc(doc(sparkDb, "users", sparkUid), {
+        role: "team_admin_coach",
+        isClubCreator: true,
+        clubId: `CLB-${sparkUid}`,
+        clubInviteCode: "845120",
+        updatedAt: now
+      })
+    );
+
+    // Step 3: Bounded Launch Promo Coach PRO activation (<= 370d) with full 25+ field UserProfile setDoc succeeds under 1000-expression limit
+    await assertSucceeds(
+      setDoc(
+        doc(sparkDb, "users", sparkUid),
+        {
+          uid: sparkUid,
+          email: "spark.coach@test.com",
+          fullName: "Spark Coach",
+          nickname: "sparkcoach",
+          birthDate: "1991-06-15",
+          country: "CR",
+          city: "San José",
+          gender: "M",
+          unitSystem: "metric",
+          role: "team_admin_coach",
+          isClubCreator: true,
+          clubId: `CLB-${sparkUid}`,
+          clubName: "Academia 101010",
+          clubCountry: "CR",
+          clubLogo: "0",
+          clubInviteCode: "845120",
+          coachId: null,
+          plan: "PRO",
+          proExpiresAt: now + 365 * 86400_000,
+          fcmTokens: ["fcm-token-android-device-12345"],
+          bowConfig: { type: "Recurve", brand: "Hoyt", model: "Formula", poundage: 40, hand: "RH" },
+          bows: [{ type: "Recurve", brand: "Hoyt", model: "Formula", poundage: 40, hand: "RH" }],
+          physicalData: { height: 178, weight: 75, dominantEye: "R", dominantHand: "R" },
+          profileSetupCompleted: true,
+          updatedAt: now + 1000
+        },
+        { merge: true }
+      )
+    );
+
+    // Step 4: Archer joins the new Spark Coach's club via the verified 6-digit invite code (845120)
+    await assertSucceeds(
+      updateDoc(doc(userDb, "users", uid), {
+        clubId: `CLB-${sparkUid}`,
+        coachId: sparkUid,
+        joinedWithInviteCode: "845120",
+        updatedAt: now + 2000
+      })
+    );
   });
 
   it("AUD-FB-04, AUD-FB-07, AUD-FB-08: athlete_stars isolation, coach_invite_codes PII/coach guard, email_verified guard", async () => {

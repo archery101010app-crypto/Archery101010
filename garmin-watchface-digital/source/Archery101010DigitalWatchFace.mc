@@ -31,7 +31,7 @@ class Archery101010DigitalWatchFaceApp extends Application.AppBase {
 }
 
 class Archery101010DigitalWatchFaceView extends WatchUi.WatchFace {
-    private var mLogo as WatchUi.BitmapResource?;
+    private var mLogo as WatchUi.BitmapResource or Graphics.BitmapReference or Null = null;
     private var mThemeId as Lang.Number = 0;
     private var mShowSeconds as Lang.Boolean = true;
     private var mIsSleeping as Lang.Boolean = false;
@@ -43,7 +43,7 @@ class Archery101010DigitalWatchFaceView extends WatchUi.WatchFace {
 
     function onLayout(dc as Graphics.Dc) as Void {
         try {
-            mLogo = WatchUi.loadResource(Rez.Drawables.Logo101010) as WatchUi.BitmapResource;
+            mLogo = WatchUi.loadResource(Rez.Drawables.Logo101010);
         } catch (ex) {
             mLogo = null;
         }
@@ -59,15 +59,27 @@ class Archery101010DigitalWatchFaceView extends WatchUi.WatchFace {
         WatchUi.requestUpdate();
     }
 
+    (:typecheck(false))
     function loadSettings() as Void {
         try {
             var t = Properties.getValue("ThemeId");
-            if (t != null && t instanceof Lang.Number) {
-                mThemeId = t;
+            if (t != null) {
+                if (t instanceof Lang.Number) {
+                    mThemeId = t;
+                } else {
+                    var parsedT = t.toNumber();
+                    if (parsedT != null) {
+                        mThemeId = parsedT;
+                    }
+                }
             }
             var s = Properties.getValue("ShowSeconds");
-            if (s != null && s instanceof Lang.Boolean) {
-                mShowSeconds = s;
+            if (s != null) {
+                if (s instanceof Lang.Boolean) {
+                    mShowSeconds = s;
+                } else if (s instanceof Lang.Number) {
+                    mShowSeconds = (s != 0);
+                }
             }
         } catch (ex) {
             mThemeId = 0;
@@ -692,6 +704,7 @@ class Archery101010DigitalWatchFaceView extends WatchUi.WatchFace {
     // =========================================================================
     // SHARED HELPERS (Dynamic font sizing, official logo pill & telemetry)
     // =========================================================================
+    (:typecheck(false))
     private function drawLogoPillAt(
         dc as Graphics.Dc,
         cx as Lang.Number,
@@ -699,23 +712,26 @@ class Archery101010DigitalWatchFaceView extends WatchUi.WatchFace {
         r as Lang.Number,
         withPill as Lang.Boolean
     ) as Void {
-        if (mLogo != null) {
-            var lw = mLogo.getWidth();
-            var lh = mLogo.getHeight();
-            if (withPill) {
-                var pw = lw + ((r >= 170) ? 20 : 12);
-                var ph = lh + ((r >= 170) ? 10 : 6);
-                dc.setColor(0x06080C, Graphics.COLOR_TRANSPARENT);
-                dc.fillRoundedRectangle(cx - (pw / 2), yCenter - (ph / 2), pw, ph, ph / 2);
-                dc.setPenWidth(1);
-                dc.setColor(0x3B4454, Graphics.COLOR_TRANSPARENT);
-                dc.drawRoundedRectangle(cx - (pw / 2), yCenter - (ph / 2), pw, ph, ph / 2);
-            }
-            dc.drawBitmap(cx - (lw / 2), yCenter - (lh / 2), mLogo);
-        } else {
-            dc.setColor(0x00A8F3, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(cx, yCenter, Graphics.FONT_XTINY, "101010", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        var logoRes = mLogo;
+        if (logoRes != null) {
+            try {
+                var lw = logoRes.getWidth();
+                var lh = logoRes.getHeight();
+                if (withPill) {
+                    var pw = lw + ((r >= 170) ? 20 : 12);
+                    var ph = lh + ((r >= 170) ? 10 : 6);
+                    dc.setColor(0x06080C, Graphics.COLOR_TRANSPARENT);
+                    dc.fillRoundedRectangle(cx - (pw / 2), yCenter - (ph / 2), pw, ph, ph / 2);
+                    dc.setPenWidth(1);
+                    dc.setColor(0x3B4454, Graphics.COLOR_TRANSPARENT);
+                    dc.drawRoundedRectangle(cx - (pw / 2), yCenter - (ph / 2), pw, ph, ph / 2);
+                }
+                dc.drawBitmap(cx - (lw / 2), yCenter - (lh / 2), logoRes);
+                return;
+            } catch (exLogo) {}
         }
+        dc.setColor(0x00A8F3, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(cx, yCenter, Graphics.FONT_XTINY, "101010", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
     private function drawCompactTriPill(

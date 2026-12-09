@@ -2289,4 +2289,40 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       "Garmin CIQ app must ignore watch-originated manual start echoes, reset auto-detector state on manual start, and use exact button touch hitboxes"
     );
   });
+
+  it("prevents Garmin Connect IQ! crashes (gyro sampleRate, inactive sensor guard, O(N) prefix-sum analysis) and handles Spark internal [0] Coach Pro activation", () => {
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    assert.ok(
+      ciqSrc.includes("mIsAppActive") &&
+        ciqSrc.includes("(Sensor has :GyroscopeData)") &&
+        ciqSrc.includes(":sampleRate => gHz") &&
+        ciqSrc.includes("function fastEmaAlpha(") &&
+        ciqSrc.includes("preSettleBufs") &&
+        !ciqSrc.includes("Math.pow("),
+      "Garmin CIQ app must guard inactive sensor mutations, pass explicit :sampleRate to :gyroscope, and use O(N) prefix-sum + Padé EMA without Math.pow Watchdog spikes"
+    );
+
+    const authSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/authService.ts"),
+      "utf8"
+    );
+    const billingSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/billingService.ts"),
+      "utf8"
+    );
+    const rulesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "firestore.rules"),
+      "utf8"
+    );
+    assert.ok(
+      authSrc.includes("/^internal(\\s*\\[\\d+\\])?$/") &&
+        billingSrc.includes("/^internal(\\s*\\[\\d+\\])?$/") &&
+        rulesSrc.includes("isValidSparkCoachActivationOnUpdate") &&
+        rulesSrc.includes("canClaimOwnCoachInviteCode"),
+      "Auth/Billing services and Firestore rules must support verified Spark Coach Club & bounded Launch Promo Coach PRO activation when Cloud Functions return internal [0]"
+    );
+  });
 });

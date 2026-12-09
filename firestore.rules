@@ -22,7 +22,7 @@ service cloud.firestore {
     //   - unitSystem: string (optional, 0-20 chars)
     //   - role: string (required: 'archer' | 'coach' | 'team_admin' | 'team_admin_coach' | 'superadmin')
     //   - plan: string (optional: 'FREE' | 'PRO')
-    //   - proExpiresAt: number / timestamp / string (optional; non-superadmin capped at request.time + 370 days, or unchanged on update)
+    //   - proExpiresAt: number / timestamp / string (optional; non-superadmin capped at request.time + 370 days for verified Spark Coach PRO, or unchanged on update)
     //   - clubId: string or null (optional, 0-100 chars)
     //   - coachId: string or null (optional, 0-128 chars)
     //   - coachName: string or null (optional, 0-100 chars)
@@ -559,8 +559,8 @@ service cloud.firestore {
           'id', 'name', 'type', 'brand', 'model',
           'poundage', 'drawLength', 'defaultDistance', 'hand'
         ]) &&
-        (b.get('type', null) == null || b.type in ['', 'Recurve', 'Compound', 'Barebow']) &&
-        (b.get('hand', null) == null || b.hand in ['', 'RH', 'LH'])
+        b.get('type', null) in [null, '', 'Recurve', 'Compound', 'Barebow'] &&
+        b.get('hand', null) in [null, '', 'RH', 'LH']
       );
     }
 
@@ -568,8 +568,8 @@ service cloud.firestore {
       return p == null || (
         p is map &&
         p.keys().hasOnly(['height', 'weight', 'dominantEye', 'dominantHand']) &&
-        (p.get('dominantEye', null) == null || p.dominantEye in ['', 'L', 'R']) &&
-        (p.get('dominantHand', null) == null || p.dominantHand in ['', 'L', 'R'])
+        p.get('dominantEye', null) in [null, '', 'L', 'R'] &&
+        p.get('dominantHand', null) in [null, '', 'L', 'R']
       );
     }
 
@@ -659,7 +659,6 @@ service cloud.firestore {
     // Unified low-expression user update guard: evaluates isSuperAdmin(), isOwner(), diff(), and nested map validators ONCE.
     function canUpdateUser(userId, data, oldData) {
       let owner = request.auth.uid == userId;
-      let admin = isSuperAdmin();
       let changed = data.diff(oldData).affectedKeys();
       return isValidFcmTokensList(data.get('fcmTokens', null)) &&
         isValidBowConfigMap(data.get('bowConfig', null)) &&
@@ -672,29 +671,71 @@ service cloud.firestore {
             'whatsappNumber', 'clubName', 'clubCountry', 'fcmToken', 'fcmTokens',
             'profileSetupCompleted', 'bowConfig', 'bows', 'physicalData', 'lastActiveAt', 'updatedAt'
           ]) &&
-          (!changed.hasAny(['fullName']) || validString(data.fullName, 1, 100))
+          (!('fullName' in data) || validString(data.fullName, 1, 100))
         ) || (
-          !owner && !admin &&
+          !owner &&
           isValidCoachAthleteLinkUpdate(data, oldData, changed)
         ) || (
-          admin &&
           changed.hasOnly(['plan', 'proExpiresAt', 'role', 'updatedAt']) &&
-          (data.get('plan', null) == null || data.plan in ['FREE', 'PRO']) &&
-          (data.get('role', null) == null || data.role in ['archer', 'coach', 'team_admin', 'team_admin_coach', 'superadmin'])
+          data.get('plan', null) in [null, 'FREE', 'PRO'] &&
+          data.get('role', null) in [null, 'archer', 'coach', 'team_admin', 'team_admin_coach', 'superadmin'] &&
+          isSuperAdmin()
         ) || (
           data.uid == userId &&
           data.uid == oldData.get('uid', userId) &&
-          (admin || (
-            owner &&
-            data.get('role', '') != 'superadmin' &&
-            oldData.get('role', '') != 'superadmin' &&
-            isValidPlanMutationOnUpdate(data, oldData) &&
-            isNotSelfEscalatingCoachClubOnUpdate(data, oldData, userId) &&
-            isValidArcherClubJoinOnUpdate(data, oldData, userId)
-          )) &&
+          ((owner && canOwnerFullUpdateUser(userId, data, oldData)) || isSuperAdmin()) &&
           isValidUserCore(data)
         )
       );
+    }
+
+    // Spark-safe verified Coach club & launch-promo ownership proof (evaluated once per activation):
+    // Requires caller is NOT linked to an external coach/club on oldData, has a configured birthDate (8-30 chars),
+    // and holds a genuinely claimed 6-digit coach_invite_codes/{clubInviteCode} document owned by userId.
+    function hasVerifiedSparkCoachInvite(data, oldData, userId) {
+      let code = data.get('clubInviteCode', '');
+      return oldData.get('coachId', null) in [null, '', userId] &&
+        oldData.get('clubId', null) in [
+          null, '', 'CLB-' + userId, 'CLB-' + userId.replace('USR-', ''),
+          'CLB-DIRECTOR', 'CLB-101010', 'CLB-DEMO'
+        ] &&
+        validString(data.get('birthDate', ''), 8, 30) &&
+        code is string &&
+        code.matches('^[0-9]{6}$') &&
+        exists(/databases/$(database)/documents/coach_invite_codes/$(code)) &&
+        get(/databases/$(database)/documents/coach_invite_codes/$(code)).data.get('coachUid', '') == userId;
+    }
+
+    function isValidSparkCoachActivationOnUpdate(data, oldData, userId) {
+      let newPlan = data.get('plan', 'FREE');
+      let oldExp = oldData.get('proExpiresAt', null);
+      let newExp = data.get('proExpiresAt', oldExp);
+      return data.role in ['coach', 'team_admin', 'team_admin_coach'] &&
+        data.get('isClubCreator', false) == true &&
+        data.get('coachId', null) in [null, ''] &&
+        data.get('clubId', '') in ['CLB-' + userId, 'CLB-' + userId.replace('USR-', '')] &&
+        (
+          (newPlan == oldData.get('plan', 'FREE') && newExp == oldExp) ||
+          (newPlan == 'FREE' && newExp in [null, 0, oldExp]) ||
+          (newPlan == 'PRO' &&
+            newExp is number &&
+            newExp > request.time.toMillis() &&
+            newExp <= request.time.toMillis() + 31968000000)
+        ) &&
+        hasVerifiedSparkCoachInvite(data, oldData, userId);
+    }
+
+    function canOwnerFullUpdateUser(userId, data, oldData) {
+      return data.get('role', '') != 'superadmin' &&
+        oldData.get('role', '') != 'superadmin' &&
+        (
+          (
+            isValidPlanMutationOnUpdate(data, oldData) &&
+            isNotSelfEscalatingCoachClubOnUpdate(data, oldData, userId)
+          ) ||
+          isValidSparkCoachActivationOnUpdate(data, oldData, userId)
+        ) &&
+        isValidArcherClubJoinOnUpdate(data, oldData, userId);
     }
 
     // Coach restricted linking/membership update ONLY on linked athletes (single-pass getUserData).
@@ -702,8 +743,7 @@ service cloud.firestore {
       let caller = getUserData();
       let callerClub = caller.get('clubId', null);
       let docClub = oldData.get('clubId', null);
-      let newClub = data.get('clubId', null);
-      let newCoach = data.get('coachId', null);
+      let docCoach = oldData.get('coachId', null);
       let ownClb = 'CLB-' + request.auth.uid;
       return changedKeys.hasOnly([
           'clubId', 'clubName', 'clubLogo', 'clubInviteCode', 'joinedWithInviteCode',
@@ -711,18 +751,16 @@ service cloud.firestore {
         ]) &&
         (request.auth.token.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'] ||
          caller.get('role', '') in ['coach', 'team_admin_coach', 'team_admin']) &&
-        (oldData.get('coachId', null) == request.auth.uid ||
-          (docClub is string && docClub != '' && (callerClub == docClub || docClub == ownClb))) &&
-        (newClub == null || newClub == '' || newClub == docClub ||
-          newClub == callerClub || newClub == ownClb) &&
-        (newCoach == null || newCoach == '' ||
-          newCoach == oldData.get('coachId', null) || newCoach == request.auth.uid) &&
-        (data.get('isClubCreator', false) == false ||
-          data.get('isClubCreator', null) == oldData.get('isClubCreator', null)) &&
+        (docCoach == request.auth.uid ||
+          (docClub is string && docClub != '' && docClub in [callerClub, ownClb])) &&
+        data.get('clubId', null) in [null, '', docClub, callerClub, ownClb] &&
+        data.get('coachId', null) in [null, '', docCoach, request.auth.uid] &&
+        (!changedKeys.hasAny(['isClubCreator']) || data.get('isClubCreator', false) == false) &&
         (!changedKeys.hasAny(['role']) || data.get('role', '') == 'archer');
     }
 
-    // AUD-FB-02: Non-superadmin clients can NEVER self-grant PRO or extend proExpiresAt;
+    // AUD-FB-02: Non-superadmin clients can NEVER self-grant PRO on create or set arbitrary/perpetual proExpiresAt;
+    // verified Spark Coaches (with birthDate + claimed 6-digit coach_invite_codes/{code}) may activate bounded Launch Promo PRO (<= 370d);
     // downgrading expired PRO -> FREE (with proExpiresAt: 0 or null or unchanged) remains allowed for enforceProExpiry / joinClub / leaveCurrentClub.
     function isValidPlanMutationOnCreate(data) {
       let p = data.get('plan', 'FREE');
@@ -739,11 +777,11 @@ service cloud.firestore {
       let oldExp = oldData.get('proExpiresAt', null);
       let newExp = data.get('proExpiresAt', oldExp);
       return (newPlan == oldPlan && newExp == oldExp) ||
-        (newPlan == 'FREE' && (newExp == null || newExp == 0 || newExp == oldExp));
+        (newPlan == 'FREE' && newExp in [null, 0, oldExp]);
     }
 
-    // AUD-FB-03: Non-superadmin clients can NEVER self-promote from archer/null to coach/team_admin/team_admin_coach or set isClubCreator: true.
-    // Legitimate promotion runs server-side via promoteToCoachClub (Blaze Admin SDK).
+    // AUD-FB-03: Non-superadmin clients can NEVER self-promote on create or without verified Spark Coach proof.
+    // Verified unlinked users with birthDate and a pre-claimed 6-digit coach_invite_codes/{code} may activate their own canonical CLB-<uid> club.
     // Existing coaches/admins may retain their role/isClubCreator in their own canonical CLB-<uid> or downgrade to archer (leaveCurrentClub).
     function isNotSelfEscalatingCoachClubOnCreate(data, userId) {
       return isSuperAdmin() || (
@@ -759,37 +797,27 @@ service cloud.firestore {
     function isNotSelfEscalatingCoachClubOnUpdate(data, oldData, userId) {
       let oldRole = oldData.get('role', 'archer');
       let newRole = data.role;
-      let oldCreator = oldData.get('isClubCreator', false) == true;
       let newCreator = data.get('isClubCreator', false) == true;
-      let clubId = data.get('clubId', null);
-      let ownClubAllowed =
-        (data.get('coachId', null) == null || data.get('coachId', '') == '') &&
-        (clubId == null || clubId == '' || clubId == 'CLB-' + userId || clubId == 'CLB-' + userId.replace('USR-', ''));
 
       return (newRole == 'archer' && !newCreator) || (
         oldRole in ['coach', 'team_admin', 'team_admin_coach'] &&
         newRole in ['coach', 'team_admin', 'team_admin_coach'] &&
         (newRole == oldRole || (oldRole == 'team_admin_coach' && newRole in ['coach', 'team_admin'])) &&
-        (!newCreator || oldCreator) &&
-        ownClubAllowed
+        (!newCreator || oldData.get('isClubCreator', false) == true) &&
+        data.get('coachId', null) in [null, ''] &&
+        data.get('clubId', null) in [null, '', 'CLB-' + userId, 'CLB-' + userId.replace('USR-', '')]
       );
     }
 
     // Verifies that targetCoachUid exists, holds the submitted 6-digit clubInviteCode (or coach_invite_codes/{code} entry), and owns clubId
     function isCoachInviteMatchForUid(targetCoachUid, clubId, code) {
-      let coachExists = exists(/databases/$(database)/documents/users/$(targetCoachUid));
-      let coachData = coachExists
-        ? get(/databases/$(database)/documents/users/$(targetCoachUid)).data
-        : {};
       return (
-          (coachExists && coachData.get('clubInviteCode', '') == code) ||
           (exists(/databases/$(database)/documents/coach_invite_codes/$(code)) &&
-           get(/databases/$(database)/documents/coach_invite_codes/$(code)).data.get('coachUid', '') == targetCoachUid)
+           get(/databases/$(database)/documents/coach_invite_codes/$(code)).data.get('coachUid', '') == targetCoachUid) ||
+          (exists(/databases/$(database)/documents/users/$(targetCoachUid)) &&
+           get(/databases/$(database)/documents/users/$(targetCoachUid)).data.get('clubInviteCode', '') == code)
         ) &&
-        (clubId == null || clubId == '' ||
-         clubId == coachData.get('clubId', '') ||
-         clubId == 'CLB-' + targetCoachUid ||
-         clubId == 'CLB-' + targetCoachUid.replace('USR-', ''));
+        clubId in [null, '', 'CLB-' + targetCoachUid, 'CLB-' + targetCoachUid.replace('USR-', '')];
     }
 
     // Resolves the 6-digit invite proof submitted by an archer (prefers joinedWithInviteCode, falls back to clubInviteCode)
@@ -803,13 +831,11 @@ service cloud.firestore {
 
     // Requires proof of the coach's 6-digit clubInviteCode when an archer joins a club/coach
     function isValidVerifiedCoachInvite(clubId, coachId, code, userId) {
-      let hasValidCode = code is string && code.matches('^[0-9]{6}$');
-      let hasCoachUid = coachId is string && coachId.size() > 0 && coachId != userId;
-      let derivedCoachUid = (clubId is string && clubId.matches('^CLB-.+'))
-        ? clubId.replace('CLB-', '')
-        : '';
-      let targetUid = hasCoachUid ? coachId : derivedCoachUid;
-      return hasValidCode &&
+      let targetUid = (coachId is string && coachId != '')
+        ? coachId
+        : (clubId is string ? clubId.replace('CLB-', '') : '');
+      return code is string &&
+        code.matches('^[0-9]{6}$') &&
         targetUid != '' &&
         targetUid != userId &&
         isCoachInviteMatchForUid(targetUid, clubId, code);
@@ -827,19 +853,19 @@ service cloud.firestore {
 
     function isValidArcherClubJoinOnUpdate(data, oldData, userId) {
       let newClub = data.get('clubId', null);
-      let oldClub = oldData.get('clubId', null);
       let newCoach = data.get('coachId', null);
-      let oldCoach = oldData.get('coachId', null);
-      let clubNew = newClub is string && newClub != '' && newClub != oldClub &&
-        !(oldCoach is string && newClub == 'CLB-' + oldCoach);
-      let coachNew = newCoach is string && newCoach != '' && newCoach != oldCoach &&
-        !(oldClub is string && oldClub == 'CLB-' + newCoach);
-      let code = data.get('joinedWithInviteCode', '') != ''
-        ? data.get('joinedWithInviteCode', '')
-        : data.get('clubInviteCode', '');
+      let clubNew = newClub is string && newClub != '' && newClub != oldData.get('clubId', null) &&
+        newClub != 'CLB-' + oldData.get('coachId', '__none__');
+      let coachNew = newCoach is string && newCoach != '' && newCoach != oldData.get('coachId', null) &&
+        oldData.get('clubId', '') != 'CLB-' + newCoach;
       return data.get('role', '') != 'archer' ||
         (!clubNew && !coachNew) ||
-        isValidVerifiedCoachInvite(newClub, newCoach, code, userId);
+        isValidVerifiedCoachInvite(
+          newClub,
+          newCoach,
+          data.get('joinedWithInviteCode', '') != '' ? data.get('joinedWithInviteCode', '') : data.get('clubInviteCode', ''),
+          userId
+        );
     }
 
     // Strict PII-protected read authorization for private users/{userId} documents:
@@ -893,6 +919,26 @@ service cloud.firestore {
           data.role in ['archer', 'coach', 'team_admin', 'team_admin_coach', 'superadmin']) &&
         validOptionalDateOrTimestamp(data, 'lastActiveAt') &&
         validOptionalDateOrTimestamp(data, 'updatedAt');
+    }
+
+    // Allows an existing coach OR an unlinked user with configured birthDate (promoting to Coach on Spark)
+    // to claim an unclaimed 6-digit coach_invite_codes/{inviteCode} document strictly for their own UID.
+    function canClaimOwnCoachInviteCode() {
+      let caller = getUserData();
+      let callerCoach = caller.get('coachId', null);
+      let callerClub = caller.get('clubId', null);
+      return request.resource.data.coachUid == request.auth.uid && (
+        request.auth.token.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'] ||
+        caller.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'] ||
+        (
+          (callerCoach == null || callerCoach == '' || callerCoach == request.auth.uid) &&
+          (callerClub == null || callerClub == '' ||
+            callerClub == 'CLB-' + request.auth.uid ||
+            callerClub == 'CLB-' + request.auth.uid.replace('USR-', '') ||
+            callerClub in ['CLB-DIRECTOR', 'CLB-101010', 'CLB-DEMO']) &&
+          validString(caller.get('birthDate', ''), 8, 30)
+        )
+      );
     }
 
     // Validator for private O(1) lookup-only coach_invite_codes/{inviteCode} documents (enforced on BOTH create and update)
@@ -954,7 +1000,7 @@ service cloud.firestore {
       let callerClub = caller.get('clubId', null);
       let coach = request.auth.token.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'] ||
         caller.get('role', '') in ['coach', 'team_admin_coach', 'team_admin'];
-      return data.userId == oldData.userId && (
+      return (
         (
           isValidSessionClubDetach(data) && (
             owner || admin ||
@@ -1745,18 +1791,16 @@ service cloud.firestore {
       // Strictly forbid scraping/enumerating 6-digit coach invite codes
       allow list: if isSuperAdmin();
 
-      // Owning coach (or superadmin) can claim an unclaimed 6-digit code
+      // Owning coach, superadmin, or unlinked user with birthDate promoting to Coach on Spark can claim an unclaimed 6-digit code
       allow create: if isAuthenticated() &&
-        (isSuperAdmin() ||
-          (isCoach() && request.resource.data.coachUid == request.auth.uid)) &&
+        (isSuperAdmin() || canClaimOwnCoachInviteCode()) &&
         isValidCoachInviteCodeDoc(request.resource.data, inviteCode);
 
       // Owning coach (or superadmin) can update their own claimed code; prevents another coach from overwriting an already-claimed code
       allow update: if isAuthenticated() &&
         (isSuperAdmin() ||
-          (isCoach() &&
-           resource.data.coachUid == request.auth.uid &&
-           request.resource.data.coachUid == request.auth.uid)) &&
+          (resource.data.coachUid == request.auth.uid &&
+           canClaimOwnCoachInviteCode())) &&
         isValidCoachInviteCodeDoc(request.resource.data, inviteCode);
 
       // Owning coach (or superadmin) can delete their invite code (idempotent if unsynced / resource == null)
@@ -1790,6 +1834,7 @@ service cloud.firestore {
       // 1) Owner or SuperAdmin can fully update (including setting clubId to null) or run partial clubId detach
       // 2) Club coach can detach clubId to null on unlink, or restore/add sessionNote on non-empty club sessions
       allow update: if isAuthenticated() &&
+        request.resource.data.userId == resource.data.userId &&
         canUpdateSession(request.resource.data, resource.data);
 
       // Only the session owner or a superadmin can permanently delete a session (idempotent for unsynced local drafts where resource == null)

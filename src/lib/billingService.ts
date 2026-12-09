@@ -221,7 +221,12 @@ function isFunctionsUnavailableError(err: unknown): boolean {
     code.includes("not-found") ||
     code.includes("unavailable") ||
     code.includes("unimplemented") ||
-    (code.includes("internal") && (msg.includes("cors") || msg.includes("failed to fetch") || msg === "internal"))
+    code.includes("deadline-exceeded") ||
+    (code.includes("internal") &&
+      (msg.includes("cors") ||
+        msg.includes("failed to fetch") ||
+        msg.includes("network") ||
+        /^internal(\s*\[\d+\])?$/.test(msg)))
   );
 }
 
@@ -333,7 +338,7 @@ export async function activateCoachLaunchPromo(
         return { success: true, updatedUser };
       } catch (fnErr: unknown) {
         if (isFunctionsUnavailableError(fnErr)) {
-          // Spark fallback check: if server already granted PRO (e.g. via SuperAdmin), sync down cleanly without poisoning syncQueue
+          // 1) Spark check: if server already carries active PRO (e.g. granted by SuperAdmin), sync down cleanly
           const snap = await getDoc(doc(db, "users", user.uid)).catch(() => null);
           const remoteData = snap && snap.exists() ? (snap.data() as Record<string, unknown>) : null;
           if (
@@ -345,6 +350,87 @@ export async function activateCoachLaunchPromo(
             const updatedUser = await persistServerVerifiedCoachUser(user, remoteData, null);
             return { success: true, updatedUser };
           }
+
+          // 2) Spark Launch Promo activation (`CONTINUAR GRATIS — $0.00`):
+          // Claim verified `coach_invite_codes/{code}` first via `promoteUserToCoachClub`, then commit bounded PRO expiry (<= 365d)
+          // directly to `users/{uid}` without writing to server-only `subscription_audit_logs` or `cola_sincronizacion`.
+          const hasPaidReceipt = Boolean(receiptPayload?.purchaseToken || receiptPayload?.receiptData);
+          if (IS_LAUNCH_PROMO_FREE && !hasPaidReceipt) {
+            if (isLinkedToExternalCoach(user)) {
+              throw new Error(
+                txBilling(
+                  "Debes desvincularte de tu entrenador actual en Perfil antes de activar tu propio portal Coach PRO.",
+                  "You must leave your current coach's club in Profile before activating your own Coach PRO portal."
+                )
+              );
+            }
+
+            const [{ promoteUserToCoachClub }, { setDoc }, { sanitizeForFirestore }] = await Promise.all([
+              import("@/lib/authService"),
+              import("firebase/firestore"),
+              import("@/lib/db/indexedDB")
+            ]);
+
+            const desiredRole: "coach" | "team_admin" | "team_admin_coach" =
+              user.role === "coach" || user.role === "team_admin" || user.role === "team_admin_coach"
+                ? user.role
+                : "team_admin_coach";
+
+            const coachUser = await promoteUserToCoachClub(user, {
+              desiredRole,
+              birthDate: user.birthDate,
+              clubName: user.clubName,
+              clubCountry: user.clubCountry || user.country
+            });
+
+            const nowMs = Date.now();
+            const promoPeriodMs = isAnnual ? COACH_PRO_ANNUAL_PERIOD_MS : COACH_PRO_PERIOD_MS;
+            const promoExpiresAt = nowMs + promoPeriodMs;
+
+            const proDocPayload: UserProfile = {
+              ...coachUser,
+              plan: "PRO",
+              proExpiresAt: promoExpiresAt,
+              profileSetupCompleted: true,
+              updatedAt: nowMs
+            };
+
+            await setDoc(doc(db, "users", user.uid), sanitizeForFirestore(proDocPayload), {
+              merge: true
+            });
+
+            const localAudit = {
+              id: generateResilientId("SUB"),
+              userId: user.uid,
+              userName: (coachUser.fullName || coachUser.email || user.uid).slice(0, 128),
+              previousPlan: user.plan || "FREE",
+              newPlan: "PRO" as const,
+              sku: canonicalSku,
+              expiresAt: promoExpiresAt,
+              createdAt: nowMs,
+              updatedAt: nowMs,
+              timestamp: getLocalISODate(nowMs),
+              source: "launch_promo_spark",
+              reason: `Activación Bonificada de Lanzamiento (${isAnnual ? "Anual 365d" : "Mensual 30d"})`
+            };
+
+            const updatedUser = await persistServerVerifiedCoachUser(
+              coachUser,
+              {
+                plan: "PRO",
+                proExpiresAt: promoExpiresAt,
+                role: coachUser.role,
+                isClubCreator: true,
+                clubId: coachUser.clubId,
+                clubInviteCode: coachUser.clubInviteCode,
+                coachId: null,
+                updatedAt: nowMs
+              },
+              localAudit
+            );
+            return { success: true, updatedUser };
+          }
+
           throw new Error(
             txBilling(
               "El servicio de activación en la nube no está disponible en este momento. Inténtalo de nuevo más tarde.",
