@@ -220,7 +220,7 @@
         ]
       },
       {
-        "source": "/Archery101010-Mobile-v2.202.aab",
+        "source": "/Archery101010-Mobile-v2.203.aab",
         "headers": [
           {
             "key": "Content-Type",
@@ -228,7 +228,7 @@
           },
           {
             "key": "Content-Disposition",
-            "value": "attachment; filename=\"Archery101010-Mobile-v2.202.aab\""
+            "value": "attachment; filename=\"Archery101010-Mobile-v2.203.aab\""
           },
           {
             "key": "Cache-Control",
@@ -237,7 +237,7 @@
         ]
       },
       {
-        "source": "/Archery101010-WearOS-v2.202.aab",
+        "source": "/Archery101010-WearOS-v2.203.aab",
         "headers": [
           {
             "key": "Content-Type",
@@ -245,7 +245,7 @@
           },
           {
             "key": "Content-Disposition",
-            "value": "attachment; filename=\"Archery101010-WearOS-v2.202.aab\""
+            "value": "attachment; filename=\"Archery101010-WearOS-v2.203.aab\""
           },
           {
             "key": "Cache-Control",
@@ -374,12 +374,12 @@
       },
       {
         "source": "/download-aab",
-        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-Mobile-v2.202.aab",
+        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-Mobile-v2.203.aab",
         "type": 302
       },
       {
         "source": "/download-wear-aab",
-        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-WearOS-v2.202.aab",
+        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-WearOS-v2.203.aab",
         "type": 302
       }
     ],

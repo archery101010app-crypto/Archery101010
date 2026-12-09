@@ -2297,12 +2297,23 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
     );
     assert.ok(
       ciqSrc.includes("mIsAppActive") &&
+        ciqSrc.includes("mPendingAnaJob") &&
+        ciqSrc.includes("getMaxSampleRateForSensorType") &&
+        ciqSrc.includes("stopWallAge = (nowEpochMs - reqStop).abs()") &&
         ciqSrc.includes("(Sensor has :GyroscopeData)") &&
         ciqSrc.includes(":sampleRate => gHz") &&
         ciqSrc.includes("function fastEmaAlpha(") &&
         ciqSrc.includes("preSettleBufs") &&
+        !ciqSrc.includes("gyroRegGuard2") &&
         !ciqSrc.includes("Math.pow("),
-      "Garmin CIQ app must guard inactive sensor mutations, pass explicit :sampleRate to :gyroscope, and use O(N) prefix-sum + Padé EMA without Math.pow Watchdog spikes"
+      "Garmin CIQ app must defer finalizeAnalysisWindow via mPendingAnaJob (<130 TVM stack slots), guard inactive sensor mutations, use getMaxSampleRateForSensorType + wall-clock pre-pairing shot guards, pass explicit :sampleRate to :gyroscope, and use O(N) prefix-sum + Padé EMA without Math.pow Watchdog spikes"
+    );
+    const onInactiveMatch = ciqSrc.match(/function\s+onInactive\s*\([^)]*\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
+    assert.ok(onInactiveMatch, "Archery101010WatchApp must implement onInactive(state)");
+    assert.ok(
+      !onInactiveMatch[0].includes("unregisterHighFreqAccelerometer") &&
+        !onInactiveMatch[0].includes("setGpsLocationActive"),
+      "onInactive(state) must never mutate Sensor or Position states while entering Connect IQ inactive mode"
     );
 
     const authSrc = fs.readFileSync(
