@@ -2336,4 +2336,32 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       "Auth/Billing services and Firestore rules must support verified Spark Coach Club & bounded Launch Promo Coach PRO activation when Cloud Functions return internal [0]"
     );
   });
+
+  it("prevents post-pairing Garmin Connect IQ! crashes (<215 WatchView CLASSDEF members, on-demand high-freq IMU, runtimeStage self-heal, UTF-8 byte + scientific notation parsers)", () => {
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    const viewMatch = ciqSrc.match(/class\s+Archery101010WatchView\s+extends\s+WatchUi\.View\s*\{([\s\S]*?)\n\}/);
+    assert.ok(viewMatch, "Archery101010WatchView class block must be extractable");
+    const viewBody = viewMatch[1];
+    const classLevelDecls = viewBody.match(/^\s{4}(?:(?:public|private|hidden)\s+)?(?:var|const|function)\s+\w+/gm) ?? [];
+    assert.ok(
+      classLevelDecls.length <= 210,
+      `Archery101010WatchView must stay <= 210 own members to avoid CIQ 6.0+ 256-slot CLASSDEF overflow (found ${classLevelDecls.length})`
+    );
+    assert.ok(
+      !ciqSrc.includes(".toCharArray()"),
+      "Archery101010WatchApp.mc must use UTF-8 byte parsing (.toUtf8Array()) instead of .toCharArray()"
+    );
+    assert.ok(
+      ciqSrc.includes("bytes[i] == 101 || bytes[i] == 69") &&
+        ciqSrc.includes('runtimeStage("P_GYRO")') &&
+        ciqSrc.includes('runtimeStage("P_ACCEL")') &&
+        ciqSrc.includes("if (analysisMode && (manualAnalysisRecording || autoDetectEnabled || mPendingAnaJob != null))") &&
+        ciqSrc.includes("if (!isBleConnected && $.isValidSessionToken(mCloudSessionToken))") &&
+        ciqSrc.includes("APP_VER_LABEL"),
+      "Garmin CIQ app must parse scientific-notation floats, guard high-freq IMU registration with P_GYRO/P_ACCEL self-healing and on-demand activation, skip orphan BLE transmit in Cloud mode, and display APP_VER_LABEL on Pairing screen"
+    );
+  });
 });

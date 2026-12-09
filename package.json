@@ -1,6 +1,6 @@
 {
   "name": "archery-app",
-  "version": "2.203.0",
+  "version": "2.204.0",
   "private": true,
   "engines": {
     "node": ">=22.6.0"
@@ -9,6 +9,7 @@
     "dev": "next dev",
     "prebuild": "node scripts/verify-no-regressions.js && node --test tests/archery-core.test.ts tests/audit-remediations.test.ts",
     "build": "next build",
+    "postbuild": "node scripts/copy-versioned-iq.js",
     "start": "next start",
     "lint": "eslint",
     "check:hooks": "node scripts/verify-no-regressions.js",

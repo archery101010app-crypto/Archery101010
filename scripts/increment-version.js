@@ -76,7 +76,7 @@ if (fs.existsSync(wearGradlePath)) {
   console.log(`Updated android/wear/build.gradle with: versionCode ${wearVCode}, versionName "${displayVersion}"`);
 }
 
-// 5b. Update garmin-ciq/manifest.xml version automatically alongside Mobile & Wear OS
+// 5b. Update garmin-ciq/manifest.xml and Archery101010WatchApp.mc version labels automatically alongside Mobile & Wear OS
 const garminManifestPath = path.join(__dirname, '../garmin-ciq/manifest.xml');
 if (fs.existsSync(garminManifestPath)) {
   let garminManifest = fs.readFileSync(garminManifestPath, 'utf8');
@@ -84,6 +84,14 @@ if (fs.existsSync(garminManifestPath)) {
   garminManifest = garminManifest.replace(/(<iq:application[^>]*?\bversion=["'])[0-9.]+(["'])/, `$1${newVersion}$2`);
   fs.writeFileSync(garminManifestPath, garminManifest, 'utf8');
   console.log(`Updated garmin-ciq/manifest.xml with: version="${newVersion}"`);
+}
+const garminWatchAppMcPath = path.join(__dirname, '../garmin-ciq/source/Archery101010WatchApp.mc');
+if (fs.existsSync(garminWatchAppMcPath)) {
+  let garminMc = fs.readFileSync(garminWatchAppMcPath, 'utf8');
+  garminMc = garminMc.replace(/BOOT_GUARD_VER\s*=\s*"[^"]+"/, `BOOT_GUARD_VER = "${displayVersion}"`);
+  garminMc = garminMc.replace(/APP_VER_LABEL\s*=\s*"v[^"]+"/, `APP_VER_LABEL = "v${displayVersion}"`);
+  fs.writeFileSync(garminWatchAppMcPath, garminMc, 'utf8');
+  console.log(`Updated garmin-ciq/source/Archery101010WatchApp.mc BOOT_GUARD_VER & APP_VER_LABEL to v${displayVersion}`);
 }
 
 // 5c. Update iOS Xcode project (ios/App/App.xcodeproj/project.pbxproj) MARKETING_VERSION & CURRENT_PROJECT_VERSION
@@ -159,6 +167,7 @@ if (fs.existsSync(firebaseJsonPath)) {
   let fbContent = fs.readFileSync(firebaseJsonPath, 'utf8');
   fbContent = fbContent.replace(/Archery101010-Mobile-v\d+\.\d+(?:\.\d+)?\.aab/g, `Archery101010-Mobile-v${displayVersion}.aab`);
   fbContent = fbContent.replace(/Archery101010-WearOS-v\d+\.\d+(?:\.\d+)?\.aab/g, `Archery101010-WearOS-v${displayVersion}.aab`);
+  fbContent = fbContent.replace(/Archery101010-v\d+\.\d+(?:\.\d+)?\.iq/g, `Archery101010-v${displayVersion}.iq`);
   if (
     !fbContent.includes('/Plan-Asesoria-Coach-Rodrigo-Saborio-Archery101010.pdf') ||
     !fbContent.includes('/Plan-Asesoria-Documento-Coach-Rodrigo-Saborio-Archery101010.pdf')
