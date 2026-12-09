@@ -2,7 +2,9 @@ import "./register-ts-hooks.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { UserProfile } from "../src/lib/authService.ts";
 import type { BiometricSessionSnapshot } from "../src/lib/scoring/biometricsEngine.ts";
@@ -2363,5 +2365,134 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
         ciqSrc.includes("APP_VER_LABEL"),
       "Garmin CIQ app must parse scientific-notation floats, guard high-freq IMU registration with P_GYRO/P_ACCEL self-healing and on-demand activation, skip orphan BLE transmit in Cloud mode, and display APP_VER_LABEL on Pairing screen"
     );
+  });
+
+  it("keeps Garmin TVM CODE section < 64KB (0x10000), qualifies 100% of module calls in WatchView, clears runtimeStage on sensor success, and serializes BLE polls", () => {
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    const verSrc = fs.readFileSync(path.resolve(process.cwd(), "src/lib/version.ts"), "utf8");
+    const appVerMatch = verSrc.match(/APP_VERSION\s*=\s*"([^"]+)"/);
+    assert.ok(appVerMatch, "APP_VERSION must exist in src/lib/version.ts");
+    const appVer = appVerMatch[1];
+
+    const manifestSrc = fs.readFileSync(path.resolve(process.cwd(), "garmin-ciq/manifest.xml"), "utf8");
+    assert.ok(
+      manifestSrc.includes(`version="${appVer}.0"`) &&
+        ciqSrc.includes(`BOOT_GUARD_VER = "${appVer}"`) &&
+        ciqSrc.includes(`APP_VER_LABEL = "v${appVer}"`),
+      `Garmin manifest.xml, BOOT_GUARD_VER, and APP_VER_LABEL must stay synchronized to v${appVer}`
+    );
+
+    const viewMatch = ciqSrc.match(/class\s+Archery101010WatchView\s+extends\s+WatchUi\.View\s*\{([\s\S]*?)\n\}/);
+    assert.ok(viewMatch && viewMatch.index !== undefined, "Archery101010WatchView block must be extractable");
+    const viewBody = viewMatch[1];
+    const afterView = ciqSrc.slice(viewMatch.index + viewMatch[0].length);
+    const globalFns = [...afterView.matchAll(/^function\s+(\w+)\s*\(/gm)].map((m) => m[1]);
+    const viewMethods = new Set(
+      [...viewBody.matchAll(/^\s{4}(?:(?:public|private|hidden)\s+)?function\s+(\w+)/gm)].map((m) => m[1])
+    );
+    const unqualifiedInView: string[] = [];
+    for (const gf of globalFns) {
+      if (viewMethods.has(gf)) continue;
+      const re = new RegExp(`(?<!\\$\\.)\\b${gf}\\s*\\(`, "g");
+      if (re.test(viewBody)) {
+        unqualifiedInView.push(gf);
+      }
+    }
+    assert.deepEqual(
+      unqualifiedInView,
+      [],
+      `Every global helper invoked inside Archery101010WatchView must be $.qualified (found unqualified: ${unqualifiedInView.join(", ")})`
+    );
+
+    const regFnMatch = ciqSrc.match(/function\s+registerHighFreqAccelerometer\s*\(\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
+    assert.ok(regFnMatch, "registerHighFreqAccelerometer must exist");
+    const regBody = regFnMatch[0];
+    assert.ok(
+      regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), optsNativeGyro);\n                            mApp.clearRuntimeStage();") &&
+        regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), optsAutoGyro);\n                        mApp.clearRuntimeStage();") &&
+        regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), opts);\n                    mApp.clearRuntimeStage();"),
+      "registerHighFreqAccelerometer must clear runtimeStage immediately after every successful registerSensorDataListener call and keep native optsAutoGyro fallback"
+    );
+    assert.ok(
+      ciqSrc.includes("mPollInFlightMs") &&
+        ciqSrc.includes("(mPollInFlightMs > 0 && now >= mPollInFlightMs && (now - mPollInFlightMs) < 10000)"),
+      "Cloud polling and heartbeat pings must enforce single-flight BLE HTTP serialization via mPollInFlightMs"
+    );
+
+    const iqPath = path.resolve(process.cwd(), "public/Archery101010.iq");
+    assert.ok(fs.existsSync(iqPath), "Compiled public/Archery101010.iq must exist");
+    const iqHeader = fs.readFileSync(iqPath).subarray(0, 6).toString("hex");
+    assert.equal(iqHeader, "377abcaf271c", "public/Archery101010.iq must be a valid Connect IQ 7z package");
+
+    const appDataDir = process.env.APPDATA || "";
+    const sdkRoot = appDataDir ? path.join(appDataDir, "Garmin", "ConnectIQ", "Sdks") : "";
+    if (process.platform === "win32" && sdkRoot && fs.existsSync(sdkRoot)) {
+      const sdks = fs
+        .readdirSync(sdkRoot)
+        .filter((d) => d.startsWith("connectiq-sdk-win-"))
+        .sort();
+      const latestJar = sdks.length > 0 ? path.join(sdkRoot, sdks[sdks.length - 1], "bin", "monkeybrains.jar") : "";
+      const fr965Cfg = path.join(appDataDir, "Garmin", "ConnectIQ", "Devices", "fr965", "compiler.json");
+      if (latestJar && fs.existsSync(latestJar) && fs.existsSync(fr965Cfg)) {
+        const tmpPrg = path.join(os.tmpdir(), `archery_ciq_fr965_${process.pid}.prg`);
+        try {
+          execFileSync(
+            "java",
+            [
+              "-Xms1g",
+              "-Dfile.encoding=UTF-8",
+              "-Dapple.awt.UIElement=true",
+              "-jar",
+              latestJar,
+              "-w",
+              "-r",
+              "-l",
+              "2",
+              "--no-gen-styles",
+              "-d",
+              "fr965",
+              "-f",
+              path.resolve(process.cwd(), "garmin-ciq/monkey.jungle"),
+              "-y",
+              path.resolve(process.cwd(), "garmin-ciq/developer_key.der"),
+              "-o",
+              tmpPrg
+            ],
+            { stdio: "pipe" }
+          );
+          const prg = fs.readFileSync(tmpPrg);
+          let off = 0;
+          let codeLen = 0;
+          let maxExcPc = 0;
+          while (off + 8 <= prg.length) {
+            const secType = prg.readUInt32BE(off);
+            const secLen = prg.readUInt32BE(off + 4);
+            if (secType === 0xc0debabe) {
+              codeLen = secLen;
+            } else if (secType === 0x0ece7105) {
+              for (let pos = off + 10; pos + 3 <= off + 8 + secLen; pos += 3) {
+                const pc = (prg[pos] << 16) | (prg[pos + 1] << 8) | prg[pos + 2];
+                if (pc > maxExcPc) maxExcPc = pc;
+              }
+            }
+            off += 8 + secLen;
+          }
+          assert.ok(
+            codeLen > 20000 && codeLen < 65536,
+            `FR965 release 0xc0debabe CODE section must stay strictly below 65536 bytes (found ${codeLen})`
+          );
+          assert.ok(
+            maxExcPc < 65536,
+            `FR965 exception table PC offsets must stay strictly below 65536 (found maxExcPc=${maxExcPc})`
+          );
+        } finally {
+          fs.rmSync(tmpPrg, { force: true });
+          fs.rmSync(`${tmpPrg}.debug.xml`, { force: true });
+        }
+      }
+    }
   });
 });

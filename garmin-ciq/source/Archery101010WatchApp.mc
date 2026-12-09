@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.204";
+    hidden const BOOT_GUARD_VER = "2.205";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -313,6 +313,7 @@ class Archery101010WatchView extends WatchUi.View {
     hidden var mCmdSeq as Lang.Number = 0;
     hidden var mPatchInFlight as Lang.Boolean = false;
     hidden var mPatchInFlightMs as Lang.Number = 0;
+    hidden var mPollInFlightMs as Lang.Number = 0;
     hidden var mInFlightCmdId as Lang.String = "";
     hidden var mLatestEnqueuedCmdId as Lang.String = "";
     hidden var mAwaitingPhoneSync as Lang.Boolean = false;
@@ -520,7 +521,7 @@ class Archery101010WatchView extends WatchUi.View {
         mApp.bootStage("S_CLOUD");
         if (!mApp.isBootSkipped("S_CLOUD")) {
             markUserActivity(false);
-            if (hasPairingCode && isValidPairingCode(pairingCode) && !isCloudSynced) {
+            if (hasPairingCode && $.isValidPairingCode(pairingCode) && !isCloudSynced) {
                 pollFirestoreCloud();
             }
         }
@@ -570,12 +571,18 @@ class Archery101010WatchView extends WatchUi.View {
     function markUserActivity(isWriteAction as Lang.Boolean) as Void {
         var now = System.getTimer();
         mLastActivityMs = now;
-        if (!isWriteAction && isValidSessionToken(mCloudSessionToken)) {
+        if (!isWriteAction && $.isValidSessionToken(mCloudSessionToken)) {
             var sinceLocalMs = (now >= mLastLocalActionMs) ? (now - mLastLocalActionMs) : 999999;
             if ((now < mLastCloudPollMs || (now - mLastCloudPollMs) >= 8000) && sinceLocalMs >= 1500) {
                 mLastCloudPollMs = now;
                 pollFirestoreCloud();
             }
+        }
+    }
+
+    function requestUpdateIfActive() as Void {
+        if (mApp.mIsAppActive) {
+            WatchUi.requestUpdate();
         }
     }
 
@@ -724,34 +731,39 @@ class Archery101010WatchView extends WatchUi.View {
                 }
                 if (maxGyroHz >= 10) {
                     mApp.runtimeStage("P_GYRO");
-                    var prefGHz = ((maxGyroHz % 26) == 0) ? 26 : ((sampleHz <= maxGyroHz) ? sampleHz : maxGyroHz);
+                    var prefGHz = ((maxGyroHz % 25) == 0 && sampleHz == 25) ? 25 : (((maxGyroHz % 26) == 0) ? 26 : ((sampleHz <= maxGyroHz) ? sampleHz : maxGyroHz));
                     var rawGyroRates = [prefGHz, 25, 26, 52, 50, 20] as Lang.Array<Lang.Number>;
                     for (var gr = 0; gr < rawGyroRates.size(); gr++) {
                         var gHz = rawGyroRates[gr];
-                        if (gHz < 10 || gHz > maxGyroHz) {
+                        if (gHz < 10 || gHz > maxGyroHz || (gr > 0 && gHz == prefGHz)) {
                             continue;
                         }
-                        if (gr > 0 && gHz == prefGHz) {
-                            continue;
-                        }
+                        var accPairHz = (gHz == 26 && maxHz >= 26 && (maxHz % 26) == 0) ? 26 : sampleHz;
                         try {
                             var optsNativeGyro = {
                                 :period => 1,
-                                :accelerometer => {
-                                    :enabled => true,
-                                    :sampleRate => sampleHz
-                                },
-                                :gyroscope => {
-                                    :enabled => true,
-                                    :sampleRate => gHz
-                                }
+                                :accelerometer => { :enabled => true, :sampleRate => accPairHz },
+                                :gyroscope => { :enabled => true, :sampleRate => gHz }
                             };
                             Sensor.registerSensorDataListener(method(:onAccelBatch), optsNativeGyro);
+                            mApp.clearRuntimeStage();
                             mHighFreqAccelActive = true;
                             mHasHardwareGyro = true;
                             return;
                         } catch (exGyro) {}
                     }
+                    try {
+                        var optsAutoGyro = {
+                            :period => 1,
+                            :accelerometer => { :enabled => true, :sampleRate => sampleHz },
+                            :gyroscope => { :enabled => true }
+                        };
+                        Sensor.registerSensorDataListener(method(:onAccelBatch), optsAutoGyro);
+                        mApp.clearRuntimeStage();
+                        mHighFreqAccelActive = true;
+                        mHasHardwareGyro = true;
+                        return;
+                    } catch (exGyroAuto) {}
                     mApp.clearRuntimeStage();
                 }
                 mHasHardwareGyro = false;
@@ -762,12 +774,10 @@ class Archery101010WatchView extends WatchUi.View {
                 try {
                     var opts = {
                         :period => 1,
-                        :accelerometer => {
-                            :enabled => true,
-                            :sampleRate => accRates[ar]
-                        }
+                        :accelerometer => { :enabled => true, :sampleRate => accRates[ar] }
                     };
                     Sensor.registerSensorDataListener(method(:onAccelBatch), opts);
+                    mApp.clearRuntimeStage();
                     mHighFreqAccelActive = true;
                     mHasHardwareGyro = false;
                     return;
@@ -808,63 +818,52 @@ class Archery101010WatchView extends WatchUi.View {
             return;
         }
         try {
-            var savedDevId = Application.Storage.getValue("watchDeviceId");
-            if (savedDevId != null && savedDevId instanceof Lang.String && savedDevId.length() >= 4 && savedDevId.length() <= 80) {
+            var savedDevId = $.storeStr("watchDeviceId", "");
+            if (savedDevId.length() >= 4 && savedDevId.length() <= 80) {
                 mWatchDeviceId = savedDevId;
             }
-            var savedCode = Application.Storage.getValue("pairingCode");
-            if (savedCode != null && savedCode instanceof Lang.String && $.isValidPairingCode(savedCode)) {
+            var savedCode = $.storeStr("pairingCode", "");
+            if ($.isValidPairingCode(savedCode)) {
                 pairingCode = savedCode;
                 hasPairingCode = true;
                 $.parsePairingDigitsIntoArray(savedCode, pairingDigits);
             }
-            var savedTok = Application.Storage.getValue("cloudSessionToken");
-            if (hasPairingCode && savedTok != null && savedTok instanceof Lang.String && $.isValidSessionToken(savedTok)) {
+            var savedTok = $.storeStr("cloudSessionToken", "");
+            if (hasPairingCode && $.isValidSessionToken(savedTok)) {
                 mCloudSessionToken = savedTok;
             }
-            var savedSeq = Application.Storage.getValue("cmdSeq");
-            if (savedSeq != null && savedSeq instanceof Lang.Number && savedSeq >= 0) {
-                mCmdSeq = savedSeq;
-            }
-            var savedLastId = Application.Storage.getValue("latestEnqueuedCmdId");
-            if (savedLastId != null && savedLastId instanceof Lang.String) {
-                mLatestEnqueuedCmdId = savedLastId;
-            }
+            var savedSeq = $.storeInt("cmdSeq", -1);
+            if (savedSeq >= 0) { mCmdSeq = savedSeq; }
+            mLatestEnqueuedCmdId = $.storeStr("latestEnqueuedCmdId", mLatestEnqueuedCmdId);
             var savedAwait = Application.Storage.getValue("awaitingPhoneSync");
-            if (savedAwait != null && savedAwait instanceof Lang.Boolean) {
+            if (savedAwait instanceof Lang.Boolean) {
                 mAwaitingPhoneSync = savedAwait;
             }
             var savedQueue = Application.Storage.getValue("pendingCmdQueue");
-            if (savedQueue != null && savedQueue instanceof Lang.Array) {
+            if (savedQueue instanceof Lang.Array) {
                 var restoredQ = [] as Lang.Array<Lang.Dictionary>;
                 for (var qi = 0; qi < savedQueue.size() && restoredQ.size() < MAX_CMD_QUEUE_SIZE; qi++) {
                     var qItem = savedQueue[qi];
-                    if (qItem != null && qItem instanceof Lang.Dictionary && qItem.hasKey("id") && qItem.hasKey("t")) {
+                    if (qItem instanceof Lang.Dictionary && qItem.hasKey("id") && qItem.hasKey("t")) {
                         restoredQ.add(qItem as Lang.Dictionary);
                     }
                 }
                 mPendingCmdQueue = restoredQ;
             }
-            var sid = Application.Storage.getValue("currentSessionId");
-            if (sid != null && sid instanceof Lang.String) {
-                currentSessionId = sid;
-            }
-            var ac = Application.Storage.getValue("arrowsCount");
-            if (ac != null && ac instanceof Lang.Number) { arrowsCount = ac; }
-            var ts = Application.Storage.getValue("totalScore");
-            if (ts != null && ts instanceof Lang.Number) { totalScore = ts; }
-            var ce = Application.Storage.getValue("currentEnd");
-            if (ce != null && ce instanceof Lang.Number && ce >= 1) { currentEnd = ce; }
-            var dm = Application.Storage.getValue("distanceM");
-            if (dm != null && dm instanceof Lang.Number && dm > 0) { distanceM = dm; }
-            var sc = Application.Storage.getValue("stepsCount");
-            if (sc != null && sc instanceof Lang.Number && sc >= 0) { stepsCount = sc; }
-            var dw = Application.Storage.getValue("distanceWalkedM");
-            if (dw != null && dw instanceof Lang.Number && dw >= 0) { distanceWalkedM = dw; }
-            var sl = Application.Storage.getValue("sensitivityLevel");
-            if (sl != null && sl instanceof Lang.Number) { sensitivityLevel = sl; }
+            currentSessionId = $.storeStr("currentSessionId", currentSessionId);
+            arrowsCount = $.storeInt("arrowsCount", arrowsCount);
+            totalScore = $.storeInt("totalScore", totalScore);
+            var ce = $.storeInt("currentEnd", currentEnd);
+            if (ce >= 1) { currentEnd = ce; }
+            var dm = $.storeInt("distanceM", distanceM);
+            if (dm > 0) { distanceM = dm; }
+            var sc = $.storeInt("stepsCount", stepsCount);
+            if (sc >= 0) { stepsCount = sc; }
+            var dw = $.storeInt("distanceWalkedM", distanceWalkedM);
+            if (dw >= 0) { distanceWalkedM = dw; }
+            sensitivityLevel = $.clampInt($.storeInt("sensitivityLevel", sensitivityLevel), 0, 2);
             var ea = Application.Storage.getValue("currentEndArrows");
-            if (ea != null && ea instanceof Lang.Array) {
+            if (ea instanceof Lang.Array) {
                 var cleanArr = [] as Lang.Array<Lang.String>;
                 for (var i = 0; i < ea.size(); i++) {
                     if (ea[i] != null) {
@@ -898,19 +897,13 @@ class Archery101010WatchView extends WatchUi.View {
             if (hasPairingCode && $.isValidPairingCode(pairingCode)) {
                 Application.Storage.setValue("pairingCode", pairingCode);
             }
-            Application.Storage.setValue("cloudSessionToken", mCloudSessionToken);
             if (mWatchDeviceId.length() > 0) {
                 Application.Storage.setValue("watchDeviceId", mWatchDeviceId);
             }
-            Application.Storage.setValue("currentSessionId", currentSessionId);
-            Application.Storage.setValue("arrowsCount", arrowsCount);
-            Application.Storage.setValue("totalScore", totalScore);
-            Application.Storage.setValue("currentEnd", currentEnd);
-            Application.Storage.setValue("distanceM", distanceM);
-            Application.Storage.setValue("stepsCount", stepsCount);
-            Application.Storage.setValue("distanceWalkedM", distanceWalkedM);
-            Application.Storage.setValue("sensitivityLevel", sensitivityLevel);
-            Application.Storage.setValue("currentEndArrows", currentEndArrows);
+            $.storeSetPairs(
+                ["cloudSessionToken", "currentSessionId", "arrowsCount", "totalScore", "currentEnd", "distanceM", "stepsCount", "distanceWalkedM", "sensitivityLevel", "currentEndArrows"] as Lang.Array<Lang.String>,
+                [mCloudSessionToken, currentSessionId, arrowsCount, totalScore, currentEnd, distanceM, stepsCount, distanceWalkedM, sensitivityLevel, currentEndArrows]
+            );
             saveQueueToStorage();
         } catch (ex) {}
     }
@@ -999,11 +992,7 @@ class Archery101010WatchView extends WatchUi.View {
                     var sensCooldown = (sensitivityLevel == 2) ? 5000 : ((sensitivityLevel == 0) ? 7000 : 6000);
                     if (followOk && (mLastAutoShotMs == 0 || now < mLastAutoShotMs || (now - mLastAutoShotMs) >= sensCooldown)) {
                         mLastAutoShotMs = now;
-                        safeVibrate([
-                                new Attention.VibeProfile(70, 50),
-                                new Attention.VibeProfile(0, 40),
-                                new Attention.VibeProfile(85, 75)
-                            ]);
+                        safeVibrate($.vibeDone());
                         mPendingAnaJob = [trigMs - 9500, now, 0, 1] as Lang.Array<Lang.Number>;
                     }
                 }
@@ -1108,7 +1097,7 @@ class Archery101010WatchView extends WatchUi.View {
     (:typecheck(false))
     function onAccelBatch(sensorData as Sensor.SensorData) as Void {
         try {
-            if (sensorData == null || !(sensorData has :accelerometerData) || sensorData.accelerometerData == null) {
+            if (!mApp.mIsAppActive || sensorData == null || !(sensorData has :accelerometerData) || sensorData.accelerometerData == null) {
                 return;
             }
             var acc = sensorData.accelerometerData;
@@ -1157,8 +1146,6 @@ class Archery101010WatchView extends WatchUi.View {
                     continue;
                 }
                 var sampleMs = batchStartMs + (i * dtMs);
-                // Boxcar-average all native 26Hz/52Hz/104Hz gyro sub-samples across each 25Hz bin without aliasing,
-                // and negate Connect IQ downward gravity (-1000 mg face-up) to canonical upward proper-acceleration (+1000 mg face-up)
                 mImuFloats[10] = $.boxcarGyroRad(gxs, i, n, nGx);
                 var gyRad = $.boxcarGyroRad(gys, i, n, nGy);
                 var gzRad = $.boxcarGyroRad(gzs, i, n, nGz);
@@ -1200,11 +1187,11 @@ class Archery101010WatchView extends WatchUi.View {
                                 stepsCount = deltaSteps;
                             }
                             recalculateMetrics();
-                            if ((stepsCount - mLastTelemetryPushSteps) >= 3 && hasPairingCode && isValidPairingCode(pairingCode)) {
+                            if ((stepsCount - mLastTelemetryPushSteps) >= 3 && hasPairingCode && $.isValidPairingCode(pairingCode)) {
                                 mLastTelemetryPushSteps = stepsCount;
                                 sendTelemetryPing();
                             }
-                            WatchUi.requestUpdate();
+                            requestUpdateIfActive();
                         } else if (lastObs == null) {
                             mLastObservedSteps = curMonSteps;
                         }
@@ -1236,7 +1223,7 @@ class Archery101010WatchView extends WatchUi.View {
                     if (curHr > maxHeartRateBpm) {
                         maxHeartRateBpm = curHr;
                     }
-                    if (isValidSessionToken(mCloudSessionToken)) {
+                    if ($.isValidSessionToken(mCloudSessionToken)) {
                         var hrDelta = (curHr - prevHr).abs();
                         if (mLastHrPushMs == 0 || now < mLastHrPushMs || (now - mLastHrPushMs) >= 6000 || (hrDelta >= 2 && (now - mLastHrPushMs) >= 2500)) {
                             mLastHrPushMs = now;
@@ -1250,7 +1237,7 @@ class Archery101010WatchView extends WatchUi.View {
         // 3-Tier Adaptive Cloud Polling + Watch-Initiated 3-Digit Link Request Polling
         if (inBoot) { mApp.bootStage("T_POLL"); }
         if (!mApp.isBootSkipped("T_POLL")) {
-            if (!isValidSessionToken(mCloudSessionToken)) {
+            if (!$.isValidSessionToken(mCloudSessionToken)) {
                 if (now < mLastCloudPollMs) {
                     mLastCloudPollMs = now;
                 }
@@ -1291,9 +1278,9 @@ class Archery101010WatchView extends WatchUi.View {
                     var accelArr = info.accel;
                     if (accelArr != null && accelArr.size() >= 3 && accelArr[0] != null && accelArr[1] != null && accelArr[2] != null) {
                         processAccelSampleMg(
-                            -accelArr[0].toFloat(),
-                            -accelArr[1].toFloat(),
-                            -accelArr[2].toFloat(),
+                            0.0 - accelArr[0].toFloat(),
+                            0.0 - accelArr[1].toFloat(),
+                            0.0 - accelArr[2].toFloat(),
                             now
                         );
                     }
@@ -1320,13 +1307,11 @@ class Archery101010WatchView extends WatchUi.View {
             if (data instanceof Lang.Dictionary) {
                 isBleConnected = true;
                 var bleAct = !(data.hasKey("sessionActive") && data["sessionActive"] == false);
-                var bleSid = (data.hasKey("sessionId") && data["sessionId"] != null) ? data["sessionId"].toString() : currentSessionId;
-                var bleArr = (data.hasKey("arrowsCount") && data["arrowsCount"] != null) ? data["arrowsCount"].toNumber() : arrowsCount;
-                if (bleArr == null) { bleArr = arrowsCount; }
-                var bleScore = (data.hasKey("totalScore") && data["totalScore"] != null) ? data["totalScore"].toNumber() : totalScore;
-                if (bleScore == null) { bleScore = totalScore; }
-                var bleEndRaw = (data.hasKey("currentEndIndex") && data["currentEndIndex"] != null) ? data["currentEndIndex"].toNumber() : null;
-                var bleEnd = (bleEndRaw != null) ? (bleEndRaw + 1) : currentEnd;
+                var bleSid = $.dictStr(data, "sessionId", currentSessionId);
+                var bleArr = $.dictInt(data, "arrowsCount", arrowsCount);
+                var bleScore = $.dictInt(data, "totalScore", totalScore);
+                var bleEndRaw = $.dictInt(data, "currentEndIndex", -999);
+                var bleEnd = (bleEndRaw != -999) ? (bleEndRaw + 1) : currentEnd;
                 var nextBleSig = (bleAct ? "1|" : "0|") + bleSid + "|" + bleArr.toString() + "|" + bleScore.toString() + "|" + bleEnd.toString();
                 if (mLastBleStateSig.length() == 0) {
                     mLastBleStateSig = nextBleSig;
@@ -1335,22 +1320,18 @@ class Archery101010WatchView extends WatchUi.View {
                     mLastActivityMs = System.getTimer();
                 }
 
-                if (data.hasKey("pairingCode") && data["pairingCode"] != null) {
-                    var incCode = data["pairingCode"].toString();
-                    if ($.isValidPairingCode(incCode)) {
-                        pairingCode = incCode;
-                        hasPairingCode = true;
-                        $.parsePairingDigitsIntoArray(incCode, pairingDigits);
-                    }
+                var incCode = $.dictStr(data, "pairingCode", "");
+                if ($.isValidPairingCode(incCode)) {
+                    pairingCode = incCode;
+                    hasPairingCode = true;
+                    $.parsePairingDigitsIntoArray(incCode, pairingDigits);
                 }
-                if (data.hasKey("sessionToken") && data["sessionToken"] != null) {
-                    var incTok = data["sessionToken"].toString();
-                    if ($.isValidSessionToken(incTok)) {
-                        mCloudSessionToken = incTok;
-                        isCloudSynced = true;
-                        mCloudSyncOk = true;
-                        mCloudErrorState = "";
-                    }
+                var incTok = $.dictStr(data, "sessionToken", "");
+                if ($.isValidSessionToken(incTok)) {
+                    mCloudSessionToken = incTok;
+                    isCloudSynced = true;
+                    mCloudSyncOk = true;
+                    mCloudErrorState = "";
                 }
 
                 if (!bleAct) {
@@ -1367,60 +1348,33 @@ class Archery101010WatchView extends WatchUi.View {
                     currentSessionId = bleSid;
                 }
                 if (mPendingCmdQueue.size() == 0 && !mAwaitingPhoneSync) {
-                    if (data.hasKey("arrowsCount") && data["arrowsCount"] != null) {
-                        arrowsCount = bleArr;
-                    }
-                    if (data.hasKey("totalScore") && data["totalScore"] != null) {
-                        totalScore = bleScore;
-                    }
-                    if (data.hasKey("currentEndIndex") && data["currentEndIndex"] != null) {
-                        currentEnd = bleEnd;
-                    }
+                    arrowsCount = bleArr;
+                    totalScore = bleScore;
+                    currentEnd = bleEnd;
                 }
-                if (data.hasKey("distanceM") && data["distanceM"] != null) {
-                    var dmV = data["distanceM"].toNumber();
-                    if (dmV != null && dmV > 0) { distanceM = dmV; }
-                }
-                if (data.hasKey("gpsActive")) {
-                    mRemoteGpsActive = (data["gpsActive"] == true);
-                }
-                if (data.hasKey("arrowsPerEnd") && data["arrowsPerEnd"] != null) {
-                    var apeV = data["arrowsPerEnd"].toNumber();
-                    if (apeV != null && apeV > 0) { arrowsPerEnd = apeV; }
-                }
-                if (data.hasKey("endsCount") && data["endsCount"] != null) {
-                    var ecV = data["endsCount"].toNumber();
-                    if (ecV != null && ecV > 0) { endsCount = ecV; }
-                }
-                if (data.hasKey("distanceWalkedM") && data["distanceWalkedM"] != null) {
-                    var incomingM = data["distanceWalkedM"].toNumber();
-                    if (incomingM != null && incomingM > distanceWalkedM) {
-                        distanceWalkedM = incomingM;
-                    }
-                }
-                if (data.hasKey("activeKcal") && data["activeKcal"] != null) {
-                    var kcV = data["activeKcal"].toNumber();
-                    if (kcV != null && kcV >= 0) { activeKcal = kcV; }
-                }
-                if (data.hasKey("bowType") && data["bowType"] != null) {
-                    var btV = data["bowType"].toString();
-                    if (btV.length() > 0) { bowTypeStr = btV; }
-                }
-                if (data.hasKey("bowPoundageLbs") && data["bowPoundageLbs"] != null) {
-                    var bpV = data["bowPoundageLbs"].toNumber();
-                    if (bpV != null && bpV >= 10 && bpV <= 200) { bowPoundageLbs = bpV; }
-                }
+                var dmV = $.dictInt(data, "distanceM", 0);
+                if (dmV > 0) { distanceM = dmV; }
+                if (data.hasKey("gpsActive")) { mRemoteGpsActive = (data["gpsActive"] == true); }
+                var apeV = $.dictInt(data, "arrowsPerEnd", 0);
+                if (apeV > 0) { arrowsPerEnd = apeV; }
+                var ecV = $.dictInt(data, "endsCount", 0);
+                if (ecV > 0) { endsCount = ecV; }
+                var incomingM = $.dictInt(data, "distanceWalkedM", 0);
+                if (incomingM > distanceWalkedM) { distanceWalkedM = incomingM; }
+                var kcV = $.dictInt(data, "activeKcal", -1);
+                if (kcV >= 0) { activeKcal = kcV; }
+                var btV = $.dictStr(data, "bowType", "");
+                if (btV.length() > 0) { bowTypeStr = btV; }
+                var bpV = $.dictInt(data, "bowPoundageLbs", 0);
+                if (bpV >= 10 && bpV <= 200) { bowPoundageLbs = bpV; }
                 if (data.hasKey("sensitivityLevel") && data["sensitivityLevel"] != null) {
-                    var slV = data["sensitivityLevel"].toNumber();
-                    if (slV != null) { sensitivityLevel = $.clampInt(slV, 0, 2); }
+                    sensitivityLevel = $.clampInt($.dictInt(data, "sensitivityLevel", sensitivityLevel), 0, 2);
                 }
-                if (data.hasKey("type") && data["type"] != null) {
-                    var msgType = data["type"].toString();
-                    var cmdTs = 0l;
-                    if (data.hasKey("ts") && data["ts"] != null) {
-                        var parsedCmdTs = $.parsePositiveLongFromChars(data["ts"].toString(), 0);
-                        if (parsedCmdTs != null) { cmdTs = parsedCmdTs; }
-                    }
+                var msgType = $.dictStr(data, "type", "");
+                if (msgType.length() > 0) {
+                    var tsRaw = $.dictStr(data, "ts", "");
+                    var parsedCmdTs = (tsRaw.length() > 0) ? $.parsePositiveLongFromChars(tsRaw, 0) : null;
+                    var cmdTs = (parsedCmdTs != null) ? parsedCmdTs : 0l;
                     if (msgType.equals("ANALYSIS_MANUAL_START")) {
                         mManualBaselineSeeded = true;
                         autoDetectEnabled = false;
@@ -1450,7 +1404,7 @@ class Archery101010WatchView extends WatchUi.View {
                             autoDetectEnabled = (data["enabled"] == true);
                             syncHighFreqAccelerometer();
                             saveStateToStorage();
-                            WatchUi.requestUpdate();
+                            requestUpdateIfActive();
                         }
                         return;
                     } else if (msgType.equals("ANALYSIS_CALIBRATE_ZERO")) {
@@ -1473,9 +1427,7 @@ class Archery101010WatchView extends WatchUi.View {
                             mAutoPendingMs = 0;
                             mLastAutoShotMs = System.getTimer();
                             ensureAnalysisBuffersAllocated();
-                            if (screenIdx == 0) {
-                                screenIdx = 1;
-                            }
+                            if (screenIdx == 0) { screenIdx = 1; }
                         } else {
                             manualAnalysisRecording = false;
                             manualAnalysisStartTimerMs = 0;
@@ -1485,21 +1437,16 @@ class Archery101010WatchView extends WatchUi.View {
                         }
                     }
                 }
-                if (data.hasKey("analysisCalibrationJson") && data["analysisCalibrationJson"] != null) {
-                    var bleUpdatedAt = 0l;
-                    if (data.hasKey("updatedAt") && data["updatedAt"] != null) {
-                        var pUpd = $.parsePositiveLongFromChars(data["updatedAt"].toString(), 0);
-                        if (pUpd != null) { bleUpdatedAt = pUpd; }
-                    } else if (data.hasKey("_ts") && data["_ts"] != null) {
-                        var pTs = $.parsePositiveLongFromChars(data["_ts"].toString(), 0);
-                        if (pTs != null) { bleUpdatedAt = pTs; }
-                    }
-                    applyCalibrationJsonString(data["analysisCalibrationJson"].toString(), System.getTimer(), 150, bleUpdatedAt);
+                var calJsonBle = $.dictStr(data, "analysisCalibrationJson", "");
+                if (calJsonBle.length() > 0) {
+                    var updStr = $.dictStr(data, "updatedAt", $.dictStr(data, "_ts", ""));
+                    var pUpd = (updStr.length() > 0) ? $.parsePositiveLongFromChars(updStr, 0) : null;
+                    applyCalibrationJsonString(calJsonBle, System.getTimer(), 150, (pUpd != null) ? pUpd : 0l);
                 }
                 syncHighFreqAccelerometer();
                 syncGpsTrackingState();
                 saveStateToStorage();
-                WatchUi.requestUpdate();
+                requestUpdateIfActive();
             }
         } catch (ex) {}
     }
@@ -1581,7 +1528,7 @@ class Archery101010WatchView extends WatchUi.View {
         arrowsCount = arrowsCount + delta;
         if (arrowsCount < 0) { arrowsCount = 0; }
         mAwaitingPhoneSync = true;
-        safeVibrate([new Attention.VibeProfile(isAuto ? 85 : 55, isAuto ? 110 : 50)]);
+        safeVibrate($.vibe1(isAuto ? 85 : 55, isAuto ? 110 : 50));
         recalculateMetrics();
         syncGpsTrackingState();
         var evt = (delta >= 0) ? "INCREMENT_ARROW" : "DECREMENT_ARROW";
@@ -1604,7 +1551,7 @@ class Archery101010WatchView extends WatchUi.View {
         totalScore = totalScore + pts;
         arrowsCount = arrowsCount + 1;
         mAwaitingPhoneSync = true;
-        safeVibrate([new Attention.VibeProfile(65, 60)]);
+        safeVibrate($.vibe1(65, 60));
         recalculateMetrics();
         syncGpsTrackingState();
         enqueueWatchCommand("SCORE_INPUT", val, 1);
@@ -1628,7 +1575,7 @@ class Archery101010WatchView extends WatchUi.View {
             arrowsCount = arrowsCount - 1;
         }
         mAwaitingPhoneSync = true;
-        safeVibrate([new Attention.VibeProfile(50, 40)]);
+        safeVibrate($.vibe1(50, 40));
         recalculateMetrics();
         enqueueWatchCommand("UNDO_ARROW", "", -1);
         saveStateToStorage();
@@ -1647,7 +1594,7 @@ class Archery101010WatchView extends WatchUi.View {
             currentEnd = currentEnd + 1;
         }
         mAwaitingPhoneSync = true;
-        safeVibrate([new Attention.VibeProfile(70, 60)]);
+        safeVibrate($.vibe1(70, 60));
         enqueueWatchCommand("NEXT_END", "", 0);
         saveStateToStorage();
         WatchUi.requestUpdate();
@@ -1657,7 +1604,7 @@ class Archery101010WatchView extends WatchUi.View {
         if (isBleConnected) {
             return true;
         }
-        if (hasPairingCode && isValidPairingCode(pairingCode) && isValidSessionToken(mCloudSessionToken)
+        if (hasPairingCode && $.isValidPairingCode(pairingCode) && $.isValidSessionToken(mCloudSessionToken)
             && !mCloudErrorState.equals("EXPIRED") && !mCloudErrorState.equals("INVALID")) {
             return true;
         }
@@ -1685,7 +1632,7 @@ class Archery101010WatchView extends WatchUi.View {
         // Step 1 of 2-step confirmation: arm for 5 seconds
         if (now >= mConfirmFinishUntilMs) {
             mConfirmFinishUntilMs = now + 5000;
-            safeVibrate([new Attention.VibeProfile(55, 45)]);
+            safeVibrate($.vibe1(55, 45));
             WatchUi.requestUpdate();
             return;
         }
@@ -1693,7 +1640,7 @@ class Archery101010WatchView extends WatchUi.View {
         // Step 2 confirmed: enqueue persistent FINISH_SESSION_FROM_WATCH snapshot first, persist to Storage, then reset active counters
         mConfirmFinishUntilMs = 0;
         mLastLocalActionMs = now;
-        safeVibrate([new Attention.VibeProfile(85, 110)]);
+        safeVibrate($.vibe1(85, 110));
         lastSavedFeedbackMs = now + 3200;
         enqueueWatchCommand("FINISH_SESSION_FROM_WATCH", "", 0);
         saveQueueToStorage();
@@ -1708,13 +1655,13 @@ class Archery101010WatchView extends WatchUi.View {
 
         if (arrowsCount > 0 && now >= mConfirmResetUntilMs) {
             mConfirmResetUntilMs = now + 5000;
-            safeVibrate([new Attention.VibeProfile(55, 45)]);
+            safeVibrate($.vibe1(55, 45));
             WatchUi.requestUpdate();
             return;
         }
 
         mConfirmResetUntilMs = 0;
-        safeVibrate([new Attention.VibeProfile(55, 50)]);
+        safeVibrate($.vibe1(55, 50));
         lastSavedFeedbackMs = 0;
         mAwaitingPhoneSync = false;
         resetAllCounters("");
@@ -1741,7 +1688,6 @@ class Archery101010WatchView extends WatchUi.View {
         manualAnalysisRecording = true;
         mAutoPendingMs = 0;
         mAutoQuietMs = 0;
-        syncHighFreqAccelerometer();
         var nowT = System.getTimer();
         var safeLag = (lagMs > 0 && lagMs <= 12000) ? lagMs : 0;
         manualAnalysisStartTimerMs = nowT - safeLag;
@@ -1750,21 +1696,17 @@ class Archery101010WatchView extends WatchUi.View {
         screenIdx = 1;
         mLastLocalActionMs = nowT;
         markUserActivity(true);
-        safeVibrate([new Attention.VibeProfile(75, 70)]);
         if (notifyPhone) {
             enqueueWatchCommand("ANALYSIS_MANUAL_START", "", 0);
         }
-        WatchUi.requestUpdate();
+        syncHighFreqAccelerometer();
+        safeVibrate($.vibe1(75, 70));
+        requestUpdateIfActive();
     }
 
     (:typecheck(false))
     function stopManualAnalysis(notifyPhone as Lang.Boolean) as Void {
-        stopManualAnalysisWithLag(notifyPhone, 0);
-    }
-
-    (:typecheck(false))
-    function stopManualAnalysisWithLag(notifyPhone as Lang.Boolean, lagMs as Lang.Number) as Void {
-        stopManualAnalysisWithPhoneTs(notifyPhone, lagMs, 0l);
+        stopManualAnalysisWithPhoneTs(notifyPhone, 0, 0l);
     }
 
     (:typecheck(false))
@@ -1821,14 +1763,10 @@ class Archery101010WatchView extends WatchUi.View {
         mManualStartFromWatch = false;
         mLastLocalActionMs = nowT;
         markUserActivity(true);
-        safeVibrate([
-                new Attention.VibeProfile(70, 55),
-                new Attention.VibeProfile(0, 45),
-                new Attention.VibeProfile(90, 90)
-            ]);
+        safeVibrate($.vibeDone());
         mPendingAnaJob = [startTimer, endTimer, notifyPhone ? 1 : 0, 0] as Lang.Array<Lang.Number>;
         ensureSensorTimerRunning();
-        WatchUi.requestUpdate();
+        requestUpdateIfActive();
     }
 
     (:typecheck(false))
@@ -1849,11 +1787,7 @@ class Archery101010WatchView extends WatchUi.View {
         var endTimer = nowT - safeLag;
         var startTimer = endTimer - durMs;
         markUserActivity(true);
-        safeVibrate([
-                new Attention.VibeProfile(70, 55),
-                new Attention.VibeProfile(0, 45),
-                new Attention.VibeProfile(90, 90)
-            ]);
+        safeVibrate($.vibeDone());
         mPendingAnaJob = [startTimer, endTimer, 0, 0] as Lang.Array<Lang.Number>;
         ensureSensorTimerRunning();
     }
@@ -1887,7 +1821,7 @@ class Archery101010WatchView extends WatchUi.View {
         var epochMsStr = (Time.now().value().toLong() * 1000l - nowOffsetMs.toLong() + (endTimer % 1000)).toString();
         var hrPart = (heartRateBpm >= 35 && heartRateBpm <= 240) ? (",\"bpm\":" + heartRateBpm.toString()) : "";
         var safeBow = (bowTypeStr.length() > 30) ? bowTypeStr.substring(0, 30) : bowTypeStr;
-        var shotJson =
+        var shotPrefix =
             "{\"v\":1,\"id\":\"SHOT-" + epochMsStr + "-" + arrowsCount.toString() + "\"" +
             ",\"n\":" + arrowsCount.toString() +
             ",\"ts\":" + epochMsStr +
@@ -1902,36 +1836,17 @@ class Archery101010WatchView extends WatchUi.View {
             ",\"brk\":" + $.fmtTenths1(preBreakCm) +
             ",\"ft\":" + ftPct.toString() +
             ",\"rd\":\"" + rdStr + "\"" +
-            ",\"src\":\"CIQ\",\"sen\":\"" + senStr + "\",\"hz\":" + sampleMeta[1].toString() + ",\"sc\":" + sampleMeta[2].toString() +
-            hrPart +
-            ",\"p\":" + pOut +
-            ",\"a\":" + aOut +
-            ",\"r\":" + rPair + "}";
-
+            ",\"src\":\"CIQ\",\"sen\":\"" + senStr + "\"";
+        var shotJson = shotPrefix +
+            ",\"hz\":" + sampleMeta[1].toString() + ",\"sc\":" + sampleMeta[2].toString() +
+            hrPart + ",\"p\":" + pOut + ",\"a\":" + aOut + ",\"r\":" + rPair + "}";
         if (shotJson.length() > 3400) {
-            shotJson =
-                "{\"v\":1,\"id\":\"SHOT-" + epochMsStr + "-" + arrowsCount.toString() + "\"" +
-                ",\"n\":" + arrowsCount.toString() +
-                ",\"ts\":" + epochMsStr +
-                ",\"d\":" + distanceM.toString() +
-                ",\"bowType\":\"" + safeBow + "\"" +
-                ",\"prepSec\":" + $.fmtTenths1(prepSec) +
-                ",\"aimSec\":" + $.fmtTenths1(aimSec) +
-                ",\"stab\":" + stabPct.toString() +
-                ",\"swayCm\":" + $.fmtTenths1(swayCm) +
-                ",\"moa\":" + $.fmtTenths1(holdMoa) +
-                ",\"relCm\":" + $.fmtTenths1(relJumpCm) +
-                ",\"brk\":" + $.fmtTenths1(preBreakCm) +
-                ",\"ft\":" + ftPct.toString() +
-                ",\"rd\":\"" + rdStr + "\"" +
-                ",\"src\":\"CIQ\",\"sen\":\"" + senStr + "\"" +
-                hrPart +
-                ",\"p\":[],\"a\":[],\"r\":" + rPair + "}";
+            shotJson = shotPrefix + hrPart + ",\"p\":[],\"a\":[],\"r\":" + rPair + "}";
         }
 
         enqueueWatchCommand("ANALYSIS_SHOT", shotJson, 1);
         saveStateToStorage();
-        WatchUi.requestUpdate();
+        requestUpdateIfActive();
     }
 
     (:typecheck(false))
@@ -2168,49 +2083,27 @@ class Archery101010WatchView extends WatchUi.View {
             return;
         }
         var now = System.getTimer();
-        if (mPatchInFlight && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 12000) {
+        if ((mPatchInFlight && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 12000) ||
+            (mPollInFlightMs > 0 && now >= mPollInFlightMs && (now - mPollInFlightMs) < 10000)) {
             return;
         }
-        // Space consecutive Cloud command writes >= 650ms apart so Firestore onSnapshot never coalesces queued shots
         if (!mPatchInFlight && mPatchInFlightMs > 0 && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 650) {
             return;
         }
-        mCmdSeq = mCmdSeq + 1;
-        if (mCmdSeq > 999999999) {
-            mCmdSeq = 1;
-        }
+        mCmdSeq = (mCmdSeq >= 999999999) ? 1 : (mCmdSeq + 1);
         var epochMsStr = (Time.now().value().toLong() * 1000l + (now % 1000)).toString();
         var cmdId = "gciq-hb-" + epochMsStr + "-" + mCmdSeq.toString();
         var cmdFields = {
-            "type" => { "stringValue" => "SYNC_TELEMETRY_FROM_WATCH" },
-            "cmdId" => { "stringValue" => cmdId },
-            "_cmdId" => { "stringValue" => cmdId },
+            "type" => $.fsStr("SYNC_TELEMETRY_FROM_WATCH"),
+            "cmdId" => $.fsStr(cmdId),
+            "_cmdId" => $.fsStr(cmdId),
             "_ts" => { "integerValue" => epochMsStr },
-            "stepsCount" => { "integerValue" => $.clampInt(stepsCount, 0, 1000000).toString() },
-            "distanceWalkedM" => { "integerValue" => $.clampInt(distanceWalkedM, 0, 1000000).toString() },
-            "activeKcal" => { "integerValue" => $.clampInt(activeKcal, 0, 100000).toString() }
+            "stepsCount" => $.fsInt(stepsCount, 0, 1000000),
+            "distanceWalkedM" => $.fsInt(distanceWalkedM, 0, 1000000),
+            "activeKcal" => $.fsInt(activeKcal, 0, 100000)
         };
-        if (heartRateBpm >= 35 && heartRateBpm <= 240) {
-            cmdFields["heartRateBpm"] = { "integerValue" => heartRateBpm.toString() };
-        }
-        if (avgHeartRateBpm >= 35 && avgHeartRateBpm <= 240) {
-            cmdFields["avgHeartRateBpm"] = { "integerValue" => avgHeartRateBpm.toString() };
-        }
-        if (maxHeartRateBpm >= 35 && maxHeartRateBpm <= 240) {
-            cmdFields["maxHeartRateBpm"] = { "integerValue" => maxHeartRateBpm.toString() };
-        }
-
-        var docFields = buildTelemetryDocFields(
-            cmdFields,
-            cmdId,
-            mCmdSeq,
-            stepsCount,
-            distanceWalkedM,
-            activeKcal,
-            heartRateBpm,
-            avgHeartRateBpm,
-            maxHeartRateBpm
-        );
+        $.putHrFsFields(cmdFields, "", heartRateBpm, avgHeartRateBpm, maxHeartRateBpm);
+        var docFields = buildTelemetryDocFields(cmdFields, cmdId, mCmdSeq, stepsCount, distanceWalkedM, activeKcal, heartRateBpm, avgHeartRateBpm, maxHeartRateBpm);
         mPatchInFlight = true;
         mPatchInFlightMs = now;
         mInFlightCmdId = "";
@@ -2234,33 +2127,25 @@ class Archery101010WatchView extends WatchUi.View {
         var updEpochMsStr = (Time.now().value().toLong() * 1000l + (System.getTimer() % 1000)).toString();
         var docFields = {
             "lastWatchCmd" => { "mapValue" => { "fields" => cmdFields } },
-            "lastWatchCmdId" => { "stringValue" => cmdId },
-            "lastWatchCmdSeq" => { "integerValue" => $.clampInt(seqNum, 0, 999999999).toString() },
-            "watchStepsCount" => { "integerValue" => $.clampInt(stVal, 0, 1000000).toString() },
-            "watchDistanceM" => { "integerValue" => $.clampInt(dmVal, 0, 1000000).toString() },
-            "watchCaloriesKcal" => { "integerValue" => $.clampInt(kcVal, 0, 100000).toString() },
-            "watchSource" => { "stringValue" => "GARMIN_CIQ" },
-            "watchDeviceId" => { "stringValue" => mWatchDeviceId },
+            "lastWatchCmdId" => $.fsStr(cmdId),
+            "lastWatchCmdSeq" => $.fsInt(seqNum, 0, 999999999),
+            "watchStepsCount" => $.fsInt(stVal, 0, 1000000),
+            "watchDistanceM" => $.fsInt(dmVal, 0, 1000000),
+            "watchCaloriesKcal" => $.fsInt(kcVal, 0, 100000),
+            "watchSource" => $.fsStr("GARMIN_CIQ"),
+            "watchDeviceId" => $.fsStr(mWatchDeviceId),
             "watchHeartbeatAt" => { "integerValue" => hbEpochMsStr },
             "updatedAt" => { "integerValue" => updEpochMsStr }
         };
-        if (hrVal >= 35 && hrVal <= 240) {
-            docFields["watchHeartRateBpm"] = { "integerValue" => hrVal.toString() };
-        }
-        if (ahrVal >= 35 && ahrVal <= 240) {
-            docFields["watchAvgHeartRateBpm"] = { "integerValue" => ahrVal.toString() };
-        }
-        if (mhrVal >= 35 && mhrVal <= 240) {
-            docFields["watchMaxHeartRateBpm"] = { "integerValue" => mhrVal.toString() };
-        }
+        $.putHrFsFields(docFields, "watch", hrVal, ahrVal, mhrVal);
         var zVec = mCalZeroVec;
         if (zVec != null && zVec.size() == 3) {
             docFields["zeroGravityVec"] = {
                 "arrayValue" => {
                     "values" => [
-                        { "integerValue" => $.clampInt(zVec[0], -100000, 100000).toString() },
-                        { "integerValue" => $.clampInt(zVec[1], -100000, 100000).toString() },
-                        { "integerValue" => $.clampInt(zVec[2], -100000, 100000).toString() }
+                        $.fsInt(zVec[0], -100000, 100000),
+                        $.fsInt(zVec[1], -100000, 100000),
+                        $.fsInt(zVec[2], -100000, 100000)
                     ]
                 }
             };
@@ -2270,23 +2155,19 @@ class Archery101010WatchView extends WatchUi.View {
 
     (:typecheck(false))
     function flushNextQueuedCommand() as Void {
-        if (mPendingCmdQueue.size() == 0) {
-            return;
-        }
-        if (!$.isValidSessionToken(mCloudSessionToken)) {
+        if (mPendingCmdQueue.size() == 0 || !$.isValidSessionToken(mCloudSessionToken)) {
             return;
         }
         var now = System.getTimer();
         if (mPatchInFlight && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 12000) {
             return;
         }
-        // Space consecutive Cloud command writes >= 650ms apart so Firestore onSnapshot never coalesces queued shots
         if (!mPatchInFlight && mPatchInFlightMs > 0 && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 650) {
             return;
         }
 
         var head = mPendingCmdQueue[0];
-        if (head == null || !(head instanceof Lang.Dictionary) || !head.hasKey("id") || head["id"] == null || !head.hasKey("t") || head["t"] == null) {
+        if (!(head instanceof Lang.Dictionary) || !head.hasKey("id") || head["id"] == null || !head.hasKey("t") || head["t"] == null) {
             mPendingCmdQueue = (mPendingCmdQueue.size() > 1)
                 ? (mPendingCmdQueue.slice(1, mPendingCmdQueue.size()) as Lang.Array<Lang.Dictionary>)
                 : ([] as Lang.Array<Lang.Dictionary>);
@@ -2294,73 +2175,54 @@ class Archery101010WatchView extends WatchUi.View {
             return;
         }
         var cmdId = head["id"].toString();
-        var seqNumRaw = (head.hasKey("seq") && head["seq"] != null) ? head["seq"].toNumber() : mCmdSeq;
-        var seqNum = (seqNumRaw != null) ? seqNumRaw : mCmdSeq;
-        var tsStr = (head.hasKey("ts") && head["ts"] != null) ? head["ts"].toString() : (Time.now().value().toLong() * 1000l).toString();
+        var seqNum = $.dictInt(head, "seq", mCmdSeq);
+        var tsStr = $.dictStr(head, "ts", (Time.now().value().toLong() * 1000l).toString());
         var evtType = head["t"].toString();
-        var valStr = (head.hasKey("v") && head["v"] != null) ? head["v"].toString() : "";
-        var deltaNum = (head.hasKey("d") && head["d"] != null) ? head["d"].toNumber() : 0;
-        if (deltaNum == null) { deltaNum = 0; }
-        var scNum = (head.hasKey("sc") && head["sc"] != null) ? head["sc"].toNumber() : totalScore;
-        if (scNum == null) { scNum = totalScore; }
+        var valStr = $.dictStr(head, "v", "");
+        var deltaNum = $.dictInt(head, "d", 0);
+        var scNum = $.dictInt(head, "sc", totalScore);
 
         var isFinishSnap = evtType.equals("FINISH_SESSION_FROM_WATCH");
-        var stNum = (isFinishSnap && head.hasKey("st") && head["st"] != null) ? head["st"].toNumber() : stepsCount;
-        if (stNum == null) { stNum = stepsCount; }
-        var dmNum = (isFinishSnap && head.hasKey("dm") && head["dm"] != null) ? head["dm"].toNumber() : distanceWalkedM;
-        if (dmNum == null) { dmNum = distanceWalkedM; }
-        var kcNum = (isFinishSnap && head.hasKey("kc") && head["kc"] != null) ? head["kc"].toNumber() : activeKcal;
-        if (kcNum == null) { kcNum = activeKcal; }
-        var hrNum = (head.hasKey("hr") && head["hr"] != null) ? head["hr"].toNumber() : heartRateBpm;
-        if (hrNum == null) { hrNum = heartRateBpm; }
-        var ahrNum = (head.hasKey("ahr") && head["ahr"] != null) ? head["ahr"].toNumber() : avgHeartRateBpm;
-        if (ahrNum == null) { ahrNum = avgHeartRateBpm; }
-        var mhrNum = (head.hasKey("mhr") && head["mhr"] != null) ? head["mhr"].toNumber() : maxHeartRateBpm;
-        if (mhrNum == null) { mhrNum = maxHeartRateBpm; }
+        var stNum = isFinishSnap ? $.dictInt(head, "st", stepsCount) : stepsCount;
+        var dmNum = isFinishSnap ? $.dictInt(head, "dm", distanceWalkedM) : distanceWalkedM;
+        var kcNum = isFinishSnap ? $.dictInt(head, "kc", activeKcal) : activeKcal;
+        var hrNum = $.dictInt(head, "hr", heartRateBpm);
+        var ahrNum = $.dictInt(head, "ahr", avgHeartRateBpm);
+        var mhrNum = $.dictInt(head, "mhr", maxHeartRateBpm);
 
         var cmdFields = {
-            "type" => { "stringValue" => evtType },
-            "cmdId" => { "stringValue" => cmdId },
-            "_cmdId" => { "stringValue" => cmdId },
+            "type" => $.fsStr(evtType),
+            "cmdId" => $.fsStr(cmdId),
+            "_cmdId" => $.fsStr(cmdId),
             "_ts" => { "integerValue" => tsStr }
         };
 
         if (evtType.equals("INCREMENT_ARROW") || evtType.equals("DECREMENT_ARROW")) {
-            cmdFields["delta"] = { "integerValue" => $.clampInt(deltaNum, -20, 20).toString() };
-            cmdFields["source"] = { "stringValue" => (valStr.length() > 0) ? valStr : "watch_manual" };
-            cmdFields["totalScore"] = { "integerValue" => $.clampInt(scNum, 0, 100000).toString() };
+            cmdFields["delta"] = $.fsInt(deltaNum, -20, 20);
+            cmdFields["source"] = $.fsStr((valStr.length() > 0) ? valStr : "watch_manual");
+            cmdFields["totalScore"] = $.fsInt(scNum, 0, 100000);
         } else if (evtType.equals("SCORE_INPUT")) {
-            cmdFields["value"] = { "stringValue" => valStr };
-            cmdFields["totalScore"] = { "integerValue" => $.clampInt(scNum, 0, 100000).toString() };
+            cmdFields["value"] = $.fsStr(valStr);
+            cmdFields["totalScore"] = $.fsInt(scNum, 0, 100000);
         } else if (evtType.equals("UNDO_ARROW")) {
-            cmdFields["totalScore"] = { "integerValue" => $.clampInt(scNum, 0, 100000).toString() };
+            cmdFields["totalScore"] = $.fsInt(scNum, 0, 100000);
         } else if (evtType.equals("ANALYSIS_MANUAL_START") || evtType.equals("ANALYSIS_MANUAL_STOP")) {
             cmdFields["ts"] = { "integerValue" => tsStr };
-            cmdFields["source"] = { "stringValue" => "watch_manual" };
+            cmdFields["source"] = $.fsStr("watch_manual");
         } else if (evtType.equals("ANALYSIS_ZERO_VECTOR")) {
-            var safeVecJson = (valStr.length() > 200) ? valStr.substring(0, 200) : valStr;
-            cmdFields["analysisShotJson"] = { "stringValue" => safeVecJson };
-            cmdFields["source"] = { "stringValue" => "GARMIN_CIQ" };
+            cmdFields["analysisShotJson"] = $.fsStr((valStr.length() > 200) ? valStr.substring(0, 200) : valStr);
+            cmdFields["source"] = $.fsStr("GARMIN_CIQ");
         } else if (evtType.equals("ANALYSIS_SHOT")) {
-            var safeJson = (valStr.length() > 3500) ? valStr.substring(0, 3500) : valStr;
-            cmdFields["analysisShotJson"] = { "stringValue" => safeJson };
+            cmdFields["analysisShotJson"] = $.fsStr((valStr.length() > 3500) ? valStr.substring(0, 3500) : valStr);
             if (hrNum >= 35 && hrNum <= 240) {
-                cmdFields["heartRateBpm"] = { "integerValue" => hrNum.toString() };
+                cmdFields["heartRateBpm"] = $.fsInt(hrNum, 35, 240);
             }
-        } else if (evtType.equals("FINISH_SESSION_FROM_WATCH")) {
-            cmdFields["totalScore"] = { "integerValue" => $.clampInt(scNum, 0, 100000).toString() };
-            cmdFields["stepsCount"] = { "integerValue" => $.clampInt(stNum, 0, 1000000).toString() };
-            cmdFields["distanceWalkedM"] = { "integerValue" => $.clampInt(dmNum, 0, 1000000).toString() };
-            cmdFields["activeKcal"] = { "integerValue" => $.clampInt(kcNum, 0, 100000).toString() };
-            if (hrNum >= 35 && hrNum <= 240) {
-                cmdFields["heartRateBpm"] = { "integerValue" => hrNum.toString() };
-            }
-            if (ahrNum >= 35 && ahrNum <= 240) {
-                cmdFields["avgHeartRateBpm"] = { "integerValue" => ahrNum.toString() };
-            }
-            if (mhrNum >= 35 && mhrNum <= 240) {
-                cmdFields["maxHeartRateBpm"] = { "integerValue" => mhrNum.toString() };
-            }
+        } else if (isFinishSnap) {
+            cmdFields["totalScore"] = $.fsInt(scNum, 0, 100000);
+            cmdFields["stepsCount"] = $.fsInt(stNum, 0, 1000000);
+            cmdFields["distanceWalkedM"] = $.fsInt(dmNum, 0, 1000000);
+            cmdFields["activeKcal"] = $.fsInt(kcNum, 0, 100000);
+            $.putHrFsFields(cmdFields, "", hrNum, ahrNum, mhrNum);
         }
 
         var docFields = buildTelemetryDocFields(cmdFields, cmdId, seqNum, stNum, dmNum, kcNum, hrNum, ahrNum, mhrNum);
@@ -2390,6 +2252,7 @@ class Archery101010WatchView extends WatchUi.View {
         mCloudErrorState = "";
         mLinkReqPublished = false;
         mLinkReqInFlight = false;
+        mPollInFlightMs = 0;
         mLinkReqRetries = mLinkReqRetries + 1;
         mPendingClaimCleanupCode = "";
         mLastRemoteStateSig = "";
@@ -2398,9 +2261,9 @@ class Archery101010WatchView extends WatchUi.View {
         mLatestEnqueuedCmdId = "";
         generateFreshWatchLinkCode();
         saveStateToStorage();
-        safeVibrate([new Attention.VibeProfile(50, 40)]);
+        safeVibrate($.vibe1(50, 40));
         publishWatchLinkRequest();
-        WatchUi.requestUpdate();
+        requestUpdateIfActive();
     }
 
     (:typecheck(false))
@@ -2415,43 +2278,23 @@ class Archery101010WatchView extends WatchUi.View {
         mLinkReqInFlight = true;
         mCloudErrorState = "";
         var nowMs = Time.now().value().toLong() * 1000l + (System.getTimer() % 1000);
-        var expMs = nowMs + 840000l;
+        var nowStr = nowMs.toString();
         var reqFields = {
-            "code" => { "stringValue" => pairingCode },
-            "watchDeviceId" => { "stringValue" => mWatchDeviceId },
-            "watchSource" => { "stringValue" => "GARMIN_CIQ" },
-            "status" => { "stringValue" => "PENDING" },
-            "sessionToken" => { "stringValue" => "" },
-            "ownerHash" => { "stringValue" => "" },
-            "createdAt" => { "integerValue" => nowMs.toString() },
-            "updatedAt" => { "integerValue" => nowMs.toString() },
-            "expiresAt" => { "integerValue" => expMs.toString() }
+            "code" => $.fsStr(pairingCode),
+            "watchDeviceId" => $.fsStr(mWatchDeviceId),
+            "watchSource" => $.fsStr("GARMIN_CIQ"),
+            "status" => $.fsStr("PENDING"),
+            "sessionToken" => $.fsStr(""),
+            "ownerHash" => $.fsStr(""),
+            "createdAt" => { "integerValue" => nowStr },
+            "updatedAt" => { "integerValue" => nowStr },
+            "expiresAt" => { "integerValue" => (nowMs + 840000l).toString() }
         };
-        var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
-        var commitBody = {
-            "writes" => [
-                {
-                    "update" => {
-                        "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" + pairingCode,
-                        "fields" => reqFields
-                    }
-                }
-            ]
-        };
-        var options = {
-            :method => Communications.HTTP_REQUEST_METHOD_POST,
-            :headers => {
-                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
-            },
-            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
-        };
-        try {
-            Communications.makeWebRequest(commitUrl, commitBody, options, method(:onWatchLinkPublishResponse));
-        } catch (ex) {
+        if (!$.sendFsCommit("watch_link_requests/" + pairingCode, reqFields, null, false, method(:onWatchLinkPublishResponse))) {
             mLinkReqInFlight = false;
             mCloudErrorState = "NO_BLE";
         }
-        WatchUi.requestUpdate();
+        requestUpdateIfActive();
     }
 
     (:typecheck(false))
@@ -2463,7 +2306,7 @@ class Archery101010WatchView extends WatchUi.View {
             mLinkReqRetries = 0;
             mCloudErrorState = "";
             saveStateToStorage();
-            WatchUi.requestUpdate();
+            requestUpdateIfActive();
             return;
         }
         if (responseCode == 403 && mLinkReqRetries < 3) {
@@ -2474,7 +2317,7 @@ class Archery101010WatchView extends WatchUi.View {
         }
         mLinkReqPublished = false;
         mCloudErrorState = (responseCode < 0) ? "NO_BLE" : "EXPIRED";
-        WatchUi.requestUpdate();
+        requestUpdateIfActive();
     }
 
     (:typecheck(false))
@@ -2483,16 +2326,7 @@ class Archery101010WatchView extends WatchUi.View {
             return;
         }
         mLinkReqInFlight = true;
-        var url =
-            "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" +
-            pairingCode;
-        var options = {
-            :method => Communications.HTTP_REQUEST_METHOD_GET,
-            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
-        };
-        try {
-            Communications.makeWebRequest(url, null, options, method(:onWatchLinkPollResponse));
-        } catch (ex) {
+        if (!$.sendFsGet("watch_link_requests/" + pairingCode, method(:onWatchLinkPollResponse))) {
             mLinkReqInFlight = false;
             mCloudErrorState = "NO_BLE";
         }
@@ -2501,7 +2335,7 @@ class Archery101010WatchView extends WatchUi.View {
     (:typecheck(false))
     function onWatchLinkPollResponse(responseCode, data) as Void {
         mLinkReqInFlight = false;
-        if (responseCode == 200 && data != null && (data instanceof Lang.Dictionary) && data.hasKey("fields")) {
+        if (responseCode == 200 && (data instanceof Lang.Dictionary) && data.hasKey("fields")) {
             var fields = data["fields"];
             if (fields instanceof Lang.Dictionary) {
                 var st = $.extractFsString(fields, "status", "");
@@ -2518,13 +2352,9 @@ class Archery101010WatchView extends WatchUi.View {
                         screenIdx = 1;
                     }
                     saveStateToStorage();
-                    safeVibrate([
-                        new Attention.VibeProfile(65, 60),
-                        new Attention.VibeProfile(0, 45),
-                        new Attention.VibeProfile(90, 90)
-                    ]);
+                    safeVibrate($.vibeDone());
                     sendTelemetryPing();
-                    WatchUi.requestUpdate();
+                    requestUpdateIfActive();
                     return;
                 }
             }
@@ -2541,7 +2371,7 @@ class Archery101010WatchView extends WatchUi.View {
         }
         if (responseCode < 0) {
             mCloudErrorState = "NO_BLE";
-            WatchUi.requestUpdate();
+            requestUpdateIfActive();
         }
     }
 
@@ -2551,35 +2381,18 @@ class Archery101010WatchView extends WatchUi.View {
             return;
         }
         var nowMsStr = (Time.now().value().toLong() * 1000l + (System.getTimer() % 1000)).toString();
-        var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
-        var commitBody = {
-            "writes" => [
-                {
-                    "update" => {
-                        "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_link_requests/" + cleanCode,
-                        "fields" => {
-                            "status" => { "stringValue" => "CLAIMED" },
-                            "sessionToken" => { "stringValue" => "" },
-                            "updatedAt" => { "integerValue" => nowMsStr }
-                        }
-                    },
-                    "updateMask" => {
-                        "fieldPaths" => ["status", "sessionToken", "updatedAt"]
-                    },
-                    "currentDocument" => { "exists" => true }
-                }
-            ]
+        var claimFields = {
+            "status" => $.fsStr("CLAIMED"),
+            "sessionToken" => $.fsStr(""),
+            "updatedAt" => { "integerValue" => nowMsStr }
         };
-        var options = {
-            :method => Communications.HTTP_REQUEST_METHOD_POST,
-            :headers => {
-                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
-            },
-            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
-        };
-        try {
-            Communications.makeWebRequest(commitUrl, commitBody, options, method(:onWatchLinkCleanupResponse));
-        } catch (ex) {}
+        $.sendFsCommit(
+            "watch_link_requests/" + cleanCode,
+            claimFields,
+            ["status", "sessionToken", "updatedAt"] as Lang.Array<Lang.String>,
+            true,
+            method(:onWatchLinkCleanupResponse)
+        );
     }
 
     (:typecheck(false))
@@ -2615,32 +2428,7 @@ class Archery101010WatchView extends WatchUi.View {
             mPatchInFlight = false;
             return;
         }
-
-        var commitUrl = "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit";
-        var commitBody = {
-            "writes" => [
-                {
-                    "update" => {
-                        "name" => "projects/archery101010-c0bb4/databases/(default)/documents/watch_sessions/" + mCloudSessionToken,
-                        "fields" => docFields
-                    },
-                    "updateMask" => { "fieldPaths" => maskPaths },
-                    "currentDocument" => { "exists" => true }
-                }
-            ]
-        };
-
-        var options = {
-            :method => Communications.HTTP_REQUEST_METHOD_POST,
-            :headers => {
-                "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON
-            },
-            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
-        };
-
-        try {
-            Communications.makeWebRequest(commitUrl, commitBody, options, method(:onCloudPatchResponse));
-        } catch (ex) {
+        if (!$.sendFsCommit("watch_sessions/" + mCloudSessionToken, docFields, maskPaths, true, method(:onCloudPatchResponse))) {
             mPatchInFlight = false;
             mInFlightCmdId = "";
             mCloudErrorState = "NO_BLE";
@@ -2650,6 +2438,7 @@ class Archery101010WatchView extends WatchUi.View {
     (:typecheck(false))
     function handleCloudSessionExpiredOrInvalid(responseCode as Lang.Number) as Void {
         mPatchInFlight = false;
+        mPollInFlightMs = 0;
         mInFlightCmdId = "";
         mCloudSessionToken = "";
         mCloudSyncOk = false;
@@ -2657,7 +2446,7 @@ class Archery101010WatchView extends WatchUi.View {
         mCloudErrorState = (responseCode == 404) ? "INVALID" : "EXPIRED";
         mLinkReqPublished = false;
         saveStateToStorage();
-        WatchUi.requestUpdate();
+        requestUpdateIfActive();
     }
 
     (:typecheck(false))
@@ -2667,7 +2456,7 @@ class Archery101010WatchView extends WatchUi.View {
         if (responseCode == 200) {
             var completedCmd = (mInFlightCmdId.length() > 0);
             if (completedCmd && mPendingCmdQueue.size() > 0) {
-                var headId = mPendingCmdQueue[0]["id"].toString();
+                var headId = $.dictStr(mPendingCmdQueue[0], "id", "");
                 if (headId.equals(mInFlightCmdId)) {
                     mPendingCmdQueue = mPendingCmdQueue.slice(1, mPendingCmdQueue.size()) as Lang.Array<Lang.Dictionary>;
                     saveQueueToStorage();
@@ -2679,20 +2468,17 @@ class Archery101010WatchView extends WatchUi.View {
             }
             mCloudErrorState = "";
             mCloudSyncOk = true;
-            if (!isCloudSynced) {
-                isCloudSynced = true;
-            }
+            isCloudSynced = true;
             if (mPendingClaimCleanupCode.length() > 0) {
                 var cleanCode = mPendingClaimCleanupCode;
                 mPendingClaimCleanupCode = "";
                 claimWatchLinkRequestCleanup(cleanCode);
             } else if (mPendingCmdQueue.size() > 0) {
-                // Defer next queued command to 700ms onSensorTick so Firestore onSnapshot delivers every shot individually
                 mLastCloudPollMs = System.getTimer();
             } else if (mLastRemoteStateSig.length() == 0) {
                 pollFirestoreCloud();
             }
-            WatchUi.requestUpdate();
+            requestUpdateIfActive();
             return;
         }
 
@@ -2711,7 +2497,7 @@ class Archery101010WatchView extends WatchUi.View {
             mCloudSyncOk = false;
             isCloudSynced = false;
         }
-        WatchUi.requestUpdate();
+        requestUpdateIfActive();
         } catch (exPatchResp) {
             mPatchInFlight = false;
         }
@@ -2727,21 +2513,13 @@ class Archery101010WatchView extends WatchUi.View {
             return;
         }
         var now = System.getTimer();
-        if (mPatchInFlight && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 12000) {
+        if ((mPatchInFlight && now >= mPatchInFlightMs && (now - mPatchInFlightMs) < 12000) ||
+            (mPollInFlightMs > 0 && now >= mPollInFlightMs && (now - mPollInFlightMs) < 10000)) {
             return;
         }
-
-        var url =
-            "https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents/watch_sessions/" +
-            mCloudSessionToken;
-
-        var options = {
-            :method => Communications.HTTP_REQUEST_METHOD_GET,
-            :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
-        };
-        try {
-            Communications.makeWebRequest(url, null, options, method(:onCloudPollResponse));
-        } catch (ex) {
+        mPollInFlightMs = (now > 0) ? now : 1;
+        if (!$.sendFsGet("watch_sessions/" + mCloudSessionToken, method(:onCloudPollResponse))) {
+            mPollInFlightMs = 0;
             mCloudErrorState = "NO_BLE";
         }
     }
@@ -2754,22 +2532,27 @@ class Archery101010WatchView extends WatchUi.View {
         var n = 1;
         var ring = mAnaRing;
         if (ring != null && ring[1] != null && ring[2] != null && ring[3] != null && mAnaCount >= 4) {
-            sumX = 0.0; sumY = 0.0; sumZ = 0.0; n = 0;
+            var sX = 0.0; var sY = 0.0; var sZ = 0.0; var cnt = 0;
             var take = (mAnaCount < 18) ? mAnaCount : 18;
             for (var i = 0; i < take; i++) {
                 var rIdx = (mAnaIdx - 1 - i + mAnaSize) % mAnaSize;
-                sumX = sumX + ring[1][rIdx];
-                sumY = sumY + ring[2][rIdx];
-                sumZ = sumZ + ring[3][rIdx];
-                n = n + 1;
+                if (ring[1][rIdx] != null && ring[2][rIdx] != null && ring[3][rIdx] != null) {
+                    sX = sX + ring[1][rIdx];
+                    sY = sY + ring[2][rIdx];
+                    sZ = sZ + ring[3][rIdx];
+                    cnt = cnt + 1;
+                }
+            }
+            if (cnt > 0) {
+                sumX = sX; sumY = sY; sumZ = sZ; n = cnt;
             }
         } else {
             try {
                 var info = Sensor.getInfo();
                 if (info != null && (info has :accel) && info.accel != null && info.accel.size() >= 3 && info.accel[0] != null && info.accel[1] != null && info.accel[2] != null) {
-                    sumX = -info.accel[0].toFloat();
-                    sumY = -info.accel[1].toFloat();
-                    sumZ = -info.accel[2].toFloat();
+                    sumX = 0.0 - info.accel[0].toFloat();
+                    sumY = 0.0 - info.accel[1].toFloat();
+                    sumZ = 0.0 - info.accel[2].toFloat();
                 }
             } catch (ex) {}
         }
@@ -2778,8 +2561,19 @@ class Archery101010WatchView extends WatchUi.View {
         var zzMg = (sumZ / n).toNumber();
         mCalZeroVec = [zxMg, zyMg, zzMg] as Lang.Array<Lang.Number>;
         var vecJsonMs2 = "[" + $.fmtSignedMs2(zxMg) + "," + $.fmtSignedMs2(zyMg) + "," + $.fmtSignedMs2(zzMg) + "]";
-        safeVibrate([new Attention.VibeProfile(65, 55)]);
+        safeVibrate($.vibe1(65, 55));
         enqueueWatchCommand("ANALYSIS_ZERO_VECTOR", vecJsonMs2, 0);
+    }
+
+    function checkAndConsumeZeroCalTs(reqTs as Lang.Long?, nowEpochMs as Lang.Long) as Void {
+        if (reqTs != null && reqTs > 0l && reqTs != mLastCalibrateZeroTs) {
+            var ageMs = (nowEpochMs - reqTs).abs();
+            var firstInit = (mLastCalibrateZeroTs == 0l);
+            mLastCalibrateZeroTs = reqTs;
+            if ((!firstInit || ageMs <= 15000l) && ageMs <= 20000l) {
+                captureGarminZeroVecAndSync();
+            }
+        }
     }
 
     (:typecheck(false))
@@ -2794,27 +2588,14 @@ class Archery101010WatchView extends WatchUi.View {
         }
         var ssVal = $.extractJsonFloat(calJson, "\"settleScale\":");
         if (ssVal != null) {
-            if (ssVal < 0.55) { ssVal = 0.55; }
-            if (ssVal > 1.45) { ssVal = 1.45; }
-            mSettleScale = ssVal;
+            mSettleScale = $.clampF(ssVal, 0.55, 1.45);
         }
         var parsedZeroMg = $.extractJsonZeroVecMg(calJson);
         if (parsedZeroMg != null) {
             mCalZeroVec = parsedZeroMg;
         }
         var nowEpochMs = Time.now().value().toLong() * 1000l;
-        var reqZero = $.extractJsonLong(calJson, "\"calibrateZeroAt\":");
-        if (reqZero != null && reqZero > 0l && reqZero != mLastCalibrateZeroTs) {
-            var wallZeroAgeMs = (nowEpochMs - reqZero).abs();
-            if (mLastCalibrateZeroTs == 0l && wallZeroAgeMs > 15000l) {
-                mLastCalibrateZeroTs = reqZero;
-            } else if (wallZeroAgeMs <= 20000l) {
-                mLastCalibrateZeroTs = reqZero;
-                captureGarminZeroVecAndSync();
-            } else {
-                mLastCalibrateZeroTs = reqZero;
-            }
-        }
+        checkAndConsumeZeroCalTs($.extractJsonLong(calJson, "\"calibrateZeroAt\":"), nowEpochMs);
         if (!analysisMode) {
             return;
         }
@@ -2885,6 +2666,7 @@ class Archery101010WatchView extends WatchUi.View {
 
     (:typecheck(false))
     function onCloudPollResponse(responseCode, data) as Void {
+        mPollInFlightMs = 0;
         try {
         if (responseCode == 401 || responseCode == 403 || responseCode == 404) {
             handleCloudSessionExpiredOrInvalid(responseCode);
@@ -2895,16 +2677,16 @@ class Archery101010WatchView extends WatchUi.View {
             if (isCloudSynced || mCloudSyncOk) {
                 mCloudSyncOk = false;
                 isCloudSynced = false;
-                WatchUi.requestUpdate();
+                requestUpdateIfActive();
             }
             return;
         }
-        if (responseCode == 200 && data != null && (data instanceof Lang.Dictionary)) {
+        if (responseCode == 200 && (data instanceof Lang.Dictionary)) {
             mCloudErrorState = "";
             mCloudSyncOk = true;
             isCloudSynced = true;
             if (!data.hasKey("fields")) {
-                WatchUi.requestUpdate();
+                requestUpdateIfActive();
                 return;
             }
             var fields = data["fields"];
@@ -2985,7 +2767,7 @@ class Archery101010WatchView extends WatchUi.View {
                         resetAllCounters("");
                     }
                 }
-                WatchUi.requestUpdate();
+                requestUpdateIfActive();
                 return;
             }
 
@@ -3056,18 +2838,7 @@ class Archery101010WatchView extends WatchUi.View {
             }
 
             // Top-level zero-gravity reference calibration fallback
-            var nowEpochTop = Time.now().value().toLong() * 1000l;
-            if (calZeroTs > 0l && calZeroTs != mLastCalibrateZeroTs) {
-                var topZeroAge = (nowEpochTop - calZeroTs).abs();
-                if (mLastCalibrateZeroTs == 0l && topZeroAge > 15000l) {
-                    mLastCalibrateZeroTs = calZeroTs;
-                } else if (topZeroAge <= 20000l) {
-                    mLastCalibrateZeroTs = calZeroTs;
-                    captureGarminZeroVecAndSync();
-                } else {
-                    mLastCalibrateZeroTs = calZeroTs;
-                }
-            }
+            checkAndConsumeZeroCalTs(calZeroTs, Time.now().value().toLong() * 1000l);
 
             // Clock-skew-immune Cloud Calibration & INICIO -> FINAL Window (with late-window recovery)
             if (fsCalJson.length() > 0) {
@@ -3078,7 +2849,7 @@ class Archery101010WatchView extends WatchUi.View {
             syncGpsTrackingState();
             if (remoteStateChanged) {
                 saveStateToStorage();
-                WatchUi.requestUpdate();
+                requestUpdateIfActive();
             }
         }
         } catch (exPollResp) {}
@@ -3109,28 +2880,10 @@ class Archery101010WatchView extends WatchUi.View {
         var topCx = isMono ? ((6 + safeTopRightX) / 2) : (w / 2);
 
         var logoTopY = isMono ? 6 : ((compact ? 19.0 : 22.0) * s).toNumber();
-        var logoBottomY = logoTopY + (isMono ? 11 : (12.0 * s).toNumber());
         var logoRes = mApp.isBootSkipped("U_LOGO") ? null : mUiAssets[0];
-        var drewLogo = false;
-        if (logoRes != null) {
-            bootMark("U_LOGO");
-            try {
-                var lw = logoRes.getWidth();
-                var lx = topCx - (lw / 2);
-                if (isMono && (lx + lw) > safeTopRightX) { lx = safeTopRightX - lw; }
-                if (lx < 4) { lx = 4; }
-                dc.drawBitmap(lx, logoTopY, logoRes);
-                logoBottomY = logoTopY + logoRes.getHeight();
-                drewLogo = true;
-            } catch (ex) {
-                drewLogo = false;
-            }
-        }
+        if (logoRes != null) { bootMark("U_LOGO"); }
+        var logoBottomY = $.drawBrandLogoOrText(dc, logoRes, topCx, logoTopY, safeTopRightX, isMono, logoTopY + (isMono ? 11 : (12.0 * s).toNumber()), fMicro, true);
         bootMark(mDrawStage);
-        if (!drewLogo) {
-            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(topCx, logoTopY + 5, fMicro, "ARCHERY 101010", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        }
 
         var pillY = logoBottomY + (isMono ? 3 : ((compact ? 4.0 : 6.0) * s).toNumber());
         var minPillH = isMono ? 15 : ((compact ? 15.0 : 17.0) * s).toNumber();
@@ -3146,25 +2899,9 @@ class Archery101010WatchView extends WatchUi.View {
         if (isMono && (pillX + pillW) > safeTopRightX) { pillX = safeTopRightX - pillW; }
         if (pillX < 4) { pillX = 4; }
 
-        var isYellow = (statusLabel.find("EDIT") != null)
-            || (statusLabel.find("ENVIADO") != null)
-            || (statusLabel.find("SAVED") != null)
-            || (statusLabel.find("CONFIRMAR") != null)
-            || (statusLabel.find("CONFIRM") != null)
-            || (statusLabel.find("ATRÁS") != null)
-            || (statusLabel.find("BACK") != null);
-        var isDanger = (statusLabel.find("EXPIRADO") != null)
-            || (statusLabel.find("EXPIRED") != null)
-            || (statusLabel.find("INVÁLIDO") != null)
-            || (statusLabel.find("INVALID") != null)
-            || (statusLabel.find("VINCULA") != null);
-        var isMuted = (statusLabel.find("MANUAL") != null)
-            || (statusLabel.find("SIN ") != null)
-            || (statusLabel.find("NO ") != null)
-            || (statusLabel.find("TOCA") != null)
-            || (statusLabel.find("PULSA") != null)
-            || (statusLabel.find("TAP") != null)
-            || (statusLabel.find("PRESS") != null);
+        var isYellow = $.strHasAny(statusLabel, ["EDIT", "ENVIADO", "SAVED", "CONFIRMAR", "CONFIRM", "ATRÁS", "BACK"]);
+        var isDanger = $.strHasAny(statusLabel, ["EXPIRADO", "EXPIRED", "INVÁLIDO", "INVALID", "VINCULA"]);
+        var isMuted = $.strHasAny(statusLabel, ["MANUAL", "SIN ", "NO ", "TOCA", "PULSA", "TAP", "PRESS"]);
 
         var fillCol = isMono
             ? ((isYellow || isDanger) ? 0xFFFFFF : 0x000000)
@@ -3175,8 +2912,7 @@ class Archery101010WatchView extends WatchUi.View {
         var txtCol = (isMono && (isYellow || isDanger)) ? 0x000000 : Graphics.COLOR_WHITE;
 
         $.drawCrispBox(dc, pillX, pillY, pillW, pillH, pillH / 2, fillCol, borderCol, (w >= 340) ? 2 : 1);
-        dc.setColor(txtCol, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(pillX + (pillW / 2), pillY + (pillH / 2), fMicro, statusLabel, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, pillX + (pillW / 2), pillY + (pillH / 2), fMicro, txtCol, statusLabel);
     }
 
     function drawBootDiagOverlayIfAny(dc as Graphics.Dc) as Void {
@@ -3184,8 +2920,7 @@ class Archery101010WatchView extends WatchUi.View {
         if (diag.length() > 0) {
             var dw = dc.getWidth();
             var dh = dc.getHeight();
-            dc.setColor(0x94A3B8, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(dw / 2, dh - (dh / 9), Graphics.FONT_XTINY, "SAFE " + diag, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, dw / 2, dh - (dh / 9), Graphics.FONT_XTINY, 0x94A3B8, "SAFE " + diag);
         }
     }
 
@@ -3220,15 +2955,13 @@ class Archery101010WatchView extends WatchUi.View {
         var cx = w / 2;
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_BLACK);
         dc.clear();
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, h / 5, Graphics.FONT_XTINY, "ARCHERY 101010", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(cx, h / 2 - (h / 10), Graphics.FONT_NUMBER_MEDIUM, arrowsCount.toString(), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(cx, h / 2 + (h / 12), Graphics.FONT_XTINY, isSpanish ? "FLECHAS" : "ARROWS", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, h / 5, Graphics.FONT_XTINY, Graphics.COLOR_WHITE, "ARCHERY 101010");
+        $.drawCentered(dc, cx, h / 2 - (h / 10), Graphics.FONT_NUMBER_MEDIUM, Graphics.COLOR_WHITE, arrowsCount.toString());
+        $.drawCentered(dc, cx, h / 2 + (h / 12), Graphics.FONT_XTINY, Graphics.COLOR_WHITE, isSpanish ? "FLECHAS" : "ARROWS");
         if (heartRateBpm >= 35) {
-            dc.drawText(cx, h / 2 + (h / 6), Graphics.FONT_XTINY, heartRateBpm.toString() + " BPM", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, cx, h / 2 + (h / 6), Graphics.FONT_XTINY, Graphics.COLOR_WHITE, heartRateBpm.toString() + " BPM");
         }
-        dc.setColor(0xFFE500, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, h - (h / 5), Graphics.FONT_XTINY, "SAFE " + mApp.bootDiagLabel(), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, h - (h / 5), Graphics.FONT_XTINY, 0xFFE500, "SAFE " + mApp.bootDiagLabel());
     }
 
     (:typecheck(false))
@@ -3280,8 +3013,7 @@ class Archery101010WatchView extends WatchUi.View {
                 ? (tr("ESTAB. ", "STAB. ") + lastAnalysisStabPct.toString() + "%")
                 : tr("LISTO · BOTÓN", "READY · BUTTON"));
         var statFont = $.pickFittingFont(dc, centerTitle, statBoxW - 10, getUiFont(3, Graphics.FONT_SMALL), getUiFont(2, Graphics.FONT_XTINY), fMicro);
-        dc.setColor(statTxtCol, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, statBoxY + (statBoxH / 2), statFont, centerTitle, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, statBoxY + (statBoxH / 2), statFont, statTxtCol, centerTitle);
 
         var aRowY = isMono ? (statBoxY + statBoxH + 5) : (118.0 * s).toNumber();
         var aGap = isMono ? 5 : (7.0 * s).toNumber();
@@ -3294,38 +3026,25 @@ class Archery101010WatchView extends WatchUi.View {
         var startBtnX = cx - (statBoxW / 2);
         var startInv = isMono && !manualAnalysisRecording;
         $.drawCrispBox(
-            dc,
-            startBtnX,
-            aRowY,
-            aBtnW,
-            aBtnH,
-            aRad,
+            dc, startBtnX, aRowY, aBtnW, aBtnH, aRad,
             isMono ? (startInv ? 0xFFFFFF : 0x000000) : (manualAnalysisRecording ? 0x09131E : 0x061523),
             isMono ? 0xFFFFFF : 0x00A8F3,
             strokePx
         );
-        dc.setColor(isMono ? (startInv ? 0x000000 : 0xFFFFFF) : (manualAnalysisRecording ? 0x94A3B8 : 0x00BFFF), Graphics.COLOR_TRANSPARENT);
-        dc.drawText(startBtnX + (aBtnW / 2), aRowY + (aBtnH / 2), fMicro, tr("INICIO", "START"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, startBtnX + (aBtnW / 2), aRowY + (aBtnH / 2), fMicro, isMono ? (startInv ? 0x000000 : 0xFFFFFF) : (manualAnalysisRecording ? 0x94A3B8 : 0x00BFFF), tr("INICIO", "START"));
 
         var stopBtnX = cx + (statBoxW / 2) - aBtnW;
         var stopInv = isMono && manualAnalysisRecording;
         $.drawCrispBox(
-            dc,
-            stopBtnX,
-            aRowY,
-            aBtnW,
-            aBtnH,
-            aRad,
+            dc, stopBtnX, aRowY, aBtnW, aBtnH, aRad,
             isMono ? (stopInv ? 0xFFFFFF : 0x000000) : (manualAnalysisRecording ? 0x260709 : 0x0E121B),
             isMono ? 0xFFFFFF : (manualAnalysisRecording ? 0xFF1E1E : 0x334155),
             strokePx
         );
-        dc.setColor(isMono ? (stopInv ? 0x000000 : 0xFFFFFF) : (manualAnalysisRecording ? Graphics.COLOR_WHITE : 0x64748B), Graphics.COLOR_TRANSPARENT);
-        dc.drawText(stopBtnX + (aBtnW / 2), aRowY + (aBtnH / 2), fMicro, tr("FINAL", "END"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, stopBtnX + (aBtnW / 2), aRowY + (aBtnH / 2), fMicro, isMono ? (stopInv ? 0x000000 : 0xFFFFFF) : (manualAnalysisRecording ? Graphics.COLOR_WHITE : 0x64748B), tr("FINAL", "END"));
 
         if (!isMono) {
-            dc.setColor(0x94A3B8, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(cx, (172.0 * s).toNumber(), fMicro, tr("BOTÓN ARRIBA-DER: INICIO/FINAL", "TOP-RIGHT BTN: START/END"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, cx, (172.0 * s).toNumber(), fMicro, 0x94A3B8, tr("BOTÓN ARRIBA-DER: INICIO/FINAL", "TOP-RIGHT BTN: START/END"));
         }
     }
 
@@ -3380,9 +3099,7 @@ class Archery101010WatchView extends WatchUi.View {
             var cellFill = isMono ? 0x000000 : ((i == 3) ? 0x121107 : 0x0B0E15);
             var cellBorder = isMono ? 0xFFFFFF : ((i == 3) ? 0xFFE500 : 0x3E4756);
             $.drawCrispBox(dc, rx, startY, boxW, boxH, isMono ? 4 : (7.0 * s).toNumber(), cellFill, cellBorder, (isMono && i == 3) ? 2 : strokePx);
-
-            dc.setColor(isMono ? 0xFFFFFF : ((i == 3) ? 0xFFE500 : Graphics.COLOR_WHITE), Graphics.COLOR_TRANSPARENT);
-            dc.drawText(rx + (boxW / 2), startY + (boxH / 2), fHero, digits[i].toString(), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, rx + (boxW / 2), startY + (boxH / 2), fHero, isMono ? 0xFFFFFF : ((i == 3) ? 0xFFE500 : Graphics.COLOR_WHITE), digits[i].toString());
         }
 
         var rowY = isMono ? (startY + boxH + 4) : (118.0 * s).toNumber();
@@ -3393,23 +3110,18 @@ class Archery101010WatchView extends WatchUi.View {
 
         var minusX = cx - (totalW / 2);
         $.drawCrispBox(dc, minusX, rowY, btnW, btnH, btnRad, isMono ? 0x000000 : 0x180709, isMono ? 0xFFFFFF : 0xFF1E1E, strokePx);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(minusX + (btnW / 2), rowY + (btnH / 2), fValue, "-1", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, minusX + (btnW / 2), rowY + (btnH / 2), fValue, Graphics.COLOR_WHITE, "-1");
 
         var plusX = cx + (totalW / 2) - btnW;
         $.drawCrispBox(dc, plusX, rowY, btnW, btnH, btnRad, isMono ? 0xFFFFFF : 0x061523, isMono ? 0xFFFFFF : 0x00A8F3, strokePx);
-        dc.setColor(isMono ? 0x000000 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(plusX + (btnW / 2), rowY + (btnH / 2), fValue, "+1", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, plusX + (btnW / 2), rowY + (btnH / 2), fValue, isMono ? 0x000000 : Graphics.COLOR_WHITE, "+1");
 
         var telemStr = $.formatWalkedPrimary(distanceWalkedM, isImperial) + " · " + activeKcal.toString() + " kcal";
         var telemY = isMono ? (rowY + btnH + (isCompactMono ? 9 : 11)) : (168.0 * s).toNumber();
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, telemY, fMicro, telemStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, telemY, fMicro, Graphics.COLOR_WHITE, telemStr);
 
         if (!isMono) {
-            var endDistStr = tr("TANDA ", "END ") + currentEnd.toString() + " · " + distanceM.toString() + " M";
-            dc.setColor(0x94A3B8, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(cx, (186.0 * s).toNumber(), fMicro, endDistStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, cx, (186.0 * s).toNumber(), fMicro, 0x94A3B8, tr("TANDA ", "END ") + currentEnd.toString() + " · " + distanceM.toString() + " M");
         }
     }
 
@@ -3426,27 +3138,16 @@ class Archery101010WatchView extends WatchUi.View {
         var topCenter = 5 + (topAvailW / 2);
 
         var logoRes1 = mApp.isBootSkipped("U_LOGO") ? null : mUiAssets[0];
-        var logoBot1 = 16;
-        if (logoRes1 != null) {
-            bootMark("U_LOGO");
-            try {
-                var lw1 = logoRes1.getWidth();
-                var lx1 = topCenter - (lw1 / 2);
-                if ((lx1 + lw1) > safeRight) { lx1 = safeRight - lw1; }
-                if (lx1 < 4) { lx1 = 4; }
-                dc.drawBitmap(lx1, 5, logoRes1);
-                logoBot1 = 5 + logoRes1.getHeight();
-            } catch (ex) {}
-            bootMark(mDrawStage);
-        }
+        if (logoRes1 != null) { bootMark("U_LOGO"); }
+        var logoBot1 = $.drawBrandLogoOrText(dc, logoRes1, topCenter, 5, safeRight, true, 16, fMicro, false);
+        bootMark(mDrawStage);
 
         var tagY = logoBot1 + 2;
         var tagW = dc.getTextWidthInPixels(ptsStr, fMicro) + 8;
         if (tagW > topAvailW) { tagW = topAvailW; }
         var tagX = topCenter - (tagW / 2);
         $.drawCrispBox(dc, tagX, tagY, tagW, 15, 4, isPadCursorActive ? 0xFFFFFF : 0x000000, 0xFFFFFF, 1);
-        dc.setColor(isPadCursorActive ? 0x000000 : 0xFFFFFF, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(tagX + (tagW / 2), tagY + 7, fMicro, ptsStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, tagX + (tagW / 2), tagY + 7, fMicro, isPadCursorActive ? 0x000000 : 0xFFFFFF, ptsStr);
 
         var mSlotW = (topAvailW - ((slotCount - 1) * 2)) / slotCount;
         if (mSlotW > 14) { mSlotW = 14; }
@@ -3458,8 +3159,7 @@ class Archery101010WatchView extends WatchUi.View {
             var msx = mSlotStartX + msi * (mSlotW + 2);
             var msVal = (msi < currentEndArrows.size()) ? currentEndArrows[msi] : "-";
             $.drawCrispBox(dc, msx, mSlotY, mSlotW, 15, 2, 0x000000, 0xFFFFFF, 1);
-            dc.setColor(0xFFFFFF, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(msx + (mSlotW / 2), mSlotY + 7, fMicro, msVal, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, msx + (mSlotW / 2), mSlotY + 7, fMicro, 0xFFFFFF, msVal);
         }
         return 62;
     }
@@ -3477,24 +3177,10 @@ class Archery101010WatchView extends WatchUi.View {
         var cx = w / 2;
         var strokePx = (w >= 340) ? 2 : 1;
         var logoTopY = (19.0 * s).toNumber();
-        var logoBottomY = logoTopY + (11.0 * s).toNumber();
         var logoResC = mApp.isBootSkipped("U_LOGO") ? null : mUiAssets[0];
-        var drewLogoC = false;
-        if (logoResC != null) {
-            bootMark("U_LOGO");
-            try {
-                dc.drawBitmap(cx - (logoResC.getWidth() / 2), logoTopY, logoResC);
-                logoBottomY = logoTopY + logoResC.getHeight();
-                drewLogoC = true;
-            } catch (ex) {
-                drewLogoC = false;
-            }
-            bootMark(mDrawStage);
-        }
-        if (!drewLogoC) {
-            dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(cx, logoTopY + (5.0 * s).toNumber(), fMicro, "ARCHERY 101010", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        }
+        if (logoResC != null) { bootMark("U_LOGO"); }
+        var logoBottomY = $.drawBrandLogoOrText(dc, logoResC, cx, logoTopY, w, false, logoTopY + (11.0 * s).toNumber(), fMicro, true);
+        bootMark(mDrawStage);
 
         var barY = logoBottomY + (3.5 * s).toNumber();
         var barH = (16.5 * s).toNumber();
@@ -3522,31 +3208,24 @@ class Archery101010WatchView extends WatchUi.View {
         var barStartX = cx - (totalBarW / 2);
 
         $.drawCrispBox(
-            dc,
-            barStartX,
-            barY,
-            ptsTagW,
-            barH,
-            barH / 2,
+            dc, barStartX, barY, ptsTagW, barH, barH / 2,
             isPadCursorActive ? 0x121106 : 0x050D17,
             isPadCursorActive ? 0xFFE500 : 0x00A8F3,
             strokePx
         );
-        dc.setColor(isPadCursorActive ? 0xFFE500 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(barStartX + (ptsTagW / 2), barY + (barH / 2), fMicro, ptsLabel, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, barStartX + (ptsTagW / 2), barY + (barH / 2), fMicro, isPadCursorActive ? 0xFFE500 : Graphics.COLOR_WHITE, ptsLabel);
 
         var slotsStartX = barStartX + ptsTagW + barGap;
         for (var si = 0; si < slotCount; si++) {
             var sx = slotsStartX + si * (slotW + sGap);
             var hasVal = (si < currentEndArrows.size());
             var sVal = hasVal ? currentEndArrows[si] : "-";
+            var isGold = hasVal && (sVal.equals("X") || sVal.equals("10") || sVal.equals("9"));
             var sBorder = hasVal
-                ? ((sVal.equals("X") || sVal.equals("10") || sVal.equals("9")) ? 0xFFE500 : ((sVal.equals("8") || sVal.equals("7")) ? 0xFF1E1E : ((sVal.equals("6") || sVal.equals("5")) ? 0x00A8F3 : 0x94A3B8)))
+                ? (isGold ? 0xFFE500 : ((sVal.equals("8") || sVal.equals("7")) ? 0xFF1E1E : ((sVal.equals("6") || sVal.equals("5")) ? 0x00A8F3 : 0x94A3B8)))
                 : 0x334155;
-            var sTxtCol = hasVal ? ((sVal.equals("X") || sVal.equals("10") || sVal.equals("9")) ? 0xFFE500 : Graphics.COLOR_WHITE) : 0x64748B;
             $.drawCrispBox(dc, sx, barY, slotW, barH, (3.8 * s).toNumber(), 0x07090E, sBorder, 1);
-            dc.setColor(sTxtCol, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(sx + (slotW / 2), barY + (barH / 2), fMicro, sVal, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, sx + (slotW / 2), barY + (barH / 2), fMicro, hasVal ? (isGold ? 0xFFE500 : Graphics.COLOR_WHITE) : 0x64748B, sVal);
         }
         return barY + barH + (4.2 * s).toNumber();
     }
@@ -3616,8 +3295,7 @@ class Archery101010WatchView extends WatchUi.View {
                 : (isSel ? 0xFFFFFF : ((k < 3) ? 0xFFE500 : ((k == 11) ? 0xCBD5E1 : Graphics.COLOR_WHITE)));
             $.drawCrispBox(dc, kx, ky, keyW, keyH, isMono ? 3 : (6.5 * s).toNumber(), bgCol, borderCol, (!isMono && isSel) ? (strokePx + 1) : strokePx);
             var keyFont = $.pickFittingFont(dc, scoreLabels[k], keyW - 4, fValue, fLabel, fMicro);
-            dc.setColor(txtCol, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(kx + (keyW / 2), ky + (keyH / 2), keyFont, scoreLabels[k], Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, kx + (keyW / 2), ky + (keyH / 2), keyFont, txtCol, scoreLabels[k]);
         }
 
         var actGap = isMono ? 5 : (6.0 * s).toNumber();
@@ -3627,36 +3305,24 @@ class Archery101010WatchView extends WatchUi.View {
 
         var selDel = isPadCursorActive && (selectedScoreIdx == 12);
         $.drawCrispBox(
-            dc,
-            actStartX,
-            actY,
-            actW,
-            actH,
-            actH / 2,
+            dc, actStartX, actY, actW, actH, actH / 2,
             isMono ? (selDel ? 0xFFFFFF : 0x000000) : (selDel ? 0x260709 : 0x0B0E15),
             isMono ? 0xFFFFFF : (selDel ? 0xFFFFFF : 0x475569),
             (!isMono && selDel) ? (strokePx + 1) : strokePx
         );
-        dc.setColor((isMono && selDel) ? 0x000000 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(actStartX + (actW / 2), actY + (actH / 2), fMicro, tr("BORRAR", "DEL"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, actStartX + (actW / 2), actY + (actH / 2), fMicro, (isMono && selDel) ? 0x000000 : Graphics.COLOR_WHITE, tr("BORRAR", "DEL"));
 
         var selNext = isPadCursorActive && (selectedScoreIdx == 13);
         var nextFull = tr("SIG. TANDA", "NEXT END");
         var nextLbl = (dc.getTextWidthInPixels(nextFull, fMicro) <= (actW - 8)) ? nextFull : tr("SIG.", "NEXT");
         var nextX = actStartX + actW + actGap;
         $.drawCrispBox(
-            dc,
-            nextX,
-            actY,
-            actW,
-            actH,
-            actH / 2,
+            dc, nextX, actY, actW, actH, actH / 2,
             isMono ? (selNext ? 0xFFFFFF : 0x000000) : (selNext ? 0x0B253C : 0x061523),
             isMono ? 0xFFFFFF : (selNext ? 0xFFFFFF : 0x00A8F3),
             (!isMono && selNext) ? (strokePx + 1) : strokePx
         );
-        dc.setColor((isMono && selNext) ? 0x000000 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(nextX + (actW / 2), actY + (actH / 2), fMicro, nextLbl, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, nextX + (actW / 2), actY + (actH / 2), fMicro, (isMono && selNext) ? 0x000000 : Graphics.COLOR_WHITE, nextLbl);
     }
 
     (:typecheck(false))
@@ -3682,24 +3348,19 @@ class Archery101010WatchView extends WatchUi.View {
         var card1Y = isMono ? 62 : (68.0 * s).toNumber();
         var card2Y = isMono ? (card1Y + cardH + 3) : (119.0 * s).toNumber();
         var innerMaxW = cardW - 10;
+        var mutedCol = isMono ? 0xFFFFFF : 0x94A3B8;
 
         $.drawCrispBox(dc, cardX, card1Y, cardW, cardH, isMono ? 5 : (9.0 * s).toNumber(), isMono ? 0x000000 : 0x07090E, isMono ? 0xFFFFFF : 0x00A8F3, strokePx);
         var distHdrFull = tr("DISTANCIA · ", "DISTANCE · ") + stepsCount.toString() + tr(" PASOS", " STEPS");
         var distHdr = (dc.getTextWidthInPixels(distHdrFull, fMicro) <= innerMaxW) ? distHdrFull : (stepsCount.toString() + tr(" PASOS", " STEPS"));
-        dc.setColor(isMono ? 0xFFFFFF : 0x94A3B8, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, card1Y + (isMono ? 10 : (13.0 * s).toNumber()), fMicro, distHdr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, card1Y + (isMono ? 10 : (13.0 * s).toNumber()), fMicro, mutedCol, distHdr);
         var walkedDualStr = $.formatWalkedDual(distanceWalkedM, isImperial);
-        var distFont = $.pickFittingFont(dc, walkedDualStr, innerMaxW, fValue, fLabel, fMicro);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, card1Y + (isMono ? (cardH - 11) : (30.0 * s).toNumber()), distFont, walkedDualStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, card1Y + (isMono ? (cardH - 11) : (30.0 * s).toNumber()), $.pickFittingFont(dc, walkedDualStr, innerMaxW, fValue, fLabel, fMicro), Graphics.COLOR_WHITE, walkedDualStr);
 
         $.drawCrispBox(dc, cardX, card2Y, cardW, cardH, isMono ? 5 : (9.0 * s).toNumber(), isMono ? 0x000000 : 0x07090E, isMono ? 0xFFFFFF : 0xFF1E1E, strokePx);
-        dc.setColor(isMono ? 0xFFFFFF : 0x94A3B8, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, card2Y + (isMono ? 10 : (13.0 * s).toNumber()), fMicro, tr("ENERGÍA", "ENERGY"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, card2Y + (isMono ? 10 : (13.0 * s).toNumber()), fMicro, mutedCol, tr("ENERGÍA", "ENERGY"));
         var kcalStr = activeKcal.toString() + " kcal";
-        var kcalFont = $.pickFittingFont(dc, kcalStr, innerMaxW, fValue, fLabel, fMicro);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, card2Y + (isMono ? (cardH - 11) : (30.0 * s).toNumber()), kcalFont, kcalStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, card2Y + (isMono ? (cardH - 11) : (30.0 * s).toNumber()), $.pickFittingFont(dc, kcalStr, innerMaxW, fValue, fLabel, fMicro), Graphics.COLOR_WHITE, kcalStr);
 
         var bioFootFull = (heartRateBpm >= 35)
             ? (heartRateBpm.toString() + " BPM · " + arrowsCount.toString() + tr(" FLECHAS", " ARROWS"))
@@ -3708,9 +3369,7 @@ class Archery101010WatchView extends WatchUi.View {
             ? (heartRateBpm.toString() + " BPM · " + arrowsCount.toString() + tr(" FL", " AR"))
             : (arrowsCount.toString() + tr(" FL · ", " AR · ") + bowPoundageLbs.toString() + " LBS");
         var bioFoot = (dc.getTextWidthInPixels(bioFootFull, fMicro) <= innerMaxW) ? bioFootFull : bioFootShort;
-        var bioFootY = isMono ? (card2Y + cardH + (isCompactMono ? 8 : 11)) : (177.0 * s).toNumber();
-        dc.setColor(isMono ? 0xFFFFFF : 0x94A3B8, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, bioFootY, fMicro, bioFoot, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, isMono ? (card2Y + cardH + (isCompactMono ? 8 : 11)) : (177.0 * s).toNumber(), fMicro, mutedCol, bioFoot);
     }
 
     (:typecheck(false))
@@ -3762,19 +3421,16 @@ class Archery101010WatchView extends WatchUi.View {
 
         $.drawCrispBox(dc, sumX, sumY, sumW, sumH, isMono ? 5 : (10.0 * s).toNumber(), isMono ? 0x000000 : 0x07090E, isMono ? 0xFFFFFF : (isConnectedNow ? 0x00A8F3 : 0xFFE500), strokePx);
 
-        dc.setColor(isMono ? 0xFFFFFF : 0x94A3B8, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(leftColCx, sumY + (isMono ? 10 : (12.0 * s).toNumber()), fMicro, tr("FLECHAS", "ARROWS"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(rightColCx, sumY + (isMono ? 10 : (12.0 * s).toNumber()), fMicro, tr("PUNTAJE", "SCORE"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        var hdrY = sumY + (isMono ? 10 : (12.0 * s).toNumber());
+        var valY = sumY + (isMono ? 25 : (30.0 * s).toNumber());
+        var subCol = isMono ? 0xFFFFFF : 0x94A3B8;
+        $.drawCentered(dc, leftColCx, hdrY, fMicro, subCol, tr("FLECHAS", "ARROWS"));
+        $.drawCentered(dc, rightColCx, hdrY, fMicro, subCol, tr("PUNTAJE", "SCORE"));
 
         var arrValStr = arrowsCount.toString();
-        var arrFont = $.pickFittingFont(dc, arrValStr, halfW, fValue, fLabel, fMicro);
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(leftColCx, sumY + (isMono ? 25 : (30.0 * s).toNumber()), arrFont, arrValStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
+        $.drawCentered(dc, leftColCx, valY, $.pickFittingFont(dc, arrValStr, halfW, fValue, fLabel, fMicro), Graphics.COLOR_WHITE, arrValStr);
         var ptsValStr = totalScore.toString();
-        var ptsFont = $.pickFittingFont(dc, ptsValStr, halfW, fValue, fLabel, fMicro);
-        dc.setColor(isMono ? 0xFFFFFF : 0xFFE500, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(rightColCx, sumY + (isMono ? 25 : (30.0 * s).toNumber()), ptsFont, ptsValStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, rightColCx, valY, $.pickFittingFont(dc, ptsValStr, halfW, fValue, fLabel, fMicro), isMono ? 0xFFFFFF : 0xFFE500, ptsValStr);
 
         var divY = sumY + (isMono ? 37 : (45.0 * s).toNumber());
         dc.setColor(isMono ? 0xFFFFFF : 0x1E293B, Graphics.COLOR_TRANSPARENT);
@@ -3784,8 +3440,7 @@ class Archery101010WatchView extends WatchUi.View {
         var line2 = warnUnlinked
             ? tr("VINCULA ANTES DE BORRAR", "LINK BEFORE SAVING")
             : ($.formatWalkedPrimary(distanceWalkedM, isImperial) + " · " + activeKcal.toString() + " kcal");
-        dc.setColor(isMono ? 0xFFFFFF : (warnUnlinked ? 0xFF1E1E : Graphics.COLOR_WHITE), Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, sumY + (isMono ? (sumH - 9) : (58.0 * s).toNumber()), fMicro, line2, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, sumY + (isMono ? (sumH - 9) : (58.0 * s).toNumber()), fMicro, isMono ? 0xFFFFFF : (warnUnlinked ? 0xFF1E1E : Graphics.COLOR_WHITE), line2);
 
         var ctaTotalW = isMono ? (w - 14) : (158.0 * s).toNumber();
         var ctaGap = isMono ? 5 : (6.0 * s).toNumber();
@@ -3798,18 +3453,12 @@ class Archery101010WatchView extends WatchUi.View {
 
         var rstLbl = confirmResetArmed ? tr("CONFIRMAR", "CONFIRM") : tr("NUEVA", "RESET");
         $.drawCrispBox(
-            dc,
-            ctaStartX,
-            ctaY,
-            ctaBtnW,
-            ctaH,
-            ctaH / 2,
+            dc, ctaStartX, ctaY, ctaBtnW, ctaH, ctaH / 2,
             isMono ? (confirmResetArmed ? 0xFFFFFF : 0x000000) : (confirmResetArmed ? 0x260709 : 0x0B0E15),
             isMono ? 0xFFFFFF : (confirmResetArmed ? 0xFF1E1E : 0x475569),
             strokePx
         );
-        dc.setColor((isMono && confirmResetArmed) ? 0x000000 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(ctaStartX + (ctaBtnW / 2), ctaY + (ctaH / 2), fMicro, rstLbl, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, ctaStartX + (ctaBtnW / 2), ctaY + (ctaH / 2), fMicro, (isMono && confirmResetArmed) ? 0x000000 : Graphics.COLOR_WHITE, rstLbl);
 
         var saveBtnX = ctaStartX + ctaBtnW + ctaGap;
         var saveFullLbl = confirmFinishArmed ? tr("CONFIRMAR GUARDAR", "CONFIRM SAVE") : (justSaved ? tr("ENVIADO", "SAVED") : tr("GUARDAR", "SAVE"));
@@ -3818,18 +3467,12 @@ class Archery101010WatchView extends WatchUi.View {
         }
         var saveInv = isMono && (confirmFinishArmed || justSaved);
         $.drawCrispBox(
-            dc,
-            saveBtnX,
-            ctaY,
-            ctaBtnW,
-            ctaH,
-            ctaH / 2,
+            dc, saveBtnX, ctaY, ctaBtnW, ctaH, ctaH / 2,
             isMono ? (saveInv ? 0xFFFFFF : 0x000000) : (confirmFinishArmed ? 0x151105 : 0x061523),
             isMono ? 0xFFFFFF : ((confirmFinishArmed || justSaved) ? 0xFFE500 : 0x00A8F3),
             strokePx
         );
-        dc.setColor(saveInv ? 0x000000 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(saveBtnX + (ctaBtnW / 2), ctaY + (ctaH / 2), fMicro, saveFullLbl, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, saveBtnX + (ctaBtnW / 2), ctaY + (ctaH / 2), fMicro, saveInv ? 0x000000 : Graphics.COLOR_WHITE, saveFullLbl);
     }
 
     (:typecheck(false))
@@ -3885,8 +3528,7 @@ class Archery101010WatchView extends WatchUi.View {
             var dBorder = isMono ? 0xFFFFFF : (isCloudSynced ? 0x00C853 : 0xFFE500);
             var dTxtCol = isMono ? 0xFFFFFF : (isCloudSynced ? Graphics.COLOR_WHITE : 0xFFE500);
             $.drawCrispBox(dc, dx, dStartY, dBoxW, dBoxH, isMono ? 4 : (8.0 * s).toNumber(), dFill, dBorder, strokePx);
-            dc.setColor(dTxtCol, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(dx + (dBoxW / 2), dStartY + (dBoxH / 2), fValue, pairingDigits[di].toString(), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            $.drawCentered(dc, dx + (dBoxW / 2), dStartY + (dBoxH / 2), fValue, dTxtCol, pairingDigits[di].toString());
         }
 
         // Concise 1-line guide + visible firmware build tag under digits so user can verify version on wrist
@@ -3899,8 +3541,7 @@ class Archery101010WatchView extends WatchUi.View {
         if (dc.getTextWidthInPixels(hintTxt, fMicro) > (w - 14)) {
             hintTxt = isCloudSynced ? ("LIVE · " + $.APP_VER_LABEL) : $.APP_VER_LABEL;
         }
-        dc.setColor(isMono ? 0xFFFFFF : (isCloudSynced ? 0x00C853 : 0xCBD5E1), Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, hintY, fMicro, hintTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, hintY, fMicro, isMono ? 0xFFFFFF : (isCloudSynced ? 0x00C853 : 0xCBD5E1), hintTxt);
 
         // Single clean bottom CTA: SINCRONIZAR (when linked) or NUEVO CÓDIGO (when waiting/retry)
         var saveW = isMono ? (w - 20) : (152.0 * s).toNumber();
@@ -3910,24 +3551,16 @@ class Archery101010WatchView extends WatchUi.View {
         mLayoutBox[11] = saveY;
         mLayoutBox[12] = saveH;
 
-        var saveLbl = isCloudSynced
-            ? tr("SINCRONIZAR", "SYNC NOW")
-            : tr("NUEVO CÓDIGO", "NEW CODE");
+        var saveLbl = isCloudSynced ? tr("SINCRONIZAR", "SYNC NOW") : tr("NUEVO CÓDIGO", "NEW CODE");
         var isErrCta = !isCloudSynced && mCloudErrorState.equals("NO_BLE");
         var saveInv4 = isMono && isCloudSynced;
         $.drawCrispBox(
-            dc,
-            saveX,
-            saveY,
-            saveW,
-            saveH,
-            saveH / 2,
+            dc, saveX, saveY, saveW, saveH, saveH / 2,
             isMono ? (saveInv4 ? 0xFFFFFF : 0x000000) : (isErrCta ? 0x220709 : 0x061523),
             isMono ? 0xFFFFFF : (isErrCta ? 0xFF1E1E : (isCloudSynced ? 0x00C853 : 0x00A8F3)),
             strokePx
         );
-        dc.setColor(saveInv4 ? 0x000000 : Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, saveY + (saveH / 2), fMicro, saveLbl, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        $.drawCentered(dc, cx, saveY + (saveH / 2), fMicro, saveInv4 ? 0x000000 : Graphics.COLOR_WHITE, saveLbl);
     }
 
     (:typecheck(false))
@@ -3967,7 +3600,145 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.204";
+const APP_VER_LABEL = "v2.205";
+const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
+const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
+
+function fsStr(s as Lang.String) as Lang.Dictionary {
+    return { "stringValue" => s };
+}
+
+function fsInt(val as Lang.Number, minV as Lang.Number, maxV as Lang.Number) as Lang.Dictionary {
+    return { "integerValue" => clampInt(val, minV, maxV).toString() };
+}
+
+(:typecheck(false))
+function putHrFsFields(dst as Lang.Dictionary, prefix as Lang.String, hr as Lang.Number, ahr as Lang.Number, mhr as Lang.Number) as Void {
+    var isWatch = prefix.length() > 0;
+    if (hr >= 35 && hr <= 240) { dst[isWatch ? "watchHeartRateBpm" : "heartRateBpm"] = fsInt(hr, 35, 240); }
+    if (ahr >= 35 && ahr <= 240) { dst[isWatch ? "watchAvgHeartRateBpm" : "avgHeartRateBpm"] = fsInt(ahr, 35, 240); }
+    if (mhr >= 35 && mhr <= 240) { dst[isWatch ? "watchMaxHeartRateBpm" : "maxHeartRateBpm"] = fsInt(mhr, 35, 240); }
+}
+
+(:typecheck(false))
+function sendFsCommit(docRelPath as Lang.String, fields as Lang.Dictionary, maskPaths, requireExists as Lang.Boolean, cb as Lang.Method) as Lang.Boolean {
+    var writeEntry = {
+        "update" => {
+            "name" => FS_BASE_PATH + docRelPath,
+            "fields" => fields
+        }
+    };
+    if (maskPaths != null) {
+        writeEntry["updateMask"] = { "fieldPaths" => maskPaths };
+    }
+    if (requireExists) {
+        writeEntry["currentDocument"] = { "exists" => true };
+    }
+    var options = {
+        :method => Communications.HTTP_REQUEST_METHOD_POST,
+        :headers => { "Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON },
+        :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+    };
+    try {
+        Communications.makeWebRequest("https://firestore.googleapis.com/v1/projects/archery101010-c0bb4/databases/(default)/documents:commit", { "writes" => [writeEntry] }, options, cb);
+        return true;
+    } catch (ex) {
+        return false;
+    }
+}
+
+(:typecheck(false))
+function sendFsGet(docRelPath as Lang.String, cb as Lang.Method) as Lang.Boolean {
+    var options = {
+        :method => Communications.HTTP_REQUEST_METHOD_GET,
+        :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
+    };
+    try {
+        Communications.makeWebRequest(FS_REST_BASE + docRelPath, null, options, cb);
+        return true;
+    } catch (ex) {
+        return false;
+    }
+}
+
+(:typecheck(false))
+function dictInt(d, key as Lang.String, fallback as Lang.Number) as Lang.Number {
+    if ((d instanceof Lang.Dictionary) && d.hasKey(key) && d[key] != null) {
+        var v = d[key].toNumber();
+        if (v != null) { return v; }
+    }
+    return fallback;
+}
+
+(:typecheck(false))
+function dictStr(d, key as Lang.String, fallback as Lang.String) as Lang.String {
+    if ((d instanceof Lang.Dictionary) && d.hasKey(key) && d[key] != null) {
+        return d[key].toString();
+    }
+    return fallback;
+}
+
+(:typecheck(false))
+function storeInt(key as Lang.String, fallback as Lang.Number) as Lang.Number {
+    var v = Application.Storage.getValue(key);
+    return (v instanceof Lang.Number) ? v : fallback;
+}
+
+(:typecheck(false))
+function storeStr(key as Lang.String, fallback as Lang.String) as Lang.String {
+    var v = Application.Storage.getValue(key);
+    return (v instanceof Lang.String) ? v : fallback;
+}
+
+function strHasAny(txt as Lang.String, tokens as Lang.Array<Lang.String>) as Lang.Boolean {
+    for (var i = 0; i < tokens.size(); i++) {
+        if (txt.find(tokens[i]) != null) {
+            return true;
+        }
+    }
+    return false;
+}
+
+(:typecheck(false))
+function storeSetPairs(keys as Lang.Array<Lang.String>, vals as Lang.Array) as Void {
+    for (var i = 0; i < keys.size(); i++) {
+        Application.Storage.setValue(keys[i], vals[i]);
+    }
+}
+
+(:typecheck(false))
+function drawBrandLogoOrText(
+    dc as Graphics.Dc,
+    logoRes,
+    cx as Lang.Number,
+    topY as Lang.Number,
+    safeRightX as Lang.Number,
+    clampRight as Lang.Boolean,
+    fallbackBotY as Lang.Number,
+    fMicro,
+    drawFallbackText as Lang.Boolean
+) as Lang.Number {
+    if (logoRes != null) {
+        try {
+            var lw = logoRes.getWidth();
+            var lx = cx - (lw / 2);
+            if (clampRight && (lx + lw) > safeRightX) { lx = safeRightX - lw; }
+            if (lx < 4) { lx = 4; }
+            dc.drawBitmap(lx, topY, logoRes);
+            return topY + logoRes.getHeight();
+        } catch (ex) {}
+    }
+    if (drawFallbackText) {
+        drawCentered(dc, cx, topY + 5, fMicro, Graphics.COLOR_WHITE, "ARCHERY 101010");
+    }
+    return fallbackBotY;
+}
+
+(:typecheck(false))
+function drawCentered(dc as Graphics.Dc, x as Lang.Number, y as Lang.Number, font, col as Lang.Number, txt as Lang.String) as Void {
+    dc.setColor(col, Graphics.COLOR_TRANSPARENT);
+    dc.drawText(x, y, font, txt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+}
 
 function scorePointsForLabel(val as Lang.String) as Lang.Number {
     if (val.equals("X") || val.equals("10")) {
@@ -4098,9 +3869,7 @@ function formatWalkedDual(meters as Lang.Number, isImperial as Lang.Boolean) as 
 }
 
 function fmtMilli3(val as Lang.Float) as Lang.String {
-    var clamped = val;
-    if (clamped > 1.08) { clamped = 1.08; }
-    if (clamped < -1.08) { clamped = -1.08; }
+    var clamped = clampF(val, -1.08, 1.08);
     var neg = (clamped < 0.0);
     var absVal = neg ? -clamped : clamped;
     var scaled = (absVal * 1000.0 + 0.5).toNumber();
@@ -4108,6 +3877,24 @@ function fmtMilli3(val as Lang.Float) as Lang.String {
     var frac = scaled % 1000;
     var pad = (frac < 10) ? "00" : ((frac < 100) ? "0" : "");
     return (neg ? "-" : "") + whole.toString() + "." + pad + frac.toString();
+}
+
+function clampF(val as Lang.Float, minV as Lang.Float, maxV as Lang.Float) as Lang.Float {
+    if (val < minV) { return minV; }
+    if (val > maxV) { return maxV; }
+    return val;
+}
+
+function vibe1(duty as Lang.Number, ms as Lang.Number) as Lang.Array<Attention.VibeProfile> {
+    return [new Attention.VibeProfile(duty, ms)];
+}
+
+function vibeDone() as Lang.Array<Attention.VibeProfile> {
+    return [
+        new Attention.VibeProfile(70, 55),
+        new Attention.VibeProfile(0, 45),
+        new Attention.VibeProfile(90, 90)
+    ];
 }
 
 function fmtTenths1(val as Lang.Float) as Lang.String {
@@ -4527,7 +4314,7 @@ function computePostReleaseAndBreakMetrics(
             if (rt == null || rt < releaseTimer + 80) {
                 break;
             }
-            if (rt <= releaseTimer + 340) {
+            if (rt <= releaseTimer + 340 && anaRing[1][rIdx] != null && anaRing[2][rIdx] != null && anaRing[3][rIdx] != null) {
                 fAx = fAx + anaRing[1][rIdx];
                 fAy = fAy + anaRing[2][rIdx];
                 fAz = fAz + anaRing[3][rIdx];
@@ -4670,9 +4457,9 @@ function extractDecimatedWindowArrays(anaBufs as Lang.Array, meta as Lang.Array<
         var repIdx = matchIdx[gEnd - 1];
         tsArr[c] = aT[repIdx];
         if (gCnt == 1) {
-            xs[c] = aAx[repIdx];
-            ys[c] = aAy[repIdx];
-            zs[c] = aAz[repIdx];
+            xs[c] = (aAx[repIdx] != null) ? aAx[repIdx] : 0.0;
+            ys[c] = (aAy[repIdx] != null) ? aAy[repIdx] : 0.0;
+            zs[c] = (aAz[repIdx] != null) ? aAz[repIdx] : 1000.0;
             pks[c] = (aPk != null && aPk[repIdx] != null) ? aPk[repIdx] : 0.0;
             gxs[c] = (aGx != null && aGx[repIdx] != null) ? aGx[repIdx] : 0.0;
             gys[c] = (aGy != null && aGy[repIdx] != null) ? aGy[repIdx] : 0.0;
@@ -4714,9 +4501,9 @@ function decimateWindowBin(
     var prevGMag = -1.0;
     for (var g = gStart; g < gEnd; g++) {
         var bIdx = matchIdx[g];
-        var bx = aAx[bIdx];
-        var by = aAy[bIdx];
-        var bz = aAz[bIdx];
+        var bx = (aAx[bIdx] != null) ? aAx[bIdx] : 0.0;
+        var by = (aAy[bIdx] != null) ? aAy[bIdx] : 0.0;
+        var bz = (aAz[bIdx] != null) ? aAz[bIdx] : 1000.0;
         sumX = sumX + bx;
         sumY = sumY + by;
         sumZ = sumZ + bz;
@@ -4738,7 +4525,7 @@ function decimateWindowBin(
         if (aGy != null && aGy[bIdx] != null) { sumGy = sumGy + aGy[bIdx]; }
         if (aGz != null && aGz[bIdx] != null) { sumGz = sumGz + aGz[bIdx]; }
     }
-    if (maxDev > 120.0) {
+    if (maxDev > 120.0 && aAx[pkIdx] != null && aAy[pkIdx] != null && aAz[pkIdx] != null) {
         dst[0][outIdx] = aAx[pkIdx];
         dst[1][outIdx] = aAy[pkIdx];
         dst[2][outIdx] = aAz[pkIdx];
@@ -5034,15 +4821,9 @@ function computeAimingRefAndGyroBias(
             }
         }
     }
-    var biasGx = (biasN >= 3) ? (refGx / biasN) : 0.0;
-    var biasGy = (biasN >= 3) ? (refGy / biasN) : 0.0;
-    var biasGz = (biasN >= 3) ? (refGz / biasN) : 0.0;
-    if (biasGx > 0.045) { biasGx = 0.045; }
-    if (biasGx < -0.045) { biasGx = -0.045; }
-    if (biasGy > 0.045) { biasGy = 0.045; }
-    if (biasGy < -0.045) { biasGy = -0.045; }
-    if (biasGz > 0.045) { biasGz = 0.045; }
-    if (biasGz < -0.045) { biasGz = -0.045; }
+    var biasGx = clampF((biasN >= 3) ? (refGx / biasN) : 0.0, -0.045, 0.045);
+    var biasGy = clampF((biasN >= 3) ? (refGy / biasN) : 0.0, -0.045, 0.045);
+    var biasGz = clampF((biasN >= 3) ? (refGz / biasN) : 0.0, -0.045, 0.045);
 
     var useGyro = (hasRealGyro && allowHwGyro);
     return [refAx, refAy, refAz, anchorAx, anchorAy, anchorAz, biasGx, biasGy, biasGz, useGyro ? 1.0 : 0.0] as Lang.Array<Lang.Float>;
@@ -5061,8 +4842,13 @@ function runSixAxisFusionLoop(
     var xs = imu[0] as Lang.Array<Lang.Float>;
     var ys = imu[1] as Lang.Array<Lang.Float>;
     var zs = imu[2] as Lang.Array<Lang.Float>;
+    var gxs = imu[3] as Lang.Array<Lang.Float>;
+    var gys = imu[4] as Lang.Array<Lang.Float>;
+    var gzs = imu[5] as Lang.Array<Lang.Float>;
     var nxArr = outBufs[0] as Lang.Array<Lang.Float>;
     var nyArr = outBufs[1] as Lang.Array<Lang.Float>;
+    var gdOut = outBufs[2] as Lang.Array<Lang.Float>;
+    var enOut = outBufs[3] as Lang.Array<Lang.Float>;
 
     var refNorm = Math.sqrt(refs[0] * refs[0] + refs[1] * refs[1] + refs[2] * refs[2]).toFloat();
     if (refNorm < 400.0) { refNorm = 1000.0; }
@@ -5076,30 +4862,20 @@ function runSixAxisFusionLoop(
     if (lNorm < 0.25) { lNorm = 0.25; }
     ly = ly / lNorm;
     lz = lz / lNorm;
-    var refSin = wristSign * ux;
-    if (refSin > 0.98) { refSin = 0.98; }
-    if (refSin < -0.98) { refSin = -0.98; }
-    var refElevRad = Math.asin(refSin).toFloat();
+    var refElevRad = Math.asin(clampF(wristSign * ux, -0.98, 0.98)).toFloat();
 
     var sAx = xs[0];
     var sAy = ys[0];
     var sAz = zs[0];
     var initNorm = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
     if (initNorm < 400.0) { initNorm = 1000.0; }
-    var initSin = (wristSign * sAx) / initNorm;
-    if (initSin > 0.98) { initSin = 0.98; }
-    if (initSin < -0.98) { initSin = -0.98; }
     var gYaw = 0.0;
-    var gPitch = -(Math.asin(initSin).toFloat() - refElevRad) * 0.28;
+    var gPitch = -(Math.asin(clampF((wristSign * sAx) / initNorm, -0.98, 0.98)).toFloat() - refElevRad) * 0.28;
     var useGyro = (refs[9] > 0.5);
-    var defaultDt = (n > 1) ? ((tsArr[1] - tsArr[0]).toFloat() / 1000.0) : 0.04;
-    if (defaultDt < 0.002) { defaultDt = 0.002; }
-    if (defaultDt > 0.12) { defaultDt = 0.12; }
+    var defaultDt = clampF((n > 1) ? ((tsArr[1] - tsArr[0]).toFloat() / 1000.0) : 0.04, 0.002, 0.12);
 
     for (var m = 0; m < n; m++) {
-        var dtSec = (m > 0) ? ((tsArr[m] - tsArr[m - 1]).toFloat() / 1000.0) : defaultDt;
-        if (dtSec < 0.002) { dtSec = 0.002; }
-        if (dtSec > 0.12) { dtSec = 0.12; }
+        var dtSec = (m > 0) ? clampF((tsArr[m] - tsArr[m - 1]).toFloat() / 1000.0, 0.002, 0.12) : defaultDt;
         var dtRatio = dtSec / 0.02;
         var rawX = xs[m];
         var rawY = ys[m];
@@ -5114,17 +4890,14 @@ function runSixAxisFusionLoop(
         zs[m] = sAz;
         var sNorm = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
         if (sNorm < 400.0) { sNorm = 1000.0; }
-        var curSin = (wristSign * sAx) / sNorm;
-        if (curSin > 0.98) { curSin = 0.98; }
-        if (curSin < -0.98) { curSin = -0.98; }
-        var accPitch = -(Math.asin(curSin).toFloat() - refElevRad) * 0.28;
+        var accPitch = -(Math.asin(clampF((wristSign * sAx) / sNorm, -0.98, 0.98)).toFloat() - refElevRad) * 0.28;
 
-        var cGx = (imu[3][m] - refs[6]).toFloat();
-        var cGy = (imu[4][m] - refs[7]).toFloat();
-        var cGz = (imu[5][m] - refs[8]).toFloat();
-        imu[3][m] = cGx;
-        imu[4][m] = cGy;
-        imu[5][m] = cGz;
+        var cGx = (gxs[m] - refs[6]).toFloat();
+        var cGy = (gys[m] - refs[7]).toFloat();
+        var cGz = (gzs[m] - refs[8]).toFloat();
+        gxs[m] = cGx;
+        gys[m] = cGy;
+        gzs[m] = cGz;
         if (useGyro) {
             var gShock = isShockM ? 0.08 : 1.0;
             if (m > 0) {
@@ -5141,8 +4914,8 @@ function runSixAxisFusionLoop(
         nxArr[m] = gYaw;
         nyArr[m] = gPitch;
         var linDeltaMs2 = Math.sqrt((rawX - sAx) * (rawX - sAx) + (rawY - sAy) * (rawY - sAy) + (rawZ - sAz) * (rawZ - sAz)).toFloat() / 101.9716;
-        outBufs[3][m] = linDeltaMs2 + Math.sqrt(cGx * cGx + cGy * cGy + cGz * cGz).toFloat() * 1.6;
-        outBufs[2][m] = Math.sqrt((sAx - refs[3]) * (sAx - refs[3]) + (sAy - refs[4]) * (sAy - refs[4]) + (sAz - refs[5]) * (sAz - refs[5])).toFloat();
+        enOut[m] = linDeltaMs2 + Math.sqrt(cGx * cGx + cGy * cGy + cGz * cGz).toFloat() * 1.6;
+        gdOut[m] = Math.sqrt((sAx - refs[3]) * (sAx - refs[3]) + (sAy - refs[4]) * (sAy - refs[4]) + (sAz - refs[5]) * (sAz - refs[5])).toFloat();
     }
 
     var endMs = tsArr[n - 1];
@@ -5170,14 +4943,8 @@ function runSixAxisFusionLoop(
         meanPitch = meanPitch / cN;
     }
     for (var p = 0; p < n; p++) {
-        var px = ((Math.tan(nxArr[p] - meanYaw).toFloat() * geom[1]) / geom[0]).toFloat();
-        var py = ((Math.tan(nyArr[p] - meanPitch).toFloat() * geom[1]) / geom[0]).toFloat();
-        if (px > 1.08) { px = 1.08; }
-        if (px < -1.08) { px = -1.08; }
-        if (py > 1.08) { py = 1.08; }
-        if (py < -1.08) { py = -1.08; }
-        nxArr[p] = px;
-        nyArr[p] = py;
+        nxArr[p] = clampF(((Math.tan(nxArr[p] - meanYaw).toFloat() * geom[1]) / geom[0]).toFloat(), -1.08, 1.08);
+        nyArr[p] = clampF(((Math.tan(nyArr[p] - meanPitch).toFloat() * geom[1]) / geom[0]).toFloat(), -1.08, 1.08);
     }
 }
 
@@ -5273,32 +5040,18 @@ function computeSettleThresholdsFromBase(
     rawSettleScale as Lang.Float,
     hasGyroData as Lang.Boolean
 ) as Lang.Array<Lang.Float> {
-    var sc = rawSettleScale;
-    if (sc < 0.55) { sc = 0.55; }
-    if (sc > 1.45) { sc = 1.45; }
+    var sc = clampF(rawSettleScale, 0.55, 1.45);
     var anchorMeanGd = (baseN > 0) ? (baseAcc[0] / baseN) : 20.0;
     var anchorMeanGy = (baseN > 0) ? (baseAcc[1] / baseN) : 0.03;
     var anchorMeanEn = (baseN > 0) ? (baseAcc[2] / baseN) : 0.12;
     var anchorMeanRad = (baseN > 0) ? (baseAcc[3] / baseN) : 0.09;
 
-    var gdLimitMg = ((anchorMeanGd * 2.25 + 21.4 > 40.8) ? (anchorMeanGd * 2.25 + 21.4) : 40.8) * sc;
-    if (gdLimitMg < 36.7) { gdLimitMg = 36.7; }
-    if (gdLimitMg > 114.2) { gdLimitMg = 114.2; }
-    var gyLimit = ((anchorMeanGy * 2.28 + 0.044 > 0.084) ? (anchorMeanGy * 2.28 + 0.044) : 0.084) * sc;
-    if (gyLimit < 0.078) { gyLimit = 0.078; }
-    if (gyLimit > 0.20) { gyLimit = 0.20; }
-    var enLimit = ((anchorMeanEn * 2.28 + 0.31 > 0.70) ? (anchorMeanEn * 2.28 + 0.31) : 0.70) * sc;
-    if (enLimit < 0.62) { enLimit = 0.62; }
-    if (enLimit > 1.44) { enLimit = 1.44; }
-    var netDispLimit = ((anchorMeanGy * 0.62 + 0.0098 > 0.0175) ? (anchorMeanGy * 0.62 + 0.0098) : 0.0175) * sc;
-    if (netDispLimit < 0.015) { netDispLimit = 0.015; }
-    if (netDispLimit > 0.032) { netDispLimit = 0.032; }
-    var settleRad = ((anchorMeanRad * 2.05 + 0.06 > 0.21) ? (anchorMeanRad * 2.05 + 0.06) : 0.21) * sc;
-    if (settleRad < 0.16) { settleRad = 0.16; }
-    if (settleRad > 0.36) { settleRad = 0.36; }
-    var gravDriftLimitMg = ((anchorMeanGd * 1.78 + 19.4 > 31.6) ? (anchorMeanGd * 1.78 + 19.4) : 31.6) * sc;
-    if (gravDriftLimitMg < 27.5) { gravDriftLimitMg = 27.5; }
-    if (gravDriftLimitMg > 75.5) { gravDriftLimitMg = 75.5; }
+    var gdLimitMg = clampF(((anchorMeanGd * 2.25 + 21.4 > 40.8) ? (anchorMeanGd * 2.25 + 21.4) : 40.8) * sc, 36.7, 114.2);
+    var gyLimit = clampF(((anchorMeanGy * 2.28 + 0.044 > 0.084) ? (anchorMeanGy * 2.28 + 0.044) : 0.084) * sc, 0.078, 0.20);
+    var enLimit = clampF(((anchorMeanEn * 2.28 + 0.31 > 0.70) ? (anchorMeanEn * 2.28 + 0.31) : 0.70) * sc, 0.62, 1.44);
+    var netDispLimit = clampF(((anchorMeanGy * 0.62 + 0.0098 > 0.0175) ? (anchorMeanGy * 0.62 + 0.0098) : 0.0175) * sc, 0.015, 0.032);
+    var settleRad = clampF(((anchorMeanRad * 2.05 + 0.06 > 0.21) ? (anchorMeanRad * 2.05 + 0.06) : 0.21) * sc, 0.16, 0.36);
+    var gravDriftLimitMg = clampF(((anchorMeanGd * 1.78 + 19.4 > 31.6) ? (anchorMeanGd * 1.78 + 19.4) : 31.6) * sc, 27.5, 75.5);
     return [settleRad, gdLimitMg, gyLimit, enLimit, netDispLimit, gravDriftLimitMg, sc, hasGyroData ? 1.0 : 0.0] as Lang.Array<Lang.Float>;
 }
 
@@ -5313,8 +5066,19 @@ function findSettleIndexWithMask(
     var nxArr = vecs[0] as Lang.Array<Lang.Float>;
     var nyArr = vecs[1] as Lang.Array<Lang.Float>;
     var gdArr = vecs[2] as Lang.Array<Lang.Float>;
+    var sxArr = vecs[6] as Lang.Array<Lang.Float>;
+    var syArr = vecs[7] as Lang.Array<Lang.Float>;
+    var szArr = vecs[8] as Lang.Array<Lang.Float>;
     var radArr = preBufs[0] as Lang.Array<Lang.Float>;
     var gyMagArr = preBufs[1] as Lang.Array<Lang.Float>;
+    var cumPath = preBufs[2] as Lang.Array<Lang.Float>;
+    var pRad = preBufs[3] as Lang.Array<Lang.Float>;
+    var pGd = preBufs[4] as Lang.Array<Lang.Float>;
+    var pEn = preBufs[5] as Lang.Array<Lang.Float>;
+    var pGyMag = preBufs[6] as Lang.Array<Lang.Float>;
+    var pGxDt = preBufs[7] as Lang.Array<Lang.Float>;
+    var pGyDt = preBufs[8] as Lang.Array<Lang.Float>;
+    var pGzDt = preBufs[9] as Lang.Array<Lang.Float>;
     var settleRad = lims[0];
     var gdLimitMg = lims[1];
     var gyLimit = lims[2];
@@ -5329,24 +5093,24 @@ function findSettleIndexWithMask(
             prevIdx = prevIdx + 1;
         }
         var wN = (mi - prevIdx) + 1;
-        var meanR = ((preBufs[3][mi + 1] - preBufs[3][prevIdx]) / wN).toFloat();
-        var meanG = ((preBufs[4][mi + 1] - preBufs[4][prevIdx]) / wN).toFloat();
-        var meanEn = ((preBufs[5][mi + 1] - preBufs[5][prevIdx]) / wN).toFloat();
+        var meanR = ((pRad[mi + 1] - pRad[prevIdx]) / wN).toFloat();
+        var meanG = ((pGd[mi + 1] - pGd[prevIdx]) / wN).toFloat();
+        var meanEn = ((pEn[mi + 1] - pEn[prevIdx]) / wN).toFloat();
         var gyroOut = false;
         if (hasGyroData) {
-            var meanGy = ((preBufs[6][mi + 1] - preBufs[6][prevIdx]) / wN).toFloat();
-            var sGx = (preBufs[7][mi + 1] - preBufs[7][prevIdx]).toFloat();
-            var sGy = (preBufs[8][mi + 1] - preBufs[8][prevIdx]).toFloat();
-            var sGz = (preBufs[9][mi + 1] - preBufs[9][prevIdx]).toFloat();
+            var meanGy = ((pGyMag[mi + 1] - pGyMag[prevIdx]) / wN).toFloat();
+            var sGx = (pGxDt[mi + 1] - pGxDt[prevIdx]).toFloat();
+            var sGy = (pGyDt[mi + 1] - pGyDt[prevIdx]).toFloat();
+            var sGz = (pGzDt[mi + 1] - pGzDt[prevIdx]).toFloat();
             var netDisp = Math.sqrt(sGx * sGx + sGy * sGy + sGz * sGz).toFloat();
             gyroOut = (meanGy > gyLimit || netDisp > lims[4]);
         }
-        var dSx = (vecs[6][mi] - vecs[6][prevIdx]).toFloat();
-        var dSy = (vecs[7][mi] - vecs[7][prevIdx]).toFloat();
-        var dSz = (vecs[8][mi] - vecs[8][prevIdx]).toFloat();
+        var dSx = (sxArr[mi] - sxArr[prevIdx]).toFloat();
+        var dSy = (syArr[mi] - syArr[prevIdx]).toFloat();
+        var dSz = (szArr[mi] - szArr[prevIdx]).toFloat();
         var driftMg = Math.sqrt(dSx * dSx + dSy * dSy + dSz * dSz).toFloat();
 
-        var pathLenNorm = (preBufs[2][mi] - preBufs[2][prevIdx]).toFloat();
+        var pathLenNorm = (cumPath[mi] - cumPath[prevIdx]).toFloat();
         var dNx = nxArr[mi] - nxArr[prevIdx];
         var dNy = nyArr[mi] - nyArr[prevIdx];
         var netDriftNorm = Math.sqrt(dNx * dNx + dNy * dNy).toFloat();
@@ -5411,6 +5175,9 @@ function findPrepStartIndexSliding(
     var nxArr = vecs[0] as Lang.Array<Lang.Float>;
     var nyArr = vecs[1] as Lang.Array<Lang.Float>;
     var gdArr = vecs[2] as Lang.Array<Lang.Float>;
+    var sxArr = vecs[6] as Lang.Array<Lang.Float>;
+    var syArr = vecs[7] as Lang.Array<Lang.Float>;
+    var szArr = vecs[8] as Lang.Array<Lang.Float>;
     var pEn = preBufs[5] as Lang.Array<Lang.Float>;
     var pGyMag = preBufs[6] as Lang.Array<Lang.Float>;
 
@@ -5459,14 +5226,14 @@ function findPrepStartIndexSliding(
             (nxArr[pIdx] - nxArr[oldest]) * (nxArr[pIdx] - nxArr[oldest]) +
             (nyArr[pIdx] - nyArr[oldest]) * (nyArr[pIdx] - nyArr[oldest])
         ).toFloat() * faceRadiusCm) / dtSpan;
-        var dSx = (vecs[6][pIdx] - vecs[6][oldest]).toFloat();
-        var dSy = (vecs[7][pIdx] - vecs[7][oldest]).toFloat();
-        var dSz = (vecs[8][pIdx] - vecs[8][oldest]).toFloat();
+        var dSx = (sxArr[pIdx] - sxArr[oldest]).toFloat();
+        var dSy = (syArr[pIdx] - syArr[oldest]).toFloat();
+        var dSz = (szArr[pIdx] - szArr[oldest]).toFloat();
         var gravShiftMg = Math.sqrt(dSx * dSx + dSy * dSy + dSz * dSz).toFloat();
         var returnedToCal = hasRestingCal && (Math.sqrt(
-            (vecs[6][pIdx] - czX) * (vecs[6][pIdx] - czX) +
-            (vecs[7][pIdx] - czY) * (vecs[7][pIdx] - czY) +
-            (vecs[8][pIdx] - czZ) * (vecs[8][pIdx] - czZ)
+            (sxArr[pIdx] - czX) * (sxArr[pIdx] - czX) +
+            (syArr[pIdx] - czY) * (syArr[pIdx] - czY) +
+            (szArr[pIdx] - czZ) * (szArr[pIdx] - czZ)
         ).toFloat() <= 168.3);
         var armLoweredFromSetUp = (gdArr[pIdx] >= 229.4);
 
@@ -5488,6 +5255,44 @@ function findPrepStartIndexSliding(
 }
 
 (:typecheck(false))
+function computeSliceWeightedRms(
+    nxArr as Lang.Array<Lang.Float>,
+    nyArr as Lang.Array<Lang.Float>,
+    tsArr as Lang.Array<Lang.Number>,
+    fromIdx as Lang.Number,
+    effCount as Lang.Number,
+    faceRadiusCm as Lang.Float,
+    fallbackRms as Lang.Float
+) as Lang.Array<Lang.Float> {
+    var mx = 0.0;
+    var my = 0.0;
+    var wSum = 0.0;
+    for (var i = fromIdx; i < effCount; i++) {
+        var w = (i > 0) ? ((tsArr[i] - tsArr[i - 1]).toFloat() / 1000.0) : 0.04;
+        if (w < 0.002) { w = 0.002; }
+        if (w > 0.12) { w = 0.12; }
+        mx = mx + nxArr[i] * w;
+        my = my + nyArr[i] * w;
+        wSum = wSum + w;
+    }
+    if (wSum > 0.0001) {
+        mx = mx / wSum;
+        my = my / wSum;
+    }
+    var sqCm = 0.0;
+    for (var j = fromIdx; j < effCount; j++) {
+        var w2 = (j > 0) ? ((tsArr[j] - tsArr[j - 1]).toFloat() / 1000.0) : 0.04;
+        if (w2 < 0.002) { w2 = 0.002; }
+        if (w2 > 0.12) { w2 = 0.12; }
+        var dx = (nxArr[j] - mx) * faceRadiusCm;
+        var dy = (nyArr[j] - my) * faceRadiusCm;
+        sqCm = sqCm + ((dx * dx) + (dy * dy)) * w2;
+    }
+    var rms = (wSum > 0.0001) ? Math.sqrt(sqCm / wSum).toFloat() : fallbackRms;
+    return [rms, mx, my] as Lang.Array<Lang.Float>;
+}
+
+(:typecheck(false))
 function computeWeightedAimSwayAndMoa(
     vecs as Lang.Array,
     tsArr as Lang.Array<Lang.Number>,
@@ -5502,31 +5307,8 @@ function computeWeightedAimSwayAndMoa(
     var faceRadiusCm = geom[0];
     var distCm = geom[1];
 
-    var meanAimNx = 0.0;
-    var meanAimNy = 0.0;
-    var aimWSum = 0.0;
-    for (var a0 = settleIdx; a0 < effCount; a0++) {
-        var wA = (a0 > 0) ? ((tsArr[a0] - tsArr[a0 - 1]).toFloat() / 1000.0) : 0.04;
-        if (wA < 0.002) { wA = 0.002; }
-        if (wA > 0.12) { wA = 0.12; }
-        meanAimNx = meanAimNx + nxArr[a0] * wA;
-        meanAimNy = meanAimNy + nyArr[a0] * wA;
-        aimWSum = aimWSum + wA;
-    }
-    if (aimWSum > 0.0001) {
-        meanAimNx = meanAimNx / aimWSum;
-        meanAimNy = meanAimNy / aimWSum;
-    }
-    var sumSqCm = 0.0;
-    for (var a = settleIdx; a < effCount; a++) {
-        var wS = (a > 0) ? ((tsArr[a] - tsArr[a - 1]).toFloat() / 1000.0) : 0.04;
-        if (wS < 0.002) { wS = 0.002; }
-        if (wS > 0.12) { wS = 0.12; }
-        var cxCm = (nxArr[a] - meanAimNx) * faceRadiusCm;
-        var cyCm = (nyArr[a] - meanAimNy) * faceRadiusCm;
-        sumSqCm = sumSqCm + ((cxCm * cxCm) + (cyCm * cyCm)) * wS;
-    }
-    var swayCm = (aimWSum > 0.0001) ? Math.sqrt(sumSqCm / aimWSum).toFloat() : 1.5;
+    var aimStats = computeSliceWeightedRms(nxArr, nyArr, tsArr, settleIdx, effCount, faceRadiusCm, 1.5);
+    var swayCm = aimStats[0];
     if (swayCm < 0.3) { swayCm = 0.3; }
     if (swayCm > faceRadiusCm) { swayCm = faceRadiusCm; }
     var stabPct = (100.0 - ((swayCm / faceRadiusCm) * 82.0) + 0.5).toNumber();
@@ -5539,34 +5321,10 @@ function computeWeightedAimSwayAndMoa(
             critFrom = cScan;
         }
     }
-    var critMx = 0.0;
-    var critMy = 0.0;
-    var critWSum = 0.0;
-    for (var c0 = critFrom; c0 < effCount; c0++) {
-        var wC = (c0 > 0) ? ((tsArr[c0] - tsArr[c0 - 1]).toFloat() / 1000.0) : 0.04;
-        if (wC < 0.002) { wC = 0.002; }
-        if (wC > 0.12) { wC = 0.12; }
-        critMx = critMx + nxArr[c0] * wC;
-        critMy = critMy + nyArr[c0] * wC;
-        critWSum = critWSum + wC;
-    }
-    if (critWSum > 0.0001) {
-        critMx = critMx / critWSum;
-        critMy = critMy / critWSum;
-    }
-    var critSqCm = 0.0;
-    for (var c1 = critFrom; c1 < effCount; c1++) {
-        var wC2 = (c1 > 0) ? ((tsArr[c1] - tsArr[c1 - 1]).toFloat() / 1000.0) : 0.04;
-        if (wC2 < 0.002) { wC2 = 0.002; }
-        if (wC2 > 0.12) { wC2 = 0.12; }
-        var rxC = (nxArr[c1] - critMx) * faceRadiusCm;
-        var ryC = (nyArr[c1] - critMy) * faceRadiusCm;
-        critSqCm = critSqCm + ((rxC * rxC) + (ryC * ryC)) * wC2;
-    }
-    var critRmsCm = (critWSum > 0.0001) ? Math.sqrt(critSqCm / critWSum).toFloat() : swayCm;
-    var holdMoa = (Math.atan2(critRmsCm, distCm).toFloat() * 3437.7468);
-    if (holdMoa < 0.4) { holdMoa = 0.4; }
-    if (holdMoa > 60.0) { holdMoa = 60.0; }
+    var critStats = computeSliceWeightedRms(nxArr, nyArr, tsArr, critFrom, effCount, faceRadiusCm, swayCm);
+    var meanAimNx = aimStats[1];
+    var meanAimNy = aimStats[2];
+    var holdMoa = clampF(Math.atan2(critStats[0], distCm).toFloat() * 3437.7468, 0.4, 60.0);
     return [stabPct.toFloat(), swayCm, holdMoa, meanAimNx, meanAimNy] as Lang.Array<Lang.Float>;
 }
 
@@ -5942,7 +5700,7 @@ class CommListener extends Communications.ConnectionListener {
         var pv = mParentView;
         if (pv != null && !pv.isBleConnected) {
             pv.isBleConnected = true;
-            WatchUi.requestUpdate();
+            pv.requestUpdateIfActive();
         }
     }
 
@@ -5950,7 +5708,7 @@ class CommListener extends Communications.ConnectionListener {
         var pv = mParentView;
         if (pv != null && pv.isBleConnected) {
             pv.isBleConnected = false;
-            WatchUi.requestUpdate();
+            pv.requestUpdateIfActive();
         }
     }
 }

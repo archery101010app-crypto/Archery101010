@@ -44,7 +44,7 @@ $SdkBinDir = (& $CliBin sdk current-path --bin).Trim()
 $MonkeyCBat = Join-Path $SdkBinDir "monkeyc.bat"
 
 Write-Host "4/4 Compilando y firmando paquete oficial Archery101010.iq..."
-& $MonkeyCBat -e -w -r -f "$JungleFile" -y "$KeyFile" -o "$OutIqPublic"
+& $MonkeyCBat -e -w -r --no-gen-styles -f "$JungleFile" -y "$KeyFile" -o "$OutIqPublic"
 
 if (Test-Path (Split-Path -Parent $OutIqStatic)) {
     Copy-Item -Force "$OutIqPublic" "$OutIqStatic"
