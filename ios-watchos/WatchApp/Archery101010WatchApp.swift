@@ -73,7 +73,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         didSet {
             if screenIndex != oldValue {
                 markUserActivity(isWriteAction: false)
-                if screenIndex == 2 && heartRateBpm == 0 {
+                if (screenIndex == 2 || screenIndex == 3) && heartRateBpm == 0 {
                     startHeartRateStreamingIfSupported()
                 }
             }
@@ -350,7 +350,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 // Brief 1.2s WCSession grace window so iPhone companion pushes sessionToken before standalone cloud link publishes
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                     guard let self = self else { return }
-                    if self.cloudSessionToken.isEmpty && !self.isPhoneConnected {
+                    if self.cloudSessionToken.isEmpty {
                         self.claimPairingTokenIfNeeded()
                     }
                 }
@@ -1350,9 +1350,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         generateFreshWatchLinkCode()
         UserDefaults.standard.set(pairingCode, forKey: pairingCodePrefsKey)
         WKInterfaceDevice.current().play(.click)
-        if !isPhoneConnected {
-            publishWatchLinkRequest(targetCode: pairingCode, retriesLeft: 3)
-        }
+        publishWatchLinkRequest(targetCode: pairingCode, retriesLeft: 3)
     }
 
     private func saveCloudSessionToken(_ token: String) {
@@ -1671,12 +1669,15 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         extraValue: String?,
         explicitDelta: Int? = nil,
         explicitCalibrateAt: Int64? = nil,
-        explicitZeroVec: [Double]? = nil
+        explicitZeroVec: [Double]? = nil,
+        explicitCmdId: String? = nil,
+        explicitCmdSeq: Int64? = nil,
+        explicitNowMs: Int64? = nil
     ) {
         guard hasPairingCode || !cloudSessionToken.isEmpty else { return }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let seq = nextCmdSequence()
-        let cmdId = "wos-\(nowMs)-\(seq)"
+        let nowMs = explicitNowMs ?? Int64(Date().timeIntervalSince1970 * 1000)
+        let seq = explicitCmdSeq ?? nextCmdSequence()
+        let cmdId = explicitCmdId ?? "wos-\(nowMs)-\(seq)"
 
         let safeExtra: String?
         if eventType == "ANALYSIS_SHOT", let rawShot = extraValue {
@@ -1890,11 +1891,29 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 } else if http.statusCode == 403 || http.statusCode == 404 {
                     self.isSendingCloudCmd = false
                     self.isCloudSynced = false
-                    self.clearCloudSessionToken()
-                    self.pairingTerminalError = true
-                    self.cloudStatusMessage = (http.statusCode == 404)
-                        ? self.tr("SESIÓN CERRADA", "SESSION CLOSED")
-                        : self.tr("SESIÓN EXPIRADA", "SESSION EXPIRED")
+                    if http.statusCode == 403 && WCSession.isSupported()
+                        && WCSession.default.activationState == .activated
+                        && WCSession.default.isReachable {
+                        // Active WCSession phone may have bound watch_sessions/{token}.watchDeviceId to a prior watch or install:
+                        // request immediate native watchDeviceId rebind without locking out cloud sync.
+                        self.pairingTerminalError = false
+                        let reqNowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        WCSession.default.sendMessage([
+                            "type": "REQUEST_STATE",
+                            "watchDeviceId": self.watchDeviceId,
+                            "rebindWatchDeviceId": self.watchDeviceId,
+                            "watchSource": "WATCHOS",
+                            "_ts": reqNowMs
+                        ], replyHandler: { [weak self] reply in
+                            self?.handleIncomingPhoneContext(reply)
+                        }, errorHandler: nil)
+                    } else {
+                        self.clearCloudSessionToken()
+                        self.pairingTerminalError = true
+                        self.cloudStatusMessage = (http.statusCode == 404)
+                            ? self.tr("SESIÓN CERRADA", "SESSION CLOSED")
+                            : self.tr("SESIÓN EXPIRADA", "SESSION EXPIRED")
+                    }
                 } else {
                     self.isSendingCloudCmd = false
                     self.isCloudSynced = false
@@ -1909,7 +1928,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         if analysisMode {
             return manualAnalysisRecording ? 1_200 : 1_800
         }
-        if cloudSessionToken.isEmpty && !isPhoneConnected {
+        if cloudSessionToken.isEmpty {
             return screenIndex == 0 ? 2_500 : 5_500
         }
         let idleMs = max(0, nowMs - lastActivityMs)
@@ -1938,7 +1957,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                         } else {
                             self.pollFirestoreCloud()
                         }
-                    } else if self.hasPairingCode && !self.isPhoneConnected {
+                    } else if self.hasPairingCode {
                         self.claimPairingTokenIfNeeded()
                     }
                 }
@@ -1977,7 +1996,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
 
     func pollFirestoreCloud() {
         if cloudSessionToken.isEmpty {
-            if hasPairingCode && !pairingTerminalError && !isPhoneConnected {
+            if hasPairingCode && !pairingTerminalError {
                 claimPairingTokenIfNeeded()
             }
             return
@@ -2174,11 +2193,27 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             } else if http.statusCode == 403 || http.statusCode == 404 {
                 DispatchQueue.main.async {
                     self.isCloudSynced = false
-                    self.clearCloudSessionToken()
-                    self.pairingTerminalError = true
-                    self.cloudStatusMessage = (http.statusCode == 404)
-                        ? self.tr("SESIÓN CERRADA", "SESSION CLOSED")
-                        : self.tr("SESIÓN EXPIRADA", "SESSION EXPIRED")
+                    if http.statusCode == 403 && WCSession.isSupported()
+                        && WCSession.default.activationState == .activated
+                        && WCSession.default.isReachable {
+                        self.pairingTerminalError = false
+                        let reqNowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        WCSession.default.sendMessage([
+                            "type": "REQUEST_STATE",
+                            "watchDeviceId": self.watchDeviceId,
+                            "rebindWatchDeviceId": self.watchDeviceId,
+                            "watchSource": "WATCHOS",
+                            "_ts": reqNowMs
+                        ], replyHandler: { [weak self] reply in
+                            self?.handleIncomingPhoneContext(reply)
+                        }, errorHandler: nil)
+                    } else {
+                        self.clearCloudSessionToken()
+                        self.pairingTerminalError = true
+                        self.cloudStatusMessage = (http.statusCode == 404)
+                            ? self.tr("SESIÓN CERRADA", "SESSION CLOSED")
+                            : self.tr("SESIÓN EXPIRADA", "SESSION EXPIRED")
+                    }
                 }
             }
         }.resume()
@@ -3041,8 +3076,17 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 compact["p"] = Array(pPts.prefix(6))
                 compact["a"] = Array(aPts.prefix(12))
                 if let slimData = try? JSONSerialization.data(withJSONObject: compact),
-                   let slimStr = String(data: slimData, encoding: .utf8) {
-                    finalJsonStr = String(slimStr.prefix(3450))
+                   let slimStr = String(data: slimData, encoding: .utf8),
+                   slimStr.count <= 3450 {
+                    finalJsonStr = slimStr
+                } else {
+                    compact["p"] = [[Double]]()
+                    compact["a"] = [[Double]]()
+                    if let minData = try? JSONSerialization.data(withJSONObject: compact),
+                       let minStr = String(data: minData, encoding: .utf8),
+                       minStr.count <= 3450 {
+                        finalJsonStr = minStr
+                    }
                 }
             }
         }
@@ -3211,6 +3255,10 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     // MARK: - Outbound Phone Transport (`WCSession` + Serial Cloud FIFO)
 
     func sendCommandToPhone(_ payload: [String: Any]) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let seq = nextCmdSequence()
+        let sharedCmdId = "wos-\(nowMs)-\(seq)"
+
         if let evtType = payload["type"] as? String {
             let extra = (payload["analysisShotJson"] as? String)
                 ?? (payload["value"] as? String)
@@ -3221,7 +3269,10 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
                 eventType: evtType,
                 extraValue: extra,
                 explicitDelta: deltaVal,
-                explicitZeroVec: zeroVec
+                explicitZeroVec: zeroVec,
+                explicitCmdId: sharedCmdId,
+                explicitCmdSeq: seq,
+                explicitNowMs: nowMs
             )
         }
 
@@ -3232,14 +3283,13 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             return
         }
 
-        let seq = nextCmdSequence()
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         var enriched = payload
-        let idStr = "wc-\(nowMs)-\(seq)"
-        enriched["_cmdId"] = idStr
-        enriched["cmdId"] = idStr
+        enriched["_cmdId"] = sharedCmdId
+        enriched["cmdId"] = sharedCmdId
         enriched["_cmdSeq"] = seq
         enriched["_ts"] = nowMs
+        enriched["watchDeviceId"] = watchDeviceId
+        enriched["watchSource"] = "WATCHOS"
 
         if session.isReachable {
             session.sendMessage(enriched, replyHandler: { [weak self] reply in
@@ -3275,7 +3325,12 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             }
             if session.isReachable {
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                session.sendMessage(["type": "REQUEST_STATE", "_ts": nowMs], replyHandler: { [weak self] reply in
+                session.sendMessage([
+                    "type": "REQUEST_STATE",
+                    "watchDeviceId": watchDeviceId,
+                    "watchSource": "WATCHOS",
+                    "_ts": nowMs
+                ], replyHandler: { [weak self] reply in
                     self?.handleIncomingPhoneContext(reply)
                 }, errorHandler: nil)
             }
@@ -3288,7 +3343,12 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         }
         if session.activationState == .activated && session.isReachable {
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            session.sendMessage(["type": "REQUEST_STATE", "_ts": nowMs], replyHandler: { [weak self] reply in
+            session.sendMessage([
+                "type": "REQUEST_STATE",
+                "watchDeviceId": watchDeviceId,
+                "watchSource": "WATCHOS",
+                "_ts": nowMs
+            ], replyHandler: { [weak self] reply in
                 self?.handleIncomingPhoneContext(reply)
             }, errorHandler: nil)
         }
@@ -3306,6 +3366,8 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
         handleIncomingPhoneContext(message)
         var reply: [String: Any] = [
             "type": "PONG",
+            "watchDeviceId": watchDeviceId,
+            "watchSource": "WATCHOS",
             "stepsCount": stepsCount,
             "distanceWalkedM": walkedMetersInt,
             "_ts": Int64(Date().timeIntervalSince1970 * 1000)
@@ -3330,6 +3392,7 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
     private func adoptPhoneCloudTokensIfValid(from dict: [String: Any], inner: [String: Any]?) {
         let tokenCandidate = (dict["sessionToken"] as? String) ?? (inner?["sessionToken"] as? String) ?? ""
         let codeCandidate = (dict["pairingCode"] as? String) ?? (inner?["pairingCode"] as? String) ?? ""
+        let wasUnlinked = cloudSessionToken.isEmpty
 
         var tokenUpdated = false
         if Self.isValidPairingCode(codeCandidate) && codeCandidate != pairingCode {
@@ -3338,15 +3401,21 @@ final class WatchSessionViewModel: NSObject, ObservableObject, WCSessionDelegate
             parsePairingDigits(codeCandidate)
             UserDefaults.standard.set(codeCandidate, forKey: pairingCodePrefsKey)
         }
-        if Self.isValidSessionToken(tokenCandidate) && tokenCandidate != cloudSessionToken {
-            saveCloudSessionToken(tokenCandidate)
-            linkRequestPublished = false
-            userEditedPairingCode = false
-            isCloudSynced = true
-            cloudStatusMessage = ""
-            tokenUpdated = true
+        if Self.isValidSessionToken(tokenCandidate) {
+            pairingTerminalError = false
+            if tokenCandidate != cloudSessionToken {
+                saveCloudSessionToken(tokenCandidate)
+                linkRequestPublished = false
+                userEditedPairingCode = false
+                isCloudSynced = true
+                cloudStatusMessage = ""
+                tokenUpdated = true
+            }
         }
         if tokenUpdated {
+            if wasUnlinked && screenIndex == 0 && !isEditingCode {
+                screenIndex = 1
+            }
             processPendingCloudCmdQueue()
         }
     }

@@ -894,10 +894,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private boolean canSyncWithCloudNow() {
-        // CRITICAL (Wear OS Bluetooth Proxy): When the watch is directly linked to the Android phone via Bluetooth,
-        // NEVER tunnel redundant HTTPS Firestore requests over the slow ~6 KB/s Bluetooth proxy—doing so chokes
-        // Wearable MessageClient + DataClient so neither sync nor heart rate gets through!
-        if (isDirectBluetoothPhoneLinkLive()) {
+        // CRITICAL (Wear OS Bluetooth Proxy): When the watch ALREADY holds a valid sessionToken and is directly
+        // linked to the Android phone via Bluetooth, skip redundant HTTPS Firestore traffic over the slow ~6 KB/s
+        // Bluetooth proxy so Wearable MessageClient + DataClient stay snappy.
+        // HOWEVER, when cloudSessionToken is still empty (e.g. phone is running PWA in Chrome or has not pushed a
+        // sessionToken yet), we MUST allow watch_link_requests/{code} registration & 3-digit approval polling!
+        if (isDirectBluetoothPhoneLinkLive() && isValidSessionTokenFormat(cloudSessionToken)) {
             return false;
         }
         return hasPairingCode && pairingCode.length() == 3 && !isEditingCode && !isTerminalCloudErrorStatus();
@@ -946,7 +948,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             if (isWatchSessionActive || recentlyActive || phoneRequestedHrRecently) {
                 acquireOrRenewWakeLockIfNeeded();
             }
-            sendToPhone("{\"type\":\"REQUEST_STATE\"}");
+            sendToPhone(buildRequestStateJson(false));
             if (stepsCount > lastSyncedStepsCount) {
                 syncTelemetryToPhone();
             }
@@ -973,7 +975,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         if (analysisMode && !wearDataLayerRecent) {
             return 2_500L;
         }
-        if (screenIndex == 0 && !isCloudSynced && !isValidSessionTokenFormat(cloudSessionToken) && !wearDataLayerRecent) {
+        if (screenIndex == 0 && !isCloudSynced && !isValidSessionTokenFormat(cloudSessionToken)) {
             return 2_500L;
         }
         if (idleMs < 90_000L) {
@@ -988,7 +990,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         if (analysisMode) {
             return 2_500L;
         }
-        if (screenIndex == 0 && !isCloudSynced && !isValidSessionTokenFormat(cloudSessionToken) && !isDirectBluetoothPhoneLinkLive()) {
+        if (screenIndex == 0 && !isCloudSynced && !isValidSessionTokenFormat(cloudSessionToken)) {
             return 2_500L;
         }
         long idleMs = Math.max(0L, now - lastActivityMs);
@@ -1940,12 +1942,23 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             if (hasIncomingValidToken
                     && !incomingSessionToken.equals(cloudSessionToken)
                     && !incomingSessionToken.equals(lastRejectedSessionToken)) {
+                final boolean wasUnlinked = !isValidSessionTokenFormat(cloudSessionToken);
                 cloudSessionToken = incomingSessionToken;
+                lastRejectedSessionToken = "";
                 linkRequestPublished = false;
                 userEditedPairingCode = false;
                 isCloudSynced = true;
                 cloudLinkStatus = "SYNCED";
                 saveState();
+                if (wasUnlinked) {
+                    runOnUiThread(() -> {
+                        if (screenIndex == 0 && !isEditingCode) {
+                            screenIndex = 1;
+                            syncBackNavigationCallback();
+                            if (canvasView != null) canvasView.invalidate();
+                        }
+                    });
+                }
                 flushPendingCloudCommandsAsync();
             } else if (pairingChanged) {
                 saveState();
@@ -2179,6 +2192,30 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
         } catch (Exception ignored) {}
     }
 
+    private String ensureWatchDeviceIdInitialized() {
+        if (watchDeviceId == null || watchDeviceId.trim().isEmpty()) {
+            watchDeviceId = "WEAR-" + UUID.randomUUID().toString();
+            saveState();
+        }
+        return watchDeviceId;
+    }
+
+    private String buildRequestStateJson(boolean forceRebind) {
+        try {
+            String devId = ensureWatchDeviceIdInitialized();
+            JSONObject req = new JSONObject();
+            req.put("type", "REQUEST_STATE");
+            req.put("watchDeviceId", devId);
+            req.put("watchSource", "WEAR_OS");
+            if (forceRebind) {
+                req.put("rebindWatchDeviceId", devId);
+            }
+            return req.toString();
+        } catch (Exception ignored) {
+            return "{\"type\":\"REQUEST_STATE\"}";
+        }
+    }
+
     private void sendToPhone(String jsonPayload) {
         boolean isRequestState = jsonPayload != null && jsonPayload.contains("\"REQUEST_STATE\"");
         sendToPhone("/archery101010/command", jsonPayload, !isRequestState);
@@ -2199,6 +2236,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     obj.put("_cmdId", cmdId);
                     obj.put("_cmdSeq", seq);
                     obj.put("_ts", now);
+                    obj.put("watchDeviceId", ensureWatchDeviceIdInitialized());
+                    obj.put("watchSource", "WEAR_OS");
                     String cmdType = obj.optString("type", "");
                     if (!"SYNC_TELEMETRY_FROM_WATCH".equals(cmdType)) {
                         pendingCmdSeq = seq;
@@ -2295,7 +2334,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void commitPairingDigits() {
-        if (!isEditingCode && !isCloudSynced && linkRequestPublished && !isDirectBluetoothPhoneLinkLive()) {
+        if (!isEditingCode && !isCloudSynced && linkRequestPublished && !isValidSessionTokenFormat(cloudSessionToken)) {
             regenerateWearLinkCodeInteractive();
             return;
         }
@@ -2759,7 +2798,12 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
 
     private void handleWatchSessionHttpFailure(final int rc) {
         isCloudSynced = false;
-        if (rc == 403 || rc == 401) {
+        if (rc == 403 && isDirectBluetoothPhoneLinkLive()) {
+            // Active Bluetooth phone session may have been bound to a prior watchDeviceId (e.g. multi-watch or reinstall):
+            // ask the authenticated phone bridge to rebind watch_sessions/{token}.watchDeviceId without blacklisting token.
+            cloudLinkStatus = "LINKING";
+            sendToPhone(buildRequestStateJson(true));
+        } else if (rc == 403 || rc == 401) {
             clearCloudSessionToken();
             cloudLinkStatus = "EXPIRED_OR_INVALID";
         } else if (rc == 404) {
@@ -3046,7 +3090,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
     }
 
     private void pollFirestoreCloud() {
-        if (!hasPairingCode || pairingCode.length() != 3 || isTerminalCloudErrorStatus() || isDirectBluetoothPhoneLinkLive()) return;
+        if (!hasPairingCode || pairingCode.length() != 3 || isTerminalCloudErrorStatus()
+                || (isDirectBluetoothPhoneLinkLive() && isValidSessionTokenFormat(cloudSessionToken))) return;
         if (!cloudPollInFlight.compareAndSet(false, true)) return;
         lastCloudPollMs = System.currentTimeMillis();
         final String code = pairingCode;
@@ -5618,7 +5663,7 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
                     triggerHaptic(25);
                     syncTelemetryToPhone();
                     sendToPhone("/archery101010/ping", "{\"type\":\"PING\"}", false);
-                    sendToPhone("{\"type\":\"REQUEST_STATE\"}");
+                    sendToPhone(buildRequestStateJson(false));
                     if (hasPairingCode && pairingCode.length() == 3) {
                         if (isTerminalCloudErrorStatus()) {
                             cloudLinkStatus = "LINKING";
@@ -6775,7 +6820,8 @@ public class WearMainActivity extends ComponentActivity implements SensorEventLi
             boolean useYellowPill = false;
             boolean bluetoothDirectActive = isPhoneConnected
                     && lastPhoneSyncMs > 0L
-                    && (System.currentTimeMillis() - lastPhoneSyncMs) < 90_000L;
+                    && (System.currentTimeMillis() - lastPhoneSyncMs) < 90_000L
+                    && (isValidSessionTokenFormat(cloudSessionToken) || isWatchSessionActive);
             boolean isErrorState = !bluetoothDirectActive && ("EXPIRED_OR_INVALID".equals(cloudLinkStatus)
                     || "NOT_FOUND".equals(cloudLinkStatus)
                     || "NO_NET".equals(cloudLinkStatus));

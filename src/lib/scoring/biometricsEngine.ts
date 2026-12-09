@@ -512,6 +512,8 @@ let watchHrCount = 0;
 let lastWatchHrSampleKey = "";
 let activeWatchHrSessionId = "";
 let lastObservedWatchHeartbeatAt = 0;
+let lastBoundCloudWatchDeviceId = "";
+let lastNativeWatchRebindMs = 0;
 let lastKnownCloudWatchHr: {
   bpm: number;
   avgBpm: number;
@@ -690,11 +692,60 @@ function bufferIncomingWatchCommand(cmd: WatchCommandPayload): void {
   persistPendingWatchCommandsToSession();
 }
 
+function maybeRebindNativeWatchDeviceIdOnCloudSession(parsed: Record<string, any>): void {
+  try {
+    if (!parsed || parsed._transport === "CLOUD") return;
+    const rawRebind =
+      typeof parsed.rebindWatchDeviceId === "string" ? parsed.rebindWatchDeviceId.trim() : "";
+    const rawDevId =
+      rawRebind || (typeof parsed.watchDeviceId === "string" ? parsed.watchDeviceId.trim() : "");
+    if (!rawDevId || rawDevId.length > 80) return;
+    const authUid = auth.currentUser?.uid || "";
+    if (!authUid || !activePhoneSessionToken || !SESSION_TOKEN_RE.test(activePhoneSessionToken)) {
+      return;
+    }
+    const now = Date.now();
+    const forceRebind = rawRebind.length > 0 && now - lastNativeWatchRebindMs >= 4_000;
+    if (rawDevId === lastBoundCloudWatchDeviceId && !forceRebind) {
+      return;
+    }
+    lastBoundCloudWatchDeviceId = rawDevId;
+    lastNativeWatchRebindMs = now;
+    const rawSource = typeof parsed.watchSource === "string" ? parsed.watchSource.trim() : "";
+    const validSource =
+      rawSource === "GARMIN_CIQ" ||
+      rawSource === "WEAR_OS" ||
+      rawSource === "WATCHOS" ||
+      rawSource === "WEB_WATCH"
+        ? rawSource
+        : "";
+    const expMs = now + WATCH_SESSION_TTL_MS;
+    setDoc(
+      doc(db, "watch_sessions", activePhoneSessionToken),
+      {
+        userId: authUid,
+        sessionToken: activePhoneSessionToken,
+        ...(PAIRING_CODE_RE.test(activePhonePairingCode)
+          ? { pairingCode: activePhonePairingCode }
+          : {}),
+        watchDeviceId: rawDevId,
+        ...(validSource ? { watchSource: validSource } : {}),
+        updatedAt: now,
+        expiresAt: expMs,
+        expireAt: Timestamp.fromMillis(expMs)
+      },
+      { merge: true }
+    ).catch(() => {});
+  } catch {}
+}
+
 function dispatchWatchCommandInternal(jsonOrObj: any): string {
   try {
     const parsed: WatchCommandPayload =
       typeof jsonOrObj === "string" ? JSON.parse(jsonOrObj) : jsonOrObj;
     if (!parsed || !parsed.type) return "IGNORED";
+
+    maybeRebindNativeWatchDeviceIdOnCloudSession(parsed as Record<string, any>);
 
     const cmdId =
       typeof parsed.cmdId === "string" && parsed.cmdId
@@ -1055,6 +1106,9 @@ function startPhonePairingSnapshotListener(
       }
       const data = snap.data() || {};
       const now = Date.now();
+      if (typeof data.watchDeviceId === "string") {
+        lastBoundCloudWatchDeviceId = data.watchDeviceId;
+      }
       const watchSource = typeof data.watchSource === "string" && data.watchSource ? data.watchSource : null;
       const incomingCmdId = typeof data.lastWatchCmdId === "string" ? data.lastWatchCmdId : "";
       const docUpdatedAt = Number(data.updatedAt) || 0;
@@ -1279,6 +1333,7 @@ function startPhonePairingSnapshotListener(
             : {};
         dispatchWatchCommandInternal({
           type: "SYNC_TELEMETRY_FROM_WATCH",
+          _transport: "CLOUD",
           stepsCount: lastCloudTelemetrySteps,
           distanceWalkedM: lastCloudTelemetryDistM,
           ...hrPatch,
@@ -1596,6 +1651,9 @@ export async function refreshPhoneWatchPairingWindow(
       (lastObservedWatchHeartbeatAt === 0 || Date.now() - lastObservedWatchHeartbeatAt > 45_000)
     ) {
       // Allow a freshly reinstalled watch app (with a new watchDeviceId) to bind cleanly without HTTP 403
+      const resetNow = Date.now();
+      const resetExpMs = resetNow + WATCH_SESSION_TTL_MS;
+      lastBoundCloudWatchDeviceId = "";
       await setDoc(
         doc(db, "watch_sessions", activePhoneSessionToken),
         {
@@ -1603,8 +1661,9 @@ export async function refreshPhoneWatchPairingWindow(
           sessionToken: activePhoneSessionToken,
           pairingCode: activePhonePairingCode,
           watchDeviceId: "",
-          expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-          updatedAt: Date.now()
+          expiresAt: resetExpMs,
+          expireAt: Timestamp.fromMillis(resetExpMs),
+          updatedAt: resetNow
         },
         { merge: true }
       ).catch(() => {});
@@ -1696,6 +1755,7 @@ export async function approveWatchLinkCode(
       activePhoneSessionToken,
       cleanCode
     );
+    lastBoundCloudWatchDeviceId = incomingWatchDevId;
     await setDoc(
       doc(db, "watch_sessions", activePhoneSessionToken),
       {

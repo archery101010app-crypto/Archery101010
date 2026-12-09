@@ -287,20 +287,20 @@ public class WearDataLayerService extends WearableListenerService {
                     }
                     if (curEndArrows.length() < arrowsPerEnd) {
                         curEndArrows.put(val);
-                    }
-                    state.put("currentEndIndex", curEndIdx);
-                    state.put("currentEndArrows", curEndArrows);
-                    state.put("arrowsCount", Math.max(0, state.optInt("arrowsCount", 0) + 1));
-                    state.put("sessionActive", true);
+                        state.put("currentEndIndex", curEndIdx);
+                        state.put("currentEndArrows", curEndArrows);
+                        state.put("arrowsCount", Math.max(0, state.optInt("arrowsCount", 0) + 1));
+                        state.put("sessionActive", true);
 
-                    int pts = scorePointsFromLabel(val);
-                    int incomingTotal = payloadObj != null && payloadObj.has("totalScore")
-                        ? payloadObj.optInt("totalScore", -1)
-                        : (cmdObj.has("totalScore") ? cmdObj.optInt("totalScore", -1) : -1);
-                    if (incomingTotal >= 0) {
-                        state.put("totalScore", incomingTotal);
-                    } else {
-                        state.put("totalScore", Math.max(0, state.optInt("totalScore", 0) + pts));
+                        int pts = scorePointsFromLabel(val);
+                        int incomingTotal = payloadObj != null && payloadObj.has("totalScore")
+                            ? payloadObj.optInt("totalScore", -1)
+                            : (cmdObj.has("totalScore") ? cmdObj.optInt("totalScore", -1) : -1);
+                        if (incomingTotal >= 0) {
+                            state.put("totalScore", incomingTotal);
+                        } else {
+                            state.put("totalScore", Math.max(0, state.optInt("totalScore", 0) + pts));
+                        }
                     }
                 }
             } else if ("NEXT_END".equals(cmdType)) {

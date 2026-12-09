@@ -727,6 +727,22 @@ public final class ArcheryWatchSessionManager: NSObject, WCSessionDelegate, WKSc
             if let saved = UserDefaults.standard.string(forKey: prefsKey), !saved.isEmpty {
                 syncSnapshotToWatch(jsonString: saved)
             }
+            if (dict["watchDeviceId"] != nil || dict["rebindWatchDeviceId"] != nil),
+               JSONSerialization.isValidJSONObject(dict),
+               let reqData = try? JSONSerialization.data(withJSONObject: dict, options: []),
+               let reqStr = String(data: reqData, encoding: .utf8) {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self,
+                          let webView = self.webView,
+                          self.isWebListenerReady,
+                          Self.isTrustedWebViewURL(webView.url) else { return }
+                    let escaped = self.escapeForSingleQuotedJs(reqStr)
+                    webView.evaluateJavaScript(
+                        "(function() { if (typeof window.__onNativeWatchMessage === 'function') { window.__onNativeWatchMessage('\(escaped)'); } })()",
+                        completionHandler: nil
+                    )
+                }
+            }
             emitConnectionStatusToWebView()
             return
         }

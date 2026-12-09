@@ -684,7 +684,7 @@ describe("M6 Audit Remediations — shotAnalysisEngine.ts 3D Pitch, Hysteresis, 
       "utf8"
     );
     assert.ok(
-      garminSrc.includes("isLowRamDevice ? 180 : (isHighRamDevice ? 600 : 380)") &&
+      garminSrc.includes("isLowRamDevice ? 128 : (isHighRamDevice ? 600 : 380)") &&
         garminSrc.includes("isLowRamDevice ? 80 : 34") &&
         garminSrc.includes("optsNativeGyro") &&
         garminSrc.includes("phoneDurMs") &&
@@ -2671,6 +2671,90 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
     assert.ok(
       !iosBridgeSrc.includes("6 dígitos") && !iosBridgeSrc.includes("6-digit"),
       "iOS WatchSessionManager must reference 3-digit linking consistently"
+    );
+  });
+
+  it("enforces second-pass cross-platform fixes: watchOS single-cmdId deduplication, unlinked Bluetooth 3-digit pairing, watchDeviceId 403 rebinding, valid JSON fallback, and Garmin scorepad/low-RAM queue guards", () => {
+    const ciqSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
+      "utf8"
+    );
+    assert.ok(
+      ciqSrc.includes("if (currentEndArrows.size() >= arrowsPerEnd && currentEnd >= endsCount)") &&
+        ciqSrc.includes("if (currentEndArrows.size() < arrowsPerEnd || currentEnd >= endsCount)") &&
+        ciqSrc.includes("elapsedSinceLocal > 15000") &&
+        ciqSrc.includes("var qCap = isLowRamDevice ? 4 : ((mAnaSize <= 245) ? 8 : MAX_CMD_QUEUE_SIZE);") &&
+        ciqSrc.includes("if (mAnaSize <= 245)") &&
+        ciqSrc.includes("isLowRamDevice ? 4 : 10") &&
+        ciqSrc.includes("isLowRamDevice ? 8 : 22"),
+      "Garmin CIQ must guard full final-end SCORE_INPUT & incomplete NEXT_END, self-recover mAwaitingPhoneSync after 15s, free mAnaRing on <=128KB devices during finalizeAnalysisWindow, and cap queue/polylines by RAM tier"
+    );
+
+    const wearSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "android/wear/src/main/java/com/archery101010/app/WearMainActivity.java"),
+      "utf8"
+    );
+    assert.ok(
+      wearSrc.includes("if (isDirectBluetoothPhoneLinkLive() && isValidSessionTokenFormat(cloudSessionToken))") &&
+        wearSrc.includes("(isDirectBluetoothPhoneLinkLive() && isValidSessionTokenFormat(cloudSessionToken))") &&
+        wearSrc.includes("buildRequestStateJson(") &&
+        wearSrc.includes("rebindWatchDeviceId") &&
+        wearSrc.includes("(isValidSessionTokenFormat(cloudSessionToken) || isWatchSessionActive)"),
+      "Wear OS must allow 3-digit watch_link_requests pairing when Bluetooth responds without a sessionToken, send watchDeviceId on REQUEST_STATE/commands, and request watchDeviceId rebind on HTTP 403"
+    );
+
+    const watchOsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/WatchApp/Archery101010WatchApp.swift"),
+      "utf8"
+    );
+    const sendCmdMatch = watchOsSrc.match(/func\s+sendCommandToPhone\s*\([^)]*\)\s*\{[\s\S]*?\n\s{4}\}/);
+    assert.ok(sendCmdMatch, "sendCommandToPhone must exist in Archery101010WatchApp.swift");
+    const nextSeqCallsInSend = (sendCmdMatch[0].match(/nextCmdSequence\(\)/g) ?? []).length;
+    assert.equal(
+      nextSeqCallsInSend,
+      1,
+      `sendCommandToPhone must mint exactly ONE shared cmdId across Cloud FIFO and WCSession (found ${nextSeqCallsInSend} nextCmdSequence() calls)`
+    );
+    assert.ok(
+      sendCmdMatch[0].includes("explicitCmdId: sharedCmdId") &&
+        !sendCmdMatch[0].includes('"wc-\\(nowMs)-\\(seq)"'),
+      "sendCommandToPhone must pass sharedCmdId to both enqueueCloudWatchCommand and WCSession payload"
+    );
+    assert.ok(
+      !watchOsSrc.includes("slimStr.prefix(3450)") &&
+        watchOsSrc.includes('compact["p"] = [[Double]]()') &&
+        watchOsSrc.includes("(screenIndex == 2 || screenIndex == 3) && heartRateBpm == 0") &&
+        watchOsSrc.includes('"rebindWatchDeviceId": self.watchDeviceId') &&
+        !watchOsSrc.includes("self.cloudSessionToken.isEmpty && !self.isPhoneConnected"),
+      "watchOS must never slice invalid JSON with .prefix(3450), must auto-start HR on screen 3, must rebind watchDeviceId on HTTP 403 over WCSession, and must allow 3-digit watch_link_requests when WCSession is reachable without a sessionToken"
+    );
+
+    const iosBridgeA = fs.readFileSync(
+      path.resolve(process.cwd(), "ios/App/App/ArcheryWatchSessionManager.swift"),
+      "utf8"
+    );
+    const iosBridgeB = fs.readFileSync(
+      path.resolve(process.cwd(), "ios-watchos/PhoneBridge/ArcheryWatchSessionManager.swift"),
+      "utf8"
+    );
+    assert.equal(
+      iosBridgeA,
+      iosBridgeB,
+      "Mirrored iOS ArcheryWatchSessionManager.swift bridge files must stay 100% byte-identical"
+    );
+    assert.ok(
+      iosBridgeA.includes('dict["rebindWatchDeviceId"] != nil'),
+      "iOS WatchSessionManager must forward REQUEST_STATE watchDeviceId/rebindWatchDeviceId metadata to WebView"
+    );
+
+    const bioSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/scoring/biometricsEngine.ts"),
+      "utf8"
+    );
+    assert.ok(
+      bioSrc.includes("function maybeRebindNativeWatchDeviceIdOnCloudSession") &&
+        bioSrc.includes("rebindWatchDeviceId"),
+      "biometricsEngine.ts must automatically rebind watch_sessions/{token}.watchDeviceId when an active native Bluetooth watch connects with a new watchDeviceId"
     );
   });
 });

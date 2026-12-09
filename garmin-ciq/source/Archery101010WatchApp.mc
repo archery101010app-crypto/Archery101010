@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.207";
+    hidden const BOOT_GUARD_VER = "2.208";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -441,7 +441,7 @@ class Archery101010WatchView extends WatchUi.View {
                 isHighRamDevice = (stats.totalMemory >= 260000);
             }
         } catch (ex) {}
-        var baseAnaSize = isLowRamDevice ? 180 : (isHighRamDevice ? 600 : 380);
+        var baseAnaSize = isLowRamDevice ? 128 : (isHighRamDevice ? 600 : 380);
         mAnaSize = (!isLowRamDevice && isMedRamDevice) ? 240 : baseAnaSize;
     }
 
@@ -702,7 +702,7 @@ class Archery101010WatchView extends WatchUi.View {
         }
     }
 
-    (:typecheck(false))
+    (:colorOnly, :typecheck(false))
     function registerHighFreqAccelerometer() as Void {
         if (!mApp.mIsAppActive || mApp.isBootSkipped("P_ACCEL")) {
             return;
@@ -728,15 +728,12 @@ class Archery101010WatchView extends WatchUi.View {
                     }
                 } catch (exMax) {}
             }
-            var sampleHz = isLowRamDevice ? 15 : 25;
-            if (sampleHz > maxHz) {
-                sampleHz = maxHz;
-            }
+            var sampleHz = (maxHz < 25) ? maxHz : 25;
             if (sampleHz < 1) {
                 sampleHz = 1;
             }
 
-            if (!isLowRamDevice && (Sensor has :GyroscopeData) && !mApp.isBootSkipped("P_GYRO")) {
+            if ((Sensor has :GyroscopeData) && !mApp.isBootSkipped("P_GYRO")) {
                 var maxGyroHz = 0;
                 if (Sensor has :getMaxSampleRateForSensorType) {
                     try {
@@ -808,6 +805,43 @@ class Archery101010WatchView extends WatchUi.View {
         }
     }
 
+    (:monoOnly, :typecheck(false))
+    function registerHighFreqAccelerometer() as Void {
+        if (!mApp.mIsAppActive || mApp.isBootSkipped("P_ACCEL")) {
+            return;
+        }
+        ensureAnalysisBuffersAllocated();
+        if (mHighFreqAccelActive) {
+            return;
+        }
+        if (Sensor has :registerSensorDataListener) {
+            var sampleHz = 15;
+            if (Sensor has :getMaxSampleRate) {
+                try {
+                    var mh = Sensor.getMaxSampleRate();
+                    if (mh != null && mh > 0 && mh < 15) {
+                        sampleHz = mh;
+                    }
+                } catch (exMax) {}
+            }
+            mApp.runtimeStage("P_ACCEL");
+            try {
+                var opts = {
+                    :period => 1,
+                    :accelerometer => { :enabled => true, :sampleRate => sampleHz }
+                };
+                Sensor.registerSensorDataListener(method(:onAccelBatch), opts);
+                mApp.clearRuntimeStage();
+                mHighFreqAccelActive = true;
+                mHasHardwareGyro = false;
+                return;
+            } catch (ex) {}
+            mApp.clearRuntimeStage();
+            mHighFreqAccelActive = false;
+            mHasHardwareGyro = false;
+        }
+    }
+
     (:typecheck(false))
     function unregisterHighFreqAccelerometer() as Void {
         if (!mApp.mIsAppActive) {
@@ -860,8 +894,10 @@ class Archery101010WatchView extends WatchUi.View {
             }
             var savedQueue = Application.Storage.getValue("pendingCmdQueue");
             if (savedQueue instanceof Lang.Array) {
+                var qCap = isLowRamDevice ? 4 : ((mAnaSize <= 245) ? 8 : MAX_CMD_QUEUE_SIZE);
                 var restoredQ = [] as Lang.Array<Lang.Dictionary>;
-                for (var qi = 0; qi < savedQueue.size() && restoredQ.size() < MAX_CMD_QUEUE_SIZE; qi++) {
+                var startQi = (savedQueue.size() > qCap) ? (savedQueue.size() - qCap) : 0;
+                for (var qi = startQi; qi < savedQueue.size() && restoredQ.size() < qCap; qi++) {
                     var qItem = savedQueue[qi];
                     if (qItem instanceof Lang.Dictionary && qItem.hasKey("id") && qItem.hasKey("t")) {
                         restoredQ.add(qItem as Lang.Dictionary);
@@ -1560,6 +1596,12 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function recordScoreInput(val as Lang.String) as Void {
+        if (currentEndArrows.size() >= arrowsPerEnd && currentEnd >= endsCount) {
+            markUserActivity(false);
+            safeVibrate($.vibe1(80, 45));
+            WatchUi.requestUpdate();
+            return;
+        }
         mLastLocalActionMs = System.getTimer();
         markUserActivity(true);
         var pts = $.scorePointsForLabel(val);
@@ -1605,8 +1647,9 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function advanceNextEnd() as Void {
-        if (currentEndArrows.size() <= 0) {
+        if (currentEndArrows.size() < arrowsPerEnd || currentEnd >= endsCount) {
             markUserActivity(false);
+            safeVibrate($.vibe1(80, 45));
             return;
         }
         mLastLocalActionMs = System.getTimer();
@@ -1924,7 +1967,7 @@ class Archery101010WatchView extends WatchUi.View {
             var count = winData[8] as Lang.Number;
             var effCount = $.findReleaseEffectiveCount(imu, winData[6] as Lang.Array<Lang.Float>, tsArr, count, isAutoShot ? (startTimer + 9485) : 0, mCalZeroVec, bowTypeStr);
             winData = null;
-            if (isLowRamDevice) {
+            if (mAnaSize <= 245) {
                 mAnaRing = null;
                 mAnaCount = 0;
                 mAnaIdx = 0;
@@ -1974,8 +2017,8 @@ class Archery101010WatchView extends WatchUi.View {
             );
             var nxArr = outBufs[0] as Lang.Array<Lang.Float>;
             var nyArr = outBufs[1] as Lang.Array<Lang.Float>;
-            var pOut = $.buildSampledPolylineJson(nxArr, nyArr, prepStartIdx, settleIdx - prepStartIdx, 10, effCount);
-            var aOut = $.buildSampledPolylineJson(nxArr, nyArr, settleIdx, (effCount - 1) - settleIdx, 22, effCount);
+            var pOut = $.buildSampledPolylineJson(nxArr, nyArr, prepStartIdx, settleIdx - prepStartIdx, isLowRamDevice ? 4 : 10, effCount);
+            var aOut = $.buildSampledPolylineJson(nxArr, nyArr, settleIdx, (effCount - 1) - settleIdx, isLowRamDevice ? 8 : 22, effCount);
             var rPair = "[" + $.fmtMilli3(nxArr[effCount - 1]) + "," + $.fmtMilli3(nyArr[effCount - 1]) + "]";
             var estHz = (effCount > 1 && (tsArr[effCount - 1] - tsArr[0]) >= 40)
                 ? (((effCount - 1) * 1000) / (tsArr[effCount - 1] - tsArr[0]))
@@ -2088,9 +2131,10 @@ class Archery101010WatchView extends WatchUi.View {
             "mhr" => $.clampInt(maxHeartRateBpm, 0, 260)
         };
 
-        if (mPendingCmdQueue.size() >= MAX_CMD_QUEUE_SIZE) {
-            // Drop oldest entry only at bounded cap (24 slots) to preserve heap headroom on 96KB watches
-            mPendingCmdQueue = mPendingCmdQueue.slice(1, mPendingCmdQueue.size()) as Lang.Array<Lang.Dictionary>;
+        var qCap = isLowRamDevice ? 4 : ((mAnaSize <= 245) ? 8 : MAX_CMD_QUEUE_SIZE);
+        if (mPendingCmdQueue.size() >= qCap) {
+            // Drop oldest entry at RAM-tiered cap (4 on 96KB, 8 on 128KB, 24 on 512KB+) to prevent offline queue OOM
+            mPendingCmdQueue = mPendingCmdQueue.slice((mPendingCmdQueue.size() - qCap) + 1, mPendingCmdQueue.size()) as Lang.Array<Lang.Dictionary>;
         }
         mPendingCmdQueue.add(item);
         mLatestEnqueuedCmdId = cmdId;
@@ -2813,8 +2857,8 @@ class Archery101010WatchView extends WatchUi.View {
 
                 // AUD-GAR-01: Never overwrite local arrow/score state while queue has items OR until cloud catches up to latest command
                 var cmdIdMatched = (mLatestEnqueuedCmdId.length() == 0) || cloudLastCmdId.equals(mLatestEnqueuedCmdId);
-                if (mAwaitingPhoneSync && cmdIdMatched) {
-                    if ((fsArrows == arrowsCount && fsScore == totalScore && fsEnd == currentEnd) || fsArrows > arrowsCount) {
+                if (mAwaitingPhoneSync && (cmdIdMatched || elapsedSinceLocal > 15000)) {
+                    if ((fsArrows == arrowsCount && fsScore == totalScore && fsEnd == currentEnd) || fsArrows > arrowsCount || elapsedSinceLocal > 15000) {
                         mAwaitingPhoneSync = false;
                     }
                 }
@@ -3625,7 +3669,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.207";
+const APP_VER_LABEL = "v2.208";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 
