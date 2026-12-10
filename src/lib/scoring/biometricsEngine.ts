@@ -794,10 +794,8 @@ export function shouldAcceptCloudWatchHeartRate(
   if (rawBpm < 30 || rawBpm > 245) return false;
   if (heartbeatChangedLive) return true;
   const hb = Number(data.watchHeartbeatAt) || 0;
-  if (hb > 0 && Math.abs(nowMs - hb) <= 90_000) return true;
-  const upd = Number(data.updatedAt) || 0;
-  const hasWatchSource = typeof data.watchSource === "string" && data.watchSource.length > 0;
-  return hasWatchSource && upd > 0 && Math.abs(nowMs - upd) <= 60_000;
+  // Never fall back to phone-written `updatedAt` — only the watch's own fresh `watchHeartbeatAt` proves the watch is active
+  return hb > 0 && Math.abs(nowMs - hb) <= 45_000;
 }
 
 function emitCloudWatchHrToWearBridge(

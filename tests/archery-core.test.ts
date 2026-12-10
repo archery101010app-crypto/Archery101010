@@ -1801,6 +1801,15 @@ describe("Archery 101010 — Extracted Matchplay Engine, Multilingual Importer &
       false,
       "Stale >90s watch BPM must expire cleanly"
     );
+    assert.equal(
+      shouldAcceptCloudWatchHeartRate(
+        { sessionActive: true, watchHeartRateBpm: 99, watchHeartbeatAt: now - 180_000, updatedAt: now, watchSource: "GARMIN_CIQ" },
+        now,
+        false
+      ),
+      false,
+      "Phone-written updatedAt=now must never revive stale watch BPM when watch is turned off"
+    );
 
     // 3. Simulate full 12-arrow Analysis session with 2-stage prep (1.1s bow lift + 1.9s horizontal draw/alignment)
     //    + 3.4s aiming hold + mid-session "setear el inicio" resting calibration reset at Arrow #7 + marked impacts!

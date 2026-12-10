@@ -291,13 +291,19 @@ export default function AnalysisView({
     bpm: 0,
     at: 0
   });
+  const [connClockMs, setConnClockMs] = useState<number>(() => Date.now());
 
-  const nowConnMs = Date.now();
+  useEffect(() => {
+    const id = window.setInterval(() => setConnClockMs(Date.now()), 10_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const nowConnMs = connClockMs;
   const hasRecentNativePong =
     watchConnStatus.bridgeReady &&
-    ((watchConnStatus.lastPongAt > 0 && nowConnMs - watchConnStatus.lastPongAt <= 3 * 60 * 1000) ||
+    ((watchConnStatus.lastPongAt > 0 && nowConnMs - watchConnStatus.lastPongAt <= 90 * 1000) ||
       (watchConnStatus.lastMessageAt > 0 &&
-        nowConnMs - watchConnStatus.lastMessageAt <= 3 * 60 * 1000));
+        nowConnMs - watchConnStatus.lastMessageAt <= 90 * 1000));
   const hasNativeWatchConnected =
     watchConnStatus.bridgeReady &&
     ((watchConnStatus.connectedNodesCount > 0 &&
@@ -306,9 +312,9 @@ export default function AnalysisView({
   const hasCloudWatchConnected =
     cloudStatus.watchLinked &&
     cloudStatus.lastWatchSeenAt > 0 &&
-    nowConnMs - cloudStatus.lastWatchSeenAt <= 5 * 60 * 1000;
+    nowConnMs - cloudStatus.lastWatchSeenAt <= 90 * 1000;
   const hasDirectWatchTraffic =
-    lastDirectWatchMsgAt > 0 && nowConnMs - lastDirectWatchMsgAt <= 3 * 60 * 1000;
+    lastDirectWatchMsgAt > 0 && nowConnMs - lastDirectWatchMsgAt <= 90 * 1000;
   const isWatchConnected =
     hasNativeWatchConnected || hasCloudWatchConnected || hasDirectWatchTraffic;
 
@@ -1081,22 +1087,22 @@ export default function AnalysisView({
   const displayedShot = isManualRecording || hidePrevShotForNext ? null : activeShot;
   const isViewingLatestShot = shots.length === 0 || safeShotIdx === shots.length - 1;
   const freshWatchBpm =
-    watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000 ? watchLiveHr.bpm : 0;
-  const liveStreamBpm =
-    bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30
-      ? bleHrStatus.currentBpm
-      : freshWatchBpm;
+    isWatchConnected && watchLiveHr.bpm >= 30 && nowConnMs - watchLiveHr.at <= 35_000
+      ? watchLiveHr.bpm
+      : 0;
+  const hasLiveBleHr = bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30;
+  const liveStreamBpm = hasLiveBleHr ? bleHrStatus.currentBpm : freshWatchBpm;
   const liveBpmDisplay = isViewingLatestShot
     ? liveStreamBpm || activeShot?.heartRateBpm || 0
     : activeShot?.heartRateBpm || liveStreamBpm || 0;
 
   const sessionSummary = useMemo(() => computeAnalysisSessionSummary(shots), [shots]);
   const sessionAvgBpm =
-    bleHrStatus.avgHeartRateBpm && bleHrStatus.avgHeartRateBpm >= 30
+    hasLiveBleHr && bleHrStatus.avgHeartRateBpm && bleHrStatus.avgHeartRateBpm >= 30
       ? bleHrStatus.avgHeartRateBpm
       : sessionSummary.avgHeartRateBpm || 0;
   const sessionMaxBpm = Math.max(
-    bleHrStatus.maxHeartRateBpm && bleHrStatus.maxHeartRateBpm >= 30
+    hasLiveBleHr && bleHrStatus.maxHeartRateBpm && bleHrStatus.maxHeartRateBpm >= 30
       ? bleHrStatus.maxHeartRateBpm
       : 0,
     sessionSummary.maxHeartRateBpm || 0,
@@ -1617,23 +1623,47 @@ export default function AnalysisView({
         </div>
       </div>
 
-      {!isWatchConnected && (
-        <button
-          type="button"
-          onClick={() => setIsWatchModalOpen(true)}
-          className="w-full bg-[#121006] border border-[#FFE500]/55 rounded-[14px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99] transition"
+      {/* Always-visible Watch Connection Status Banner above Analysis */}
+      <button
+        type="button"
+        onClick={() => setIsWatchModalOpen(true)}
+        className={`w-full rounded-[15px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer active:scale-[0.99] transition ${
+          isEs ? "text-left" : "text-start"
+        } ${
+          isWatchConnected
+            ? "bg-[#071510] border border-[#00C853]/45"
+            : "bg-[#141106] border border-[#FFE500]/60"
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              isWatchConnected ? "bg-[#00C853] animate-pulse" : "bg-[#FFE500]"
+            }`}
+          />
+          <div className="flex flex-col min-w-0">
+            <span className="text-[13px] font-black text-white leading-tight break-words">
+              {isWatchConnected
+                ? tx("Reloj vinculado · Activo", "Watch linked · Active")
+                : tx("Sin reloj vinculado", "Watch not linked")}
+            </span>
+            <span className="text-[11px] font-semibold text-white/75 leading-tight break-words">
+              {isWatchConnected
+                ? tx("Listo para capturar tus tiros", "Ready to capture your shots")
+                : tx("Toca aquí para vincular tu reloj", "Tap here to link your watch")}
+            </span>
+          </div>
+        </div>
+        <span
+          className={`px-3 py-1.5 rounded-[9px] text-[11px] font-black uppercase tracking-wide shrink-0 ${
+            isWatchConnected
+              ? "bg-[#00C853]/18 border border-[#00C853]/45 text-[#4ADE80]"
+              : "bg-[#FFE500] text-black"
+          }`}
         >
-          <span className="text-[12.5px] font-extrabold text-white leading-snug">
-            {tx(
-              "Reloj sin vincular · Toca aquí para conectar tu reloj antes de iniciar",
-              "Watch not linked · Tap here to connect your watch before starting"
-            )}
-          </span>
-          <span className="px-2.5 py-1 rounded-[8px] bg-[#FFE500] text-black text-[11px] font-black uppercase shrink-0">
-            {tx("Vincular", "Link")}
-          </span>
-        </button>
-      )}
+          {isWatchConnected ? tx("Conectado", "Connected") : tx("Vincular", "Link")}
+        </span>
+      </button>
 
       {/* HERO FULL-WIDTH DIANA STAGE (312x312px — OUTDOOR HIGH CONTRAST) */}
       <section className="bg-[#0B0E15] border border-white/[0.09] rounded-[26px] p-3.5 flex flex-col items-center gap-3">
@@ -1823,12 +1853,6 @@ export default function AnalysisView({
                 <span>{tx("Final", "End")}</span>
               </button>
             </div>
-            <span className="text-[11px] font-semibold text-white/75 text-center leading-tight">
-              {tx(
-                "También puedes iniciar y finalizar con el botón físico del reloj.",
-                "You can also start and end using the physical button on your watch."
-              )}
-            </span>
           </div>
         )}
 
