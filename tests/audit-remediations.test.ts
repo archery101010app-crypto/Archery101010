@@ -2410,11 +2410,20 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
     const regFnMatch = ciqSrc.match(/function\s+registerHighFreqAccelerometer\s*\(\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
     assert.ok(regFnMatch, "registerHighFreqAccelerometer must exist");
     const regBody = regFnMatch[0];
+    const autoGyroPos = regBody.indexOf("Sensor.registerSensorDataListener(method(:onAccelBatch), optsAutoGyro);");
+    const nativeGyroPos = regBody.indexOf("Sensor.registerSensorDataListener(method(:onAccelBatch), optsNativeGyro);");
     assert.ok(
-      regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), optsNativeGyro);\n                            mApp.clearRuntimeStage();") &&
-        regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), optsAutoGyro);\n                        mApp.clearRuntimeStage();") &&
-        regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), opts);\n                    mApp.clearRuntimeStage();"),
-      "registerHighFreqAccelerometer must clear runtimeStage immediately after every successful registerSensorDataListener call and keep native optsAutoGyro fallback"
+      autoGyroPos > 0 &&
+        nativeGyroPos > autoGyroPos &&
+        regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), opts);"),
+      "registerHighFreqAccelerometer must try native optsAutoGyro first, then optsNativeGyro, then accel-only opts"
+    );
+    const batchFnMatch = ciqSrc.match(/function\s+onAccelBatch\s*\([\s\S]*?\n\s{4}\}/);
+    assert.ok(batchFnMatch, "onAccelBatch must exist");
+    const batchBody = batchFnMatch[0];
+    assert.ok(
+      batchBody.indexOf("mApp.clearRuntimeStage();") > batchBody.indexOf("processInertialSample25Hz("),
+      "onAccelBatch must clear runtimeStage only AFTER the IMU batch loop completes so post-INICIO crashes self-heal"
     );
     assert.ok(
       ciqSrc.includes("mPollInFlightMs") &&

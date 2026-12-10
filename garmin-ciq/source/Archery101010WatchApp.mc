@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.208";
+    hidden const BOOT_GUARD_VER = "2.209";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -747,6 +747,18 @@ class Archery101010WatchView extends WatchUi.View {
                 }
                 if (maxGyroHz >= 10) {
                     mApp.runtimeStage("P_GYRO");
+                    // Tier 1 (proven on CIQ 5.x / FR965): let firmware pick native hardware gyro rate matching 25Hz accel
+                    try {
+                        var optsAutoGyro = {
+                            :period => 1,
+                            :accelerometer => { :enabled => true, :sampleRate => sampleHz },
+                            :gyroscope => { :enabled => true }
+                        };
+                        Sensor.registerSensorDataListener(method(:onAccelBatch), optsAutoGyro);
+                        mHighFreqAccelActive = true;
+                        mHasHardwareGyro = true;
+                        return;
+                    } catch (exGyroAuto) {}
                     var prefGHz = ((maxGyroHz % 25) == 0 && sampleHz == 25) ? 25 : (((maxGyroHz % 26) == 0) ? 26 : ((sampleHz <= maxGyroHz) ? sampleHz : maxGyroHz));
                     var rawGyroRates = [prefGHz, 25, 26, 52, 50, 20] as Lang.Array<Lang.Number>;
                     for (var gr = 0; gr < rawGyroRates.size(); gr++) {
@@ -762,24 +774,11 @@ class Archery101010WatchView extends WatchUi.View {
                                 :gyroscope => { :enabled => true, :sampleRate => gHz }
                             };
                             Sensor.registerSensorDataListener(method(:onAccelBatch), optsNativeGyro);
-                            mApp.clearRuntimeStage();
                             mHighFreqAccelActive = true;
                             mHasHardwareGyro = true;
                             return;
                         } catch (exGyro) {}
                     }
-                    try {
-                        var optsAutoGyro = {
-                            :period => 1,
-                            :accelerometer => { :enabled => true, :sampleRate => sampleHz },
-                            :gyroscope => { :enabled => true }
-                        };
-                        Sensor.registerSensorDataListener(method(:onAccelBatch), optsAutoGyro);
-                        mApp.clearRuntimeStage();
-                        mHighFreqAccelActive = true;
-                        mHasHardwareGyro = true;
-                        return;
-                    } catch (exGyroAuto) {}
                     mApp.clearRuntimeStage();
                 }
                 mHasHardwareGyro = false;
@@ -793,7 +792,6 @@ class Archery101010WatchView extends WatchUi.View {
                         :accelerometer => { :enabled => true, :sampleRate => accRates[ar] }
                     };
                     Sensor.registerSensorDataListener(method(:onAccelBatch), opts);
-                    mApp.clearRuntimeStage();
                     mHighFreqAccelActive = true;
                     mHasHardwareGyro = false;
                     return;
@@ -831,7 +829,6 @@ class Archery101010WatchView extends WatchUi.View {
                     :accelerometer => { :enabled => true, :sampleRate => sampleHz }
                 };
                 Sensor.registerSensorDataListener(method(:onAccelBatch), opts);
-                mApp.clearRuntimeStage();
                 mHighFreqAccelActive = true;
                 mHasHardwareGyro = false;
                 return;
@@ -1102,8 +1099,11 @@ class Archery101010WatchView extends WatchUi.View {
                 ? (now < mLastAnaSampleMs || (now - mLastAnaSampleMs) >= minCommitGapMs)
                 : (dtMs >= 32 || now < mLastAnaSampleMs || (now - mLastAnaSampleMs) >= minCommitGapMs);
             if (shouldCommit) {
-                ensureAnalysisBuffersAllocated();
                 var ring = mAnaRing;
+                if (ring == null) {
+                    ensureAnalysisBuffersAllocated();
+                    ring = mAnaRing;
+                }
                 if (ring != null && ring[0] != null && ring[1] != null && ring[2] != null && ring[3] != null && ring[4] != null && mBoxCnt > 0) {
                     var writeMs = now;
                     if (mLastAnaSampleMs > 0 && writeMs <= mLastAnaSampleMs && (mLastAnaSampleMs - writeMs) < 500) {
@@ -1177,7 +1177,7 @@ class Archery101010WatchView extends WatchUi.View {
             if (n <= 0) {
                 return;
             }
-            mApp.clearRuntimeStage();
+            ensureAnalysisBuffersAllocated();
             var dtMs = (n > 1) ? (1000 / n) : 40;
             var wallTimer = System.getTimer();
             var batchSpanMs = n * dtMs;
@@ -1196,16 +1196,21 @@ class Archery101010WatchView extends WatchUi.View {
             var nGx = (gxs != null) ? gxs.size() : 0;
             var nGy = (gys != null) ? gys.size() : 0;
             var nGz = (gzs != null) ? gzs.size() : 0;
+            var imuF = mImuFloats;
             for (var i = 0; i < n; i++) {
                 if (xs[i] == null || ys[i] == null || zs[i] == null) {
                     continue;
                 }
                 var sampleMs = batchStartMs + (i * dtMs);
-                mImuFloats[10] = $.boxcarGyroRad(gxs, i, n, nGx);
-                var gyRad = $.boxcarGyroRad(gys, i, n, nGy);
-                var gzRad = $.boxcarGyroRad(gzs, i, n, nGz);
+                var ixGx = (nGx > 0) ? ((i * nGx) / n) : -1;
+                var ixGy = (nGy > 0) ? ((i * nGy) / n) : -1;
+                var ixGz = (nGz > 0) ? ((i * nGz) / n) : -1;
+                imuF[10] = (ixGx >= 0 && ixGx < nGx && gxs[ixGx] != null) ? (gxs[ixGx].toFloat() * 0.0174533) : 0.0;
+                var gyRad = (ixGy >= 0 && ixGy < nGy && gys[ixGy] != null) ? (gys[ixGy].toFloat() * 0.0174533) : 0.0;
+                var gzRad = (ixGz >= 0 && ixGz < nGz && gzs[ixGz] != null) ? (gzs[ixGz].toFloat() * 0.0174533) : 0.0;
                 processInertialSample25Hz(-xs[i].toFloat(), -ys[i].toFloat(), -zs[i].toFloat(), gyRad, gzRad, dtMs, sampleMs);
             }
+            mApp.clearRuntimeStage();
         } catch (exBatch) {}
     }
 
@@ -1346,10 +1351,11 @@ class Archery101010WatchView extends WatchUi.View {
             } catch (ex) {}
         }
         if (analysisMode && manualAnalysisRecording) {
-            if ((now - manualAnalysisStartTimerMs) >= 30000) {
+            var recElapsedMs = now - manualAnalysisStartTimerMs;
+            if (recElapsedMs >= 30000) {
                 stopManualAnalysis(true);
-            } else {
-                WatchUi.requestUpdate();
+            } else if ((recElapsedMs % 1000) < 220) {
+                requestUpdateIfActive();
             }
         }
         if (inBoot) {
@@ -3669,7 +3675,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.208";
+const APP_VER_LABEL = "v2.209";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 
