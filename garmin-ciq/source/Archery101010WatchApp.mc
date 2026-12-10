@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.211";
+    hidden const BOOT_GUARD_VER = "2.212";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -1755,6 +1755,7 @@ class Archery101010WatchView extends WatchUi.View {
         if (!notifyPhone && phoneStartTs > 0l && phoneStartTs == mLastConsumedStartTs) {
             return;
         }
+        mApp.runtimeStage("A_BUF");
         ensureAnalysisBuffersAllocated();
         manualAnalysisRecording = true;
         mAutoPendingMs = 0;
@@ -1768,8 +1769,10 @@ class Archery101010WatchView extends WatchUi.View {
         mLastLocalActionMs = nowT;
         markUserActivity(true);
         if (notifyPhone) {
+            mApp.runtimeStage("A_CMD");
             enqueueWatchCommand("ANALYSIS_MANUAL_START", "", 0);
         }
+        mApp.clearRuntimeStage();
         syncHighFreqAccelerometer();
         safeVibrate($.vibe1(75, 70));
         requestUpdateIfActive();
@@ -1928,6 +1931,7 @@ class Archery101010WatchView extends WatchUi.View {
         isAutoShot as Lang.Boolean
     ) as Void {
         try {
+            mApp.runtimeStage("A_FIN");
             var ring = mAnaRing;
             if (ring == null || ring[0] == null || ring[1] == null || ring[2] == null || ring[3] == null) {
                 if (notifyPhoneStopFallback) {
@@ -2040,8 +2044,10 @@ class Archery101010WatchView extends WatchUi.View {
                 rPair,
                 [(refVec[3] > 0.5) ? 1 : 0, estHz, effCount] as Lang.Array<Lang.Number>
             );
+            mApp.clearRuntimeStage();
             syncHighFreqAccelerometer();
         } catch (exFin) {
+            mApp.clearRuntimeStage();
             syncHighFreqAccelerometer();
             WatchUi.requestUpdate();
         }
@@ -2920,7 +2926,11 @@ class Archery101010WatchView extends WatchUi.View {
 
             // Clock-skew-immune Cloud Calibration & INICIO -> FINAL Window (with late-window recovery)
             if (fsCalJson.length() > 0) {
+                mApp.runtimeStage("A_POLL");
                 applyCalibrationJsonString(fsCalJson, nowTimer, 450, fsUpdatedAt);
+                if (!mHighFreqAccelActive) {
+                    mApp.clearRuntimeStage();
+                }
             }
 
             syncHighFreqAccelerometer();
@@ -2998,7 +3008,7 @@ class Archery101010WatchView extends WatchUi.View {
         if (diag.length() > 0) {
             var dw = dc.getWidth();
             var dh = dc.getHeight();
-            $.drawCentered(dc, dw / 2, dh - (dh / 9), Graphics.FONT_XTINY, 0x94A3B8, "SAFE " + diag);
+            $.drawCentered(dc, dw / 2, dh - (dh / 6), Graphics.FONT_XTINY, 0xFFE500, "ERR:" + diag);
         }
     }
 
@@ -3675,7 +3685,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.211";
+const APP_VER_LABEL = "v2.212";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 

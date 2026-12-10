@@ -304,11 +304,9 @@ export default function AnalysisView({
     ((watchConnStatus.lastPongAt > 0 && nowConnMs - watchConnStatus.lastPongAt <= 90 * 1000) ||
       (watchConnStatus.lastMessageAt > 0 &&
         nowConnMs - watchConnStatus.lastMessageAt <= 90 * 1000));
+  // Require an active native watch-app pong/message (not merely a paired Wear OS device sitting idle in Bluetooth)
   const hasNativeWatchConnected =
-    watchConnStatus.bridgeReady &&
-    ((watchConnStatus.connectedNodesCount > 0 &&
-      (watchConnStatus.watchAppInstalledCount ?? 0) > 0) ||
-      hasRecentNativePong);
+    watchConnStatus.bridgeReady && hasRecentNativePong;
   const hasCloudWatchConnected =
     cloudStatus.watchLinked &&
     cloudStatus.lastWatchSeenAt > 0 &&
