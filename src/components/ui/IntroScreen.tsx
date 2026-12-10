@@ -4,8 +4,6 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion } from "framer-motion";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 
-const INTRO_SEEN_STORAGE_KEY = "archery101010_intro_seen_v1";
-
 interface IntroScreenProps {
   onComplete: () => void;
 }
@@ -23,19 +21,10 @@ export default function IntroScreen({ onComplete }: IntroScreenProps) {
     "es";
   const isSpanish = activeLang.trim().toLowerCase().startsWith("es");
 
-  const markIntroSeen = useCallback(() => {
-    try {
-      if (typeof window !== "undefined") {
-        localStorage.setItem(INTRO_SEEN_STORAGE_KEY, "1");
-      }
-    } catch {}
-  }, []);
-
   const finishIntro = useCallback(
     (fadeMs: number) => {
       if (completedRef.current) return;
       completedRef.current = true;
-      markIntroSeen();
       if (exitTimerRef.current) {
         clearTimeout(exitTimerRef.current);
         exitTimerRef.current = null;
@@ -46,24 +35,14 @@ export default function IntroScreen({ onComplete }: IntroScreenProps) {
         onComplete();
       }, fadeMs);
     },
-    [markIntroSeen, onComplete]
+    [onComplete]
   );
 
   useEffect(() => {
-    let alreadySeen = false;
-    try {
-      if (typeof window !== "undefined") {
-        alreadySeen = localStorage.getItem(INTRO_SEEN_STORAGE_KEY) === "1";
-      }
-    } catch {}
-
-    // Returning launches finish quickly (~900ms); first launch shows full branding animation
-    const displayDurationMs = alreadySeen ? 600 : 6000;
-    const fadeDurationMs = alreadySeen ? 300 : 700;
-
+    // Show the branding animation for 5 seconds (1s shorter than the original 6s), then trigger exit transition
     exitTimerRef.current = setTimeout(() => {
-      finishIntro(fadeDurationMs);
-    }, displayDurationMs);
+      finishIntro(700);
+    }, 5000);
 
     return () => {
       if (exitTimerRef.current) {
@@ -78,32 +57,19 @@ export default function IntroScreen({ onComplete }: IntroScreenProps) {
   }, [finishIntro]);
 
   const handleSkip = useCallback(() => {
-    finishIntro(250);
+    finishIntro(400);
   }, [finishIntro]);
 
   return (
     <div
-      onClick={handleSkip}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          handleSkip();
-        }
-      }}
-      role="button"
-      tabIndex={0}
-      aria-label={isSpanish ? "Tocar para saltar introducción" : "Tap anywhere to skip intro"}
-      className={`absolute inset-0 z-[60] bg-black flex flex-col items-center justify-between py-16 px-0 overflow-hidden transition-opacity duration-500 cursor-pointer ${
+      className={`absolute inset-0 z-[60] bg-black flex flex-col items-center justify-between py-16 px-0 overflow-hidden transition-opacity duration-700 ${
         isExiting ? "opacity-0 pointer-events-none" : "opacity-100"
       }`}
     >
       {/* Skip Button */}
       <button
         type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          handleSkip();
-        }}
+        onClick={handleSkip}
         aria-label={isSpanish ? "Saltar introducción" : "Skip intro"}
         className="intro-skip-btn absolute top-6 end-6 z-[70] px-3.5 py-1.5 rounded-full border border-white/10 bg-white/5 hover:bg-white/10 hover:border-white/20 active:scale-95 text-[10.5px] font-black uppercase tracking-widest text-white hover:text-white transition-all cursor-pointer"
       >

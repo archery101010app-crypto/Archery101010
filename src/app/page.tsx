@@ -144,8 +144,7 @@ export default function Home() {
           search.includes("skipIntro=1") ||
           search.includes("v=") ||
           search.includes("ota=") ||
-          sessionStorage.getItem("archery_intro_shown") === "1" ||
-          localStorage.getItem("archery101010_intro_seen_v1") === "1"
+          sessionStorage.getItem("archery_intro_shown") === "1"
         ) {
           return false;
         }
@@ -1486,7 +1485,6 @@ export default function Home() {
         onComplete={() => {
           try {
             sessionStorage.setItem("archery_intro_shown", "1");
-            localStorage.setItem("archery101010_intro_seen_v1", "1");
           } catch {}
           setShowIntro(false);
         }}
