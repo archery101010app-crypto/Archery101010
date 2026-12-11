@@ -2807,4 +2807,43 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       "biometricsEngine.ts must automatically rebind watch_sessions/{token}.watchDeviceId when an active native Bluetooth watch connects with a new watchDeviceId"
     );
   });
+
+  it("never displays or replays phantom heart rate BPM in Sesión or Análisis when watch is powered off", () => {
+    const bioSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/scoring/biometricsEngine.ts"),
+      "utf8"
+    );
+    const bleSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/scoring/bleHeartRateService.ts"),
+      "utf8"
+    );
+    const scoringSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/scoring/ScoringView.tsx"),
+      "utf8"
+    );
+    const analysisSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/analysis/AnalysisView.tsx"),
+      "utf8"
+    );
+
+    assert.ok(
+      bioSrc.includes("const hrPatch = isFreshCloudWatchHr") &&
+        bioSrc.includes("_isHistoricalReplay: !isLiveWatchEvent"),
+      "biometricsEngine.ts must never emit stale watchAvgHeartRateBpm or replay old heartRateBpm commands when watchHeartbeatAt is stale"
+    );
+    assert.ok(
+      bleSrc.includes("Math.abs(now - explicitSampleTs) > WEAR_HR_LIVE_WINDOW_MS") &&
+        bleSrc.includes("lastAcceptedWearSampleTs"),
+      "bleHeartRateService.ts must enforce sampleTs freshness and deduplicate cached native Wear HR reads"
+    );
+    assert.ok(
+      !scoringSrc.includes('nodeId: "watch:telemetry"') &&
+        !scoringSrc.includes("? `${avgHeartRateBpm} BPM`"),
+      "ScoringView.tsx must never inject synthetic wear HR or display static avgHeartRateBpm on the live PULSO tile when watch/sensor is off"
+    );
+    assert.ok(
+      analysisSrc.includes("const liveBpmDisplay = liveStreamBpm;"),
+      "AnalysisView.tsx must never animate saved draft shot BPM on the live ECG pulse module when no sensor or watch is actively connected"
+    );
+  });
 });

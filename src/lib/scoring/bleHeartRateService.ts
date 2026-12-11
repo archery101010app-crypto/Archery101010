@@ -259,8 +259,9 @@ let staleSampleWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
 let lastNativeScanStartedAt = 0;
 
 // ── Watch-app pulse channel (ARCHERY 101010 watch app → phone via Wearable Data Layer or 6-Digit Cloud) ──
-const WEAR_HR_LIVE_WINDOW_MS = 35_000;
+const WEAR_HR_LIVE_WINDOW_MS = 20_000;
 let wearHrLastAt = 0;
+let lastAcceptedWearSampleTs = 0;
 let wearHrMuted = false;
 let lastWatchHrRequestAtMs = 0;
 let wearHrTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -348,13 +349,28 @@ function applyWearPayload(payload: any): void {
   const bpm = Number(payload.bpm);
   if (bleLive || !isValidHeartRateBpm(bpm)) return;
 
+  const now = Date.now();
+  const explicitSampleTs =
+    typeof payload.sampleTs === "number" && Number.isFinite(payload.sampleTs) && payload.sampleTs > 0
+      ? payload.sampleTs
+      : 0;
+  if (explicitSampleTs > 0 && Math.abs(now - explicitSampleTs) > WEAR_HR_LIVE_WINDOW_MS) {
+    return;
+  }
+  const effectiveSampleTs =
+    explicitSampleTs > 0 && explicitSampleTs <= now ? explicitSampleTs : now;
+  const isDuplicateCachedSample =
+    explicitSampleTs > 0 && explicitSampleTs === lastAcceptedWearSampleTs;
+  if (explicitSampleTs > 0) {
+    lastAcceptedWearSampleTs = explicitSampleTs;
+  }
+
   if (wearConnectFallbackTimer) {
     clearTimeout(wearConnectFallbackTimer);
     wearConnectFallbackTimer = null;
   }
-  const now = Date.now();
   const wasWearLive = isWearHrLive(now);
-  wearHrLastAt = now;
+  wearHrLastAt = effectiveSampleTs;
   if (!wasWearLive) {
     const bridge = getNativeBridge();
     if (bridge && statusState.state === "scanning") {
@@ -370,7 +386,7 @@ function applyWearPayload(payload: any): void {
   statusState.contactDetected = true;
   statusState.deviceId = `wear:${String(payload.nodeId || "watch")}`;
   if (wearName) statusState.deviceName = wearName;
-  if (sessionTracker.recordSample(bpm, true, now)) {
+  if (!isDuplicateCachedSample && sessionTracker.recordSample(bpm, true, effectiveSampleTs)) {
     sessionTracker.syncCompanionSummary(
       typeof payload.avgBpm === "number" ? payload.avgBpm : undefined,
       typeof payload.maxBpm === "number" ? payload.maxBpm : undefined

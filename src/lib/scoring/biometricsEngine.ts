@@ -792,17 +792,20 @@ export function shouldAcceptCloudWatchHeartRate(
       ? Math.round(data.lastWatchCmd.heartRateBpm)
       : 0;
   if (rawBpm < 30 || rawBpm > 245) return false;
-  if (heartbeatChangedLive) return true;
   const hb = Number(data.watchHeartbeatAt) || 0;
+  if (heartbeatChangedLive) {
+    return hb === 0 || Math.abs(nowMs - hb) <= 60_000;
+  }
   // Never fall back to phone-written `updatedAt` — only the watch's own fresh `watchHeartbeatAt` proves the watch is active
-  return hb > 0 && Math.abs(nowMs - hb) <= 45_000;
+  return hb > 0 && Math.abs(nowMs - hb) <= 25_000;
 }
 
 function emitCloudWatchHrToWearBridge(
   bpm: number,
   avgBpm: number,
   maxBpm: number,
-  watchSource: string | null
+  watchSource: string | null,
+  sampleTsMs: number = Date.now()
 ): void {
   if (typeof window === "undefined" || bpm < 30 || bpm > 245) return;
   const friendlyWatchName =
@@ -812,13 +815,14 @@ function emitCloudWatchHrToWearBridge(
       ? "Reloj Deportivo"
       : "Reloj Inteligente";
   const nodeId = `cloud:${watchSource || "watch"}`;
+  const effectiveTs = sampleTsMs > 0 ? sampleTsMs : Date.now();
   lastKnownCloudWatchHr = {
     bpm,
     avgBpm: avgBpm >= 30 && avgBpm <= 245 ? avgBpm : 0,
     maxBpm: maxBpm >= 30 && maxBpm <= 245 ? maxBpm : 0,
     deviceName: friendlyWatchName,
     nodeId,
-    at: Date.now()
+    at: effectiveTs
   };
   try {
     (window as any).__onNativeWearHrUpdate?.({
@@ -827,7 +831,8 @@ function emitCloudWatchHrToWearBridge(
       ...(lastKnownCloudWatchHr.maxBpm >= 30 ? { maxBpm: lastKnownCloudWatchHr.maxBpm } : {}),
       status: "ok",
       deviceName: friendlyWatchName,
-      nodeId
+      nodeId,
+      sampleTs: effectiveTs
     });
   } catch {}
 }
@@ -854,14 +859,15 @@ function fetchCloudWatchHrOnce(code: string, sessionToken?: string): void {
       const watchSource =
         typeof data.watchSource === "string" && data.watchSource ? data.watchSource : null;
       if (shouldAcceptCloudWatchHeartRate(data, nowMs, false)) {
-        emitCloudWatchHrToWearBridge(bpm, avg, max, watchSource);
+        const sampleTs = hb > 0 && hb <= nowMs ? hb : nowMs;
+        emitCloudWatchHrToWearBridge(bpm, avg, max, watchSource, sampleTs);
         notifyCloudPairingStatus({
           pairingCode: code,
           cloudConnected: true,
           cloudSyncError: "",
           watchLinked: true,
           watchSource: watchSource || "CLOUD_WATCH",
-          lastWatchSeenAt: hb > 0 && hb <= nowMs ? hb : nowMs
+          lastWatchSeenAt: sampleTs
         });
       }
     })
@@ -1118,7 +1124,7 @@ function startPhonePairingSnapshotListener(
         lastObservedWatchHeartbeatAt = watchHeartbeatAt;
       }
       const heartbeatRecent =
-        watchHeartbeatAt > 0 && Math.abs(now - watchHeartbeatAt) <= 5 * 60 * 1000;
+        watchHeartbeatAt > 0 && Math.abs(now - watchHeartbeatAt) <= 45_000;
 
       if (!cloudPairingStatusState.cloudConnected || cloudPairingStatusState.cloudSyncError) {
         notifyCloudPairingStatus({
@@ -1130,8 +1136,8 @@ function startPhonePairingSnapshotListener(
 
       if (wasInitialSnapshot) {
         isInitialSnapshot = false;
-        // Prevent replaying stale commands from older sessions on initial attach while preserving active-session
-        // ANALYSIS_SHOT / ANALYSIS_ZERO_VECTOR payloads up to 2h across cellular reconnects (deduped by AnalysisView)
+        // Measure command age strictly against the watch's own `watchHeartbeatAt` (never phone-written `updatedAt`),
+        // while preserving active-session ANALYSIS_SHOT / ANALYSIS_ZERO_VECTOR payloads up to 2h across reconnects.
         const rawInitCmd: any =
           typeof data.lastWatchCmd === "string"
             ? (() => {
@@ -1148,7 +1154,13 @@ function startPhonePairingSnapshotListener(
           typeof rawInitCmd === "object" &&
           (rawInitCmd.type === "ANALYSIS_SHOT" || rawInitCmd.type === "ANALYSIS_ZERO_VECTOR");
         const initialCmdMaxAgeMs = isActiveAnalysisCmd ? 2 * 60 * 60 * 1000 : 25000;
-        if (incomingCmdId && (docUpdatedAt === 0 || now - docUpdatedAt > initialCmdMaxAgeMs)) {
+        const cmdTimestampMs =
+          watchHeartbeatAt > 0
+            ? watchHeartbeatAt
+            : isActiveAnalysisCmd
+            ? docUpdatedAt
+            : 0;
+        if (incomingCmdId && (cmdTimestampMs === 0 || Math.abs(now - cmdTimestampMs) > initialCmdMaxAgeMs)) {
           seenCloudCmdIds.add(incomingCmdId);
         }
         if (typeof data.watchStepsCount === "number") {
@@ -1164,7 +1176,7 @@ function startPhonePairingSnapshotListener(
             cloudSyncError: "",
             watchLinked: true,
             watchSource,
-            lastWatchSeenAt: now
+            lastWatchSeenAt: watchHeartbeatAt <= now ? watchHeartbeatAt : now
           });
         }
       }
@@ -1184,23 +1196,31 @@ function startPhonePairingSnapshotListener(
             parsedCmd = null;
           }
         }
+        const isLiveWatchEvent = !wasInitialSnapshot || heartbeatRecent;
         if (parsedCmd && typeof parsedCmd === "object" && parsedCmd.type) {
+          const sanitizedCmd =
+            !isLiveWatchEvent && parsedCmd.type !== "ANALYSIS_SHOT"
+              ? { ...parsedCmd, heartRateBpm: undefined }
+              : parsedCmd;
           dispatchWatchCommandInternal({
-            ...parsedCmd,
+            ...sanitizedCmd,
             source: parsedCmd.source || watchSource || "CLOUD_WATCH",
             _transport: "CLOUD",
+            _isHistoricalReplay: !isLiveWatchEvent,
             cmdId: incomingCmdId,
             _cmdId: incomingCmdId
           });
         }
 
-        notifyCloudPairingStatus({
-          pairingCode: code,
-          cloudConnected: true,
-          watchLinked: true,
-          watchSource: watchSource || "CLOUD_WATCH",
-          lastWatchSeenAt: now
-        });
+        if (isLiveWatchEvent) {
+          notifyCloudPairingStatus({
+            pairingCode: code,
+            cloudConnected: true,
+            watchLinked: true,
+            watchSource: watchSource || "CLOUD_WATCH",
+            lastWatchSeenAt: now
+          });
+        }
       }
 
       const docSessionId = typeof data.sessionId === "string" ? data.sessionId : "";
@@ -1234,32 +1254,33 @@ function startPhonePairingSnapshotListener(
           ? Math.max(0, Math.round(data.watchMaxHeartRateBpm))
           : 0;
 
-      let incomingAvgHr = 0;
-      if (rawWatchAvgHr >= 30 && rawWatchAvgHr <= 250) {
-        incomingAvgHr = rawWatchAvgHr;
-      } else if (data.sessionActive !== false && incomingHrBpm >= 30 && incomingHrBpm <= 250) {
-        const sampleKey = `${watchHeartbeatAt}|${incomingCmdId}|${incomingHrBpm}`;
-        if (sampleKey !== lastWatchHrSampleKey) {
-          lastWatchHrSampleKey = sampleKey;
-          watchHrSum += incomingHrBpm;
-          watchHrCount += 1;
-        }
-        incomingAvgHr = watchHrCount > 0 ? Math.round(watchHrSum / watchHrCount) : 0;
-      }
-      const incomingMaxHr = Math.max(
-        rawWatchMaxHr >= 30 && rawWatchMaxHr <= 250 ? rawWatchMaxHr : 0,
-        incomingHrBpm >= 30 && incomingHrBpm <= 250 ? incomingHrBpm : 0,
-        incomingAvgHr
-      );
-
       const isFreshCloudWatchHr = shouldAcceptCloudWatchHeartRate(
         data,
         now,
         heartbeatChangedLive
       );
 
+      let incomingAvgHr = 0;
+      let incomingMaxHr = 0;
       if (isFreshCloudWatchHr) {
-        emitCloudWatchHrToWearBridge(incomingHrBpm, incomingAvgHr, incomingMaxHr, watchSource);
+        if (rawWatchAvgHr >= 30 && rawWatchAvgHr <= 250) {
+          incomingAvgHr = rawWatchAvgHr;
+        } else if (data.sessionActive !== false && incomingHrBpm >= 30 && incomingHrBpm <= 250) {
+          const sampleKey = `${watchHeartbeatAt}|${incomingCmdId}|${incomingHrBpm}`;
+          if (sampleKey !== lastWatchHrSampleKey) {
+            lastWatchHrSampleKey = sampleKey;
+            watchHrSum += incomingHrBpm;
+            watchHrCount += 1;
+          }
+          incomingAvgHr = watchHrCount > 0 ? Math.round(watchHrSum / watchHrCount) : 0;
+        }
+        incomingMaxHr = Math.max(
+          rawWatchMaxHr >= 30 && rawWatchMaxHr <= 250 ? rawWatchMaxHr : 0,
+          incomingHrBpm >= 30 && incomingHrBpm <= 250 ? incomingHrBpm : 0,
+          incomingAvgHr
+        );
+        const sampleTs = watchHeartbeatAt > 0 && watchHeartbeatAt <= now ? watchHeartbeatAt : now;
+        emitCloudWatchHrToWearBridge(incomingHrBpm, incomingAvgHr, incomingMaxHr, watchSource, sampleTs);
       }
 
       if (incomingSteps === 0 && incomingDistM === 0 && data.sessionActive === false) {
@@ -1295,40 +1316,38 @@ function startPhonePairingSnapshotListener(
         lastWatchHrSampleKey = "";
         activeWatchHrSessionId = "";
       } else if (
-        (incomingSteps > lastCloudTelemetrySteps && incomingSteps > 0) ||
-        (incomingDistM > lastCloudTelemetryDistM && incomingDistM > 0) ||
-        (isFreshCloudWatchHr && (heartbeatChangedLive || incomingHrBpm !== lastCloudTelemetryLiveHr)) ||
-        (incomingAvgHr >= 30 &&
-          incomingAvgHr <= 250 &&
-          (incomingAvgHr !== lastCloudTelemetryAvgHr || incomingMaxHr > lastCloudTelemetryMaxHr))
+        ((heartbeatChangedLive || heartbeatRecent) &&
+          ((incomingSteps > lastCloudTelemetrySteps && incomingSteps > 0) ||
+            (incomingDistM > lastCloudTelemetryDistM && incomingDistM > 0))) ||
+        (isFreshCloudWatchHr &&
+          (heartbeatChangedLive ||
+            incomingHrBpm !== lastCloudTelemetryLiveHr ||
+            (incomingAvgHr >= 30 &&
+              (incomingAvgHr !== lastCloudTelemetryAvgHr || incomingMaxHr > lastCloudTelemetryMaxHr))))
       ) {
         if (incomingSteps > lastCloudTelemetrySteps) lastCloudTelemetrySteps = incomingSteps;
         if (incomingDistM > lastCloudTelemetryDistM) lastCloudTelemetryDistM = incomingDistM;
-        if (isFreshCloudWatchHr) lastCloudTelemetryLiveHr = incomingHrBpm;
-        if (incomingAvgHr >= 30 && incomingAvgHr <= 250) {
-          lastCloudTelemetryAvgHr = incomingAvgHr;
+        if (isFreshCloudWatchHr) {
+          lastCloudTelemetryLiveHr = incomingHrBpm;
+          if (incomingAvgHr >= 30 && incomingAvgHr <= 250) {
+            lastCloudTelemetryAvgHr = incomingAvgHr;
+          }
+          if (incomingMaxHr >= 30 && incomingMaxHr <= 250 && incomingMaxHr > lastCloudTelemetryMaxHr) {
+            lastCloudTelemetryMaxHr = incomingMaxHr;
+          }
         }
-        if (incomingMaxHr >= 30 && incomingMaxHr <= 250 && incomingMaxHr > lastCloudTelemetryMaxHr) {
-          lastCloudTelemetryMaxHr = incomingMaxHr;
-        }
-        const effectiveAvgHr =
-          lastCloudTelemetryAvgHr >= 30
+        const effectiveAvgHr = isFreshCloudWatchHr
+          ? lastCloudTelemetryAvgHr >= 30
             ? lastCloudTelemetryAvgHr
-            : isFreshCloudWatchHr
-            ? incomingHrBpm
-            : 0;
-        const hrPatch =
-          effectiveAvgHr >= 30 || isFreshCloudWatchHr
-            ? {
-                heartRateBpm: isFreshCloudWatchHr ? incomingHrBpm : effectiveAvgHr,
-                avgHeartRateBpm: effectiveAvgHr,
-                maxHeartRateBpm: Math.max(
-                  effectiveAvgHr,
-                  lastCloudTelemetryMaxHr,
-                  isFreshCloudWatchHr ? incomingHrBpm : 0
-                )
-              }
-            : {};
+            : incomingHrBpm
+          : 0;
+        const hrPatch = isFreshCloudWatchHr
+          ? {
+              heartRateBpm: incomingHrBpm,
+              avgHeartRateBpm: effectiveAvgHr,
+              maxHeartRateBpm: Math.max(effectiveAvgHr, lastCloudTelemetryMaxHr, incomingHrBpm)
+            }
+          : {};
         dispatchWatchCommandInternal({
           type: "SYNC_TELEMETRY_FROM_WATCH",
           _transport: "CLOUD",
@@ -1341,13 +1360,15 @@ function startPhonePairingSnapshotListener(
             ...hrPatch
           }
         });
-        notifyCloudPairingStatus({
-          pairingCode: code,
-          cloudConnected: true,
-          watchLinked: true,
-          watchSource: watchSource || "CLOUD_WATCH",
-          lastWatchSeenAt: now
-        });
+        if (heartbeatChangedLive || heartbeatRecent) {
+          notifyCloudPairingStatus({
+            pairingCode: code,
+            cloudConnected: true,
+            watchLinked: true,
+            watchSource: watchSource || "CLOUD_WATCH",
+            lastWatchSeenAt: watchHeartbeatAt > 0 && watchHeartbeatAt <= now ? watchHeartbeatAt : now
+          });
+        }
       } else if (watchSource && (heartbeatChangedLive || heartbeatRecent)) {
         notifyCloudPairingStatus({
           pairingCode: code,

@@ -294,25 +294,25 @@ export default function AnalysisView({
   const [connClockMs, setConnClockMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    const id = window.setInterval(() => setConnClockMs(Date.now()), 10_000);
+    const id = window.setInterval(() => setConnClockMs(Date.now()), 5_000);
     return () => window.clearInterval(id);
   }, []);
 
   const nowConnMs = connClockMs;
   const hasRecentNativePong =
     watchConnStatus.bridgeReady &&
-    ((watchConnStatus.lastPongAt > 0 && nowConnMs - watchConnStatus.lastPongAt <= 90 * 1000) ||
+    ((watchConnStatus.lastPongAt > 0 && nowConnMs - watchConnStatus.lastPongAt <= 45 * 1000) ||
       (watchConnStatus.lastMessageAt > 0 &&
-        nowConnMs - watchConnStatus.lastMessageAt <= 90 * 1000));
+        nowConnMs - watchConnStatus.lastMessageAt <= 45 * 1000));
   // Require an active native watch-app pong/message (not merely a paired Wear OS device sitting idle in Bluetooth)
   const hasNativeWatchConnected =
     watchConnStatus.bridgeReady && hasRecentNativePong;
   const hasCloudWatchConnected =
     cloudStatus.watchLinked &&
     cloudStatus.lastWatchSeenAt > 0 &&
-    nowConnMs - cloudStatus.lastWatchSeenAt <= 90 * 1000;
+    nowConnMs - cloudStatus.lastWatchSeenAt <= 45 * 1000;
   const hasDirectWatchTraffic =
-    lastDirectWatchMsgAt > 0 && nowConnMs - lastDirectWatchMsgAt <= 90 * 1000;
+    lastDirectWatchMsgAt > 0 && nowConnMs - lastDirectWatchMsgAt <= 45 * 1000;
   const isWatchConnected =
     hasNativeWatchConnected || hasCloudWatchConnected || hasDirectWatchTraffic;
 
@@ -370,8 +370,7 @@ export default function AnalysisView({
             shotsRef.current = restoredShots;
             setShots(restoredShots);
             setSelectedShotIdx(restoredShots.length - 1);
-            const sum = computeAnalysisSessionSummary(restoredShots);
-            resetBleHeartRateSessionStats(sum.avgHeartRateBpm || 0, sum.maxHeartRateBpm || 0);
+            resetBleHeartRateSessionStats(0, 0);
             return;
           }
         }
@@ -586,7 +585,7 @@ export default function AnalysisView({
     const liveHr =
       curBle.state === "connected" && curBle.currentBpm >= 30
         ? curBle.currentBpm
-        : summary.avgHeartRateBpm;
+        : 0;
     return {
       sessionId: sessionIdRef.current,
       sessionActive: true,
@@ -743,7 +742,12 @@ export default function AnalysisView({
           // Ignore same-tab BroadcastChannel echo of commands sent by AnalysisView itself
           return;
         }
-        setLastDirectWatchMsgAt(Date.now());
+        const isHistoricalReplay = Boolean((msg as any)._isHistoricalReplay);
+        if (!isHistoricalReplay) {
+          const nowMsgMs = Date.now();
+          setLastDirectWatchMsgAt(nowMsgMs);
+          setConnClockMs(nowMsgMs);
+        }
 
         const incomingHr =
           "heartRateBpm" in msg && typeof msg.heartRateBpm === "number"
@@ -751,7 +755,7 @@ export default function AnalysisView({
             : typeof (msg as any).payload?.heartRateBpm === "number"
             ? (msg as any).payload.heartRateBpm
             : null;
-        if (incomingHr !== null && incomingHr >= 30 && incomingHr <= 245) {
+        if (!isHistoricalReplay && incomingHr !== null && incomingHr >= 30 && incomingHr <= 245) {
           setWatchLiveHr({ bpm: Math.round(incomingHr), at: Date.now() });
         } else if (incomingHr !== null && incomingHr <= 0 && "type" in msg && String(msg.type) === "HEART_RATE") {
           setWatchLiveHr({ bpm: 0, at: 0 });
@@ -1083,29 +1087,32 @@ export default function AnalysisView({
   const safeShotIdx = Math.min(selectedShotIdx, Math.max(0, shots.length - 1));
   const activeShot = shots[safeShotIdx] || null;
   const displayedShot = isManualRecording || hidePrevShotForNext ? null : activeShot;
-  const isViewingLatestShot = shots.length === 0 || safeShotIdx === shots.length - 1;
   const freshWatchBpm =
-    isWatchConnected && watchLiveHr.bpm >= 30 && nowConnMs - watchLiveHr.at <= 35_000
+    isWatchConnected && watchLiveHr.bpm >= 30 && nowConnMs - watchLiveHr.at <= 20_000
       ? watchLiveHr.bpm
       : 0;
   const hasLiveBleHr = bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30;
   const liveStreamBpm = hasLiveBleHr ? bleHrStatus.currentBpm : freshWatchBpm;
-  const liveBpmDisplay = isViewingLatestShot
-    ? liveStreamBpm || activeShot?.heartRateBpm || 0
-    : activeShot?.heartRateBpm || liveStreamBpm || 0;
+  // Live pulse monitor & red ECG graph must ONLY reflect real-time active pulse (never animate saved draft BPM while watch/sensor is off)
+  const liveBpmDisplay = liveStreamBpm;
 
   const sessionSummary = useMemo(() => computeAnalysisSessionSummary(shots), [shots]);
   const sessionAvgBpm =
-    hasLiveBleHr && bleHrStatus.avgHeartRateBpm && bleHrStatus.avgHeartRateBpm >= 30
-      ? bleHrStatus.avgHeartRateBpm
-      : sessionSummary.avgHeartRateBpm || 0;
-  const sessionMaxBpm = Math.max(
-    hasLiveBleHr && bleHrStatus.maxHeartRateBpm && bleHrStatus.maxHeartRateBpm >= 30
-      ? bleHrStatus.maxHeartRateBpm
-      : 0,
-    sessionSummary.maxHeartRateBpm || 0,
-    liveBpmDisplay >= 30 ? liveBpmDisplay : 0
-  );
+    liveStreamBpm >= 30
+      ? hasLiveBleHr && bleHrStatus.avgHeartRateBpm && bleHrStatus.avgHeartRateBpm >= 30
+        ? bleHrStatus.avgHeartRateBpm
+        : sessionSummary.avgHeartRateBpm || liveStreamBpm
+      : 0;
+  const sessionMaxBpm =
+    liveStreamBpm >= 30
+      ? Math.max(
+          hasLiveBleHr && bleHrStatus.maxHeartRateBpm && bleHrStatus.maxHeartRateBpm >= 30
+            ? bleHrStatus.maxHeartRateBpm
+            : 0,
+          sessionSummary.maxHeartRateBpm || 0,
+          liveStreamBpm
+        )
+      : 0;
 
   const prepPct = activeShot
     ? Math.round(

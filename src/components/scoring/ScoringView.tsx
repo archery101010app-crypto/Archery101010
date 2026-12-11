@@ -316,6 +316,11 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   const bleHrStatusRef = useRef<BleHeartRateStatus>(bleHrStatus);
   bleHrStatusRef.current = bleHrStatus;
   const [watchLiveHr, setWatchLiveHr] = useState<{ bpm: number; at: number }>({ bpm: 0, at: 0 });
+  const [hrClockMs, setHrClockMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setHrClockMs(Date.now()), 5_000);
+    return () => window.clearInterval(id);
+  }, []);
   const bleTrackerRef = useRef<BleHeartRateSessionTracker>(new BleHeartRateSessionTracker());
   const lastBleSampleAtRef = useRef<number>(0);
   const lastWatchArrowSeqRef = useRef<number>(0);
@@ -370,7 +375,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       hrSumRef.current = seedAvg * seedWeight;
       hrSamplesCountRef.current = seedWeight;
     }
-    resetBleHeartRateSessionStats(seedAvg, seedMax, seedWeight);
+    resetBleHeartRateSessionStats(0, 0);
     bleTrackerRef.current.resetSessionStats(0, 0);
     tryAutoReconnectBleHeartRate();
 
@@ -825,14 +830,12 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
         : Math.max(totalShotArrows, watchPhysicalArrows);
     const hrSnap = latestHrForWatchRef.current;
     const freshWatchBpm =
-      hrSnap.watchBpm >= 30 && Date.now() - hrSnap.watchAt <= 35_000 ? hrSnap.watchBpm : 0;
+      hrSnap.watchBpm >= 30 && hrClockMs - hrSnap.watchAt <= 20_000 ? hrSnap.watchBpm : 0;
     const effectiveLiveBpm =
       hrSnap.bleState === "connected" && hrSnap.bleBpm >= 30
         ? hrSnap.bleBpm
         : freshWatchBpm >= 30
         ? freshWatchBpm
-        : hrSnap.avgBpm >= 30
-        ? hrSnap.avgBpm
         : 0;
     return {
       sessionId: activeSessionIdRef.current,
@@ -2426,45 +2429,35 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       const rawHr = Number(msg.payload?.heartRateBpm ?? msg.heartRateBpm) || 0;
       const rawAvgHr = Number(msg.payload?.avgHeartRateBpm ?? msg.avgHeartRateBpm) || 0;
       const rawMaxHr = Number(msg.payload?.maxHeartRateBpm ?? msg.maxHeartRateBpm) || 0;
-      if (rawHr >= 30 && rawHr <= 245) {
-        setWatchLiveHr({ bpm: Math.round(rawHr), at: Date.now() });
-        if (bleHrStatusRef.current.state !== "connected") {
-          try {
-            (window as any).__onNativeWearHrUpdate?.({
-              bpm: Math.round(rawHr),
-              ...(rawAvgHr >= 30 && rawAvgHr <= 245 ? { avgBpm: Math.round(rawAvgHr) } : {}),
-              ...(rawMaxHr >= 30 && rawMaxHr <= 245 ? { maxBpm: Math.round(rawMaxHr) } : {}),
-              status: "ok",
-              deviceName: "Reloj Inteligente",
-              nodeId: "watch:telemetry"
-            });
-          } catch {}
-        }
-      }
+      if (rawHr >= 30 && rawHr <= 245 && !(msg as any)._isHistoricalReplay) {
+        const nowHrMs = Date.now();
+        setWatchLiveHr({ bpm: Math.round(rawHr), at: nowHrMs });
+        setHrClockMs(nowHrMs);
 
-      // Never overwrite dedicated BLE strap session stats when a BLE strap is connected
-      const bleSnap = bleTrackerRef.current.getSnapshot();
-      const hasDedicatedBleHr =
-        (bleHrStatusRef.current.state === "connected" && bleHrStatusRef.current.source === "ble") ||
-        (bleHrStatusRef.current.source === "ble" && bleSnap.samplesCount > 0);
-      if (!hasDedicatedBleHr) {
-        if (rawAvgHr >= 30 && rawAvgHr <= 250) {
-          avgHeartRateRef.current = Math.round(rawAvgHr);
-          setAvgHeartRateBpm(avgHeartRateRef.current);
-        } else if (rawHr >= 30 && rawHr <= 250) {
-          hrSumRef.current += rawHr;
-          hrSamplesCountRef.current += 1;
-          avgHeartRateRef.current = Math.round(hrSumRef.current / hrSamplesCountRef.current);
-          setAvgHeartRateBpm(avgHeartRateRef.current);
-        }
-        const candidateMax = Math.max(
-          rawMaxHr >= 30 && rawMaxHr <= 250 ? Math.round(rawMaxHr) : 0,
-          rawHr >= 30 && rawHr <= 250 ? Math.round(rawHr) : 0,
-          avgHeartRateRef.current
-        );
-        if (candidateMax >= 30 && candidateMax > maxHeartRateRef.current) {
-          maxHeartRateRef.current = candidateMax;
-          setMaxHeartRateBpm(candidateMax);
+        // Never overwrite dedicated BLE strap session stats when a BLE strap is connected
+        const bleSnap = bleTrackerRef.current.getSnapshot();
+        const hasDedicatedBleHr =
+          (bleHrStatusRef.current.state === "connected" && bleHrStatusRef.current.source === "ble") ||
+          (bleHrStatusRef.current.source === "ble" && bleSnap.samplesCount > 0);
+        if (!hasDedicatedBleHr) {
+          if (rawAvgHr >= 30 && rawAvgHr <= 250) {
+            avgHeartRateRef.current = Math.round(rawAvgHr);
+            setAvgHeartRateBpm(avgHeartRateRef.current);
+          } else {
+            hrSumRef.current += rawHr;
+            hrSamplesCountRef.current += 1;
+            avgHeartRateRef.current = Math.round(hrSumRef.current / hrSamplesCountRef.current);
+            setAvgHeartRateBpm(avgHeartRateRef.current);
+          }
+          const candidateMax = Math.max(
+            rawMaxHr >= 30 && rawMaxHr <= 250 ? Math.round(rawMaxHr) : 0,
+            Math.round(rawHr),
+            avgHeartRateRef.current
+          );
+          if (candidateMax >= 30 && candidateMax > maxHeartRateRef.current) {
+            maxHeartRateRef.current = candidateMax;
+            setMaxHeartRateBpm(candidateMax);
+          }
         }
       }
     } else if (msg.type === "TOGGLE_AUTO_DETECT") {
@@ -2733,10 +2726,8 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 (bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30) ||
-                (watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000)
+                (watchLiveHr.bpm >= 30 && hrClockMs - watchLiveHr.at <= 20_000)
                   ? "bg-[#00C853]"
-                  : avgHeartRateBpm >= 30
-                  ? "bg-[#FF1E1E]"
                   : "bg-[#6E7785]"
               }`}
             />
@@ -2745,10 +2736,8 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
           <span className="text-[14px] sm:text-[16.5px] font-black text-white tabular-nums leading-tight whitespace-nowrap">
             {bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30
               ? `${bleHrStatus.currentBpm} BPM`
-              : watchLiveHr.bpm >= 30 && Date.now() - watchLiveHr.at <= 35_000
+              : watchLiveHr.bpm >= 30 && hrClockMs - watchLiveHr.at <= 20_000
               ? `${watchLiveHr.bpm} BPM`
-              : avgHeartRateBpm >= 30
-              ? `${avgHeartRateBpm} BPM`
               : tx("Pulso BT", "BT HR")}
           </span>
         </button>

@@ -2475,8 +2475,10 @@ public class MainActivity extends BridgeActivity {
                                 String hrJson = dataMap.getString("hr_json", "");
                                 long sentAt = dataMap.getLong("sent_at", 0L);
                                 if (hrJson != null && !hrJson.isEmpty()
-                                        && (sentAt == 0L || Math.abs(System.currentTimeMillis() - sentAt) <= 35_000L)) {
-                                    handleIncomingWatchPayload("/archery101010/hr", hrJson, "");
+                                        && sentAt > 0L
+                                        && Math.abs(System.currentTimeMillis() - sentAt) <= 20_000L) {
+                                    String host = item.getUri().getHost() != null ? item.getUri().getHost() : "";
+                                    emitWearHeartRateToWebView(hrJson, host, sentAt);
                                 }
                             }
                         }
@@ -2493,8 +2495,9 @@ public class MainActivity extends BridgeActivity {
                             DataMap dataMap = DataMapItem.fromDataItem(item).getDataMap();
                             String hrJson = dataMap.getString("hr_json", "");
                             long sentAt = dataMap.getLong("sent_at", 0L);
-                            if (hrJson != null && !hrJson.isEmpty() && sentAt > 0L && Math.abs(nowMs - sentAt) <= 30_000L) {
-                                handleIncomingWatchPayload("/archery101010/hr", hrJson, "");
+                            if (hrJson != null && !hrJson.isEmpty() && sentAt > 0L && Math.abs(nowMs - sentAt) <= 20_000L) {
+                                String host = item.getUri().getHost() != null ? item.getUri().getHost() : "";
+                                emitWearHeartRateToWebView(hrJson, host, sentAt);
                             }
                         }
                     }
@@ -3837,6 +3840,15 @@ public class MainActivity extends BridgeActivity {
         bleBatteryPct = null;
         bleHrErrorCode = "";
         bleHrState = "disconnected";
+        lastWearHrJson = "";
+        lastWearHrReceivedMs = 0L;
+        try {
+            getSharedPreferences(WATCH_BRIDGE_PREFS, MODE_PRIVATE)
+                .edit()
+                .remove("lastWearHrJson")
+                .remove("lastWearHrReceivedMs")
+                .apply();
+        } catch (Exception ignored) {}
         if (forgetSaved) {
             bleHrDeviceId = "";
             bleHrDeviceName = "";
@@ -3851,7 +3863,16 @@ public class MainActivity extends BridgeActivity {
     private volatile long lastWearHrReceivedMs = 0L;
 
     private void emitWearHeartRateToWebView(final String payload, final String sourceNodeId) {
+        emitWearHeartRateToWebView(payload, sourceNodeId, System.currentTimeMillis());
+    }
+
+    private void emitWearHeartRateToWebView(final String payload, final String sourceNodeId, final long sampleSentAtMs) {
         try {
+            long recvNow = System.currentTimeMillis();
+            long effectiveTs = (sampleSentAtMs > 0L && sampleSentAtMs <= recvNow + 5_000L) ? sampleSentAtMs : recvNow;
+            if (recvNow - effectiveTs > 20_000L) {
+                return;
+            }
             JSONObject in = new JSONObject(payload);
             JSONObject out = new JSONObject();
             out.put("bpm", in.optInt("bpm", 0));
@@ -3860,15 +3881,15 @@ public class MainActivity extends BridgeActivity {
             out.put("status", in.optString("status", "ok"));
             out.put("deviceName", in.optString("deviceName", ""));
             out.put("nodeId", sourceNodeId != null ? sourceNodeId : "");
+            out.put("sampleTs", effectiveTs);
             final String outStr = out.toString();
-            long recvNow = System.currentTimeMillis();
             lastWearHrJson = outStr;
-            lastWearHrReceivedMs = recvNow;
+            lastWearHrReceivedMs = effectiveTs;
             try {
                 getSharedPreferences(WATCH_BRIDGE_PREFS, MODE_PRIVATE)
                     .edit()
                     .putString("lastWearHrJson", outStr)
-                    .putLong("lastWearHrReceivedMs", recvNow)
+                    .putLong("lastWearHrReceivedMs", effectiveTs)
                     .apply();
             } catch (Exception ignored) {}
             final String quotedJson = JSONObject.quote(outStr);
@@ -3944,9 +3965,9 @@ public class MainActivity extends BridgeActivity {
                                     String hrJson = dm.getString("hr_json", "");
                                     if (hrJson != null && !hrJson.isEmpty()
                                             && sentAt > 0L
-                                            && Math.abs(checkNow - sentAt) < 40_000L) {
+                                            && Math.abs(checkNow - sentAt) <= 20_000L) {
                                         String host = item.getUri().getHost() != null ? item.getUri().getHost() : "";
-                                        emitWearHeartRateToWebView(hrJson, host);
+                                        emitWearHeartRateToWebView(hrJson, host, sentAt);
                                     }
                                 }
                             } catch (Exception ignored) {
@@ -3963,14 +3984,14 @@ public class MainActivity extends BridgeActivity {
         public String getLastWearHeartRateJson() {
             long nowMs = System.currentTimeMillis();
             if (lastWearHrJson != null && !lastWearHrJson.isEmpty()
-                    && (nowMs - lastWearHrReceivedMs) < 35_000L) {
+                    && (nowMs - lastWearHrReceivedMs) <= 20_000L) {
                 return lastWearHrJson;
             }
             try {
                 android.content.SharedPreferences prefs = getSharedPreferences(WATCH_BRIDGE_PREFS, MODE_PRIVATE);
                 String savedJson = prefs.getString("lastWearHrJson", "");
                 long savedAt = prefs.getLong("lastWearHrReceivedMs", 0L);
-                if (savedJson != null && !savedJson.isEmpty() && (nowMs - savedAt) < 35_000L) {
+                if (savedJson != null && !savedJson.isEmpty() && savedAt > 0L && (nowMs - savedAt) <= 20_000L) {
                     lastWearHrJson = savedJson;
                     lastWearHrReceivedMs = savedAt;
                     return savedJson;

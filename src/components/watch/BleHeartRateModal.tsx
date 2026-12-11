@@ -368,15 +368,13 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
   const nowMs = evalNowMs;
   const hasNativeWatchConnected =
     watchConnStatus.bridgeReady &&
-    ((watchConnStatus.connectedNodesCount > 0 &&
-      (watchConnStatus.watchAppInstalledCount ?? 0) > 0) ||
-      (watchConnStatus.lastPongAt > 0 && nowMs - watchConnStatus.lastPongAt <= 3 * 60 * 1000) ||
+    ((watchConnStatus.lastPongAt > 0 && nowMs - watchConnStatus.lastPongAt <= 45 * 1000) ||
       (watchConnStatus.lastMessageAt > 0 &&
-        nowMs - watchConnStatus.lastMessageAt <= 3 * 60 * 1000));
+        nowMs - watchConnStatus.lastMessageAt <= 45 * 1000));
   const hasCloudWatchConnected =
     cloudStatus.watchLinked &&
     cloudStatus.lastWatchSeenAt > 0 &&
-    Math.abs(nowMs - cloudStatus.lastWatchSeenAt) <= 5 * 60 * 1000;
+    Math.abs(nowMs - cloudStatus.lastWatchSeenAt) <= 45 * 1000;
   const isWatchReachable = hasNativeWatchConnected || hasCloudWatchConnected;
 
   const isConnected = status.state === "connected";
@@ -683,7 +681,7 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
                 {isEs ? tx("PROMEDIO", "AVERAGE") : t("cardAverage")}
               </span>
               <span className="text-[18px] font-extrabold tracking-[0.04em] text-white tabular-nums leading-tight block">
-                {status.avgHeartRateBpm >= 30 ? status.avgHeartRateBpm : "--"}
+                {isConnected && status.currentBpm >= 30 && status.avgHeartRateBpm >= 30 ? status.avgHeartRateBpm : "--"}
               </span>
             </div>
 
@@ -692,7 +690,7 @@ export default function BleHeartRateModal({ isOpen, userUid, onClose }: BleHeart
                 {tx("MÁXIMO", "PEAK")}
               </span>
               <span className="text-[18px] font-extrabold tracking-[0.04em] text-[#FFE500] tabular-nums leading-tight block">
-                {status.maxHeartRateBpm >= 30 ? status.maxHeartRateBpm : "--"}
+                {isConnected && status.currentBpm >= 30 && status.maxHeartRateBpm >= 30 ? status.maxHeartRateBpm : "--"}
               </span>
             </div>
           </div>
