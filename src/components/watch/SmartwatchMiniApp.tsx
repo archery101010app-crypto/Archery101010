@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, RefreshCw, Copy, Check, Link2, Unlink } from "lucide-react";
+import { X, RefreshCw, Link2, Unlink } from "lucide-react";
 import { auth } from "@/lib/firebase";
 import { onAuthStateChanged } from "firebase/auth";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
@@ -856,8 +856,6 @@ export default function SmartwatchMiniApp({
 
   // 6-Digit Cloud Watch Pairing state
   const [pairingCode, setPairingCode] = useState<string>("");
-  const [copiedCode, setCopiedCode] = useState<boolean>(false);
-  const [isRegeneratingCode, setIsRegeneratingCode] = useState<boolean>(false);
   const [phoneWatchCodeInput, setPhoneWatchCodeInput] = useState<string>("");
   const [isApprovingWatchLink, setIsApprovingWatchLink] = useState<boolean>(false);
   const [isUnlinkingPhoneWatch, setIsUnlinkingPhoneWatch] = useState<boolean>(false);
@@ -2192,32 +2190,6 @@ export default function SmartwatchMiniApp({
       triggerHaptic([40, 30, 50]);
     } else {
       setStandaloneLinkError(formatStandalonePairingError(res.error));
-    }
-  };
-
-  const handleCopyPairingCode = async () => {
-    if (!pairingCode) return;
-    triggerHaptic(25);
-    try {
-      await navigator.clipboard.writeText(pairingCode);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 1800);
-    } catch {}
-  };
-
-  const handleRegeneratePairingCode = async () => {
-    const uid = auth.currentUser?.uid || "";
-    if (!uid || isRegeneratingCode) return;
-    triggerHaptic(30);
-    setIsRegeneratingCode(true);
-    try {
-      const fresh = await getOrCreatePhoneWatchPairingCode(uid, true);
-      if (fresh) {
-        setPairingCode(fresh);
-        publishWatchState(activeState);
-      }
-    } finally {
-      setIsRegeneratingCode(false);
     }
   };
 
