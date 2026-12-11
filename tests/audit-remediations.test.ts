@@ -683,13 +683,14 @@ describe("M6 Audit Remediations — shotAnalysisEngine.ts 3D Pitch, Hysteresis, 
       path.join(process.cwd(), "garmin-ciq", "source", "Archery101010WatchApp.mc"),
       "utf8"
     );
+    const garminNoComments = garminSrc.replace(/\/\/.*$/gm, "");
     assert.ok(
       garminSrc.includes("isLowRamDevice ? 128 : (isHighRamDevice ? 600 : 380)") &&
         garminSrc.includes("isLowRamDevice ? 80 : 34") &&
-        garminSrc.includes("optsNativeGyro") &&
+        !garminNoComments.includes("getMaxSampleRateForSensorType") &&
         garminSrc.includes("phoneDurMs") &&
         garminSrc.includes("exactSettle"),
-      "Garmin buffer must hold up to 24s at true 25Hz (34ms gate) with native hardware gyro, clock-skew-free duration, and exactSettle parity"
+      "Garmin buffer must hold up to 24s at true 25Hz (34ms gate) without native CIQ 5.x gyro crashes, with clock-skew-free duration and exactSettle parity"
     );
     assert.ok(
       garminSrc.includes("bestPlatIdx") && garminSrc.includes("armLoweredFromSetUp"),
@@ -1830,12 +1831,11 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       "utf8"
     );
     assert.ok(
-      ciqSrc.includes("-xs[i].toFloat(), -ys[i].toFloat(), -zs[i].toFloat()") &&
-        ciqSrc.includes("function boxcarGyroRad(") &&
+      ciqSrc.includes("0.0 - xs[i].toFloat()") &&
         ciqSrc.includes("isLowRamDevice = (stats.totalMemory <= 105000);") &&
         ciqSrc.includes("isAutoShot ? (startTimer + 9485) : 0") &&
         !ciqSrc.includes("var sAxArr = new"),
-      "CIQ source must negate downward mg accel, boxcar-average native gyro, enable 25Hz 6-axis on 128KB watches, anchor AUTO release to trigMs - 15, and avoid redundant sAxArr heap allocations"
+      "CIQ source must negate downward mg accel, enable 25Hz sampling on 128KB+ watches, anchor AUTO release to trigMs - 15, and avoid redundant sAxArr heap allocations"
     );
 
     const watchOsSrc = fs.readFileSync(
@@ -2297,18 +2297,17 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       path.resolve(process.cwd(), "garmin-ciq/source/Archery101010WatchApp.mc"),
       "utf8"
     );
+    const ciqNoComments = ciqSrc.replace(/\/\/.*$/gm, "");
     assert.ok(
       ciqSrc.includes("mIsAppActive") &&
         ciqSrc.includes("mPendingAnaJob") &&
-        ciqSrc.includes("getMaxSampleRateForSensorType") &&
+        !ciqNoComments.includes("getMaxSampleRateForSensorType") &&
         ciqSrc.includes("stopWallAge = (nowEpochMs - reqStop).abs()") &&
-        ciqSrc.includes("(Sensor has :GyroscopeData)") &&
-        ciqSrc.includes(":sampleRate => gHz") &&
         ciqSrc.includes("function fastEmaAlpha(") &&
         ciqSrc.includes("preSettleBufs") &&
         !ciqSrc.includes("gyroRegGuard2") &&
         !ciqSrc.includes("Math.pow("),
-      "Garmin CIQ app must defer finalizeAnalysisWindow via mPendingAnaJob (<130 TVM stack slots), guard inactive sensor mutations, use getMaxSampleRateForSensorType + wall-clock pre-pairing shot guards, pass explicit :sampleRate to :gyroscope, and use O(N) prefix-sum + Padé EMA without Math.pow Watchdog spikes"
+      "Garmin CIQ app must defer finalizeAnalysisWindow via mPendingAnaJob (<130 TVM stack slots), guard inactive sensor mutations, avoid getMaxSampleRateForSensorType, enforce wall-clock pre-pairing shot guards, and use O(N) prefix-sum + Padé EMA without Math.pow Watchdog spikes"
     );
     const onInactiveMatch = ciqSrc.match(/function\s+onInactive\s*\([^)]*\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
     assert.ok(onInactiveMatch, "Archery101010WatchApp must implement onInactive(state)");
@@ -2358,12 +2357,11 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
     );
     assert.ok(
       ciqSrc.includes("bytes[i] == 101 || bytes[i] == 69") &&
-        ciqSrc.includes('runtimeStage("P_GYRO")') &&
         ciqSrc.includes('runtimeStage("P_ACCEL")') &&
         ciqSrc.includes("if (analysisMode && (manualAnalysisRecording || autoDetectEnabled || mPendingAnaJob != null))") &&
         ciqSrc.includes("if (!isBleConnected && $.isValidSessionToken(mCloudSessionToken))") &&
         ciqSrc.includes("APP_VER_LABEL"),
-      "Garmin CIQ app must parse scientific-notation floats, guard high-freq IMU registration with P_GYRO/P_ACCEL self-healing and on-demand activation, skip orphan BLE transmit in Cloud mode, and display APP_VER_LABEL on Pairing screen"
+      "Garmin CIQ app must parse scientific-notation floats, guard high-freq IMU registration with P_ACCEL self-healing and on-demand activation, skip orphan BLE transmit in Cloud mode, and display APP_VER_LABEL"
     );
   });
 
@@ -2409,14 +2407,12 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
 
     const regFnMatch = ciqSrc.match(/function\s+registerHighFreqAccelerometer\s*\(\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
     assert.ok(regFnMatch, "registerHighFreqAccelerometer must exist");
-    const regBody = regFnMatch[0];
-    const autoGyroPos = regBody.indexOf("Sensor.registerSensorDataListener(method(:onAccelBatch), optsAutoGyro);");
-    const nativeGyroPos = regBody.indexOf("Sensor.registerSensorDataListener(method(:onAccelBatch), optsNativeGyro);");
+    const regBody = regFnMatch[0].replace(/\/\/.*$/gm, "");
     assert.ok(
-      autoGyroPos > 0 &&
-        nativeGyroPos > autoGyroPos &&
-        regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), opts);"),
-      "registerHighFreqAccelerometer must try native optsAutoGyro first, then optsNativeGyro, then accel-only opts"
+      regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), opts);") &&
+        !regBody.includes(":gyroscope") &&
+        !regBody.includes("getMaxSampleRateForSensorType"),
+      "registerHighFreqAccelerometer must register pure 25Hz :accelerometer without :gyroscope or getMaxSampleRateForSensorType to prevent CIQ 5.x native IQ! faults on FR965"
     );
     const batchFnMatch = ciqSrc.match(/function\s+onAccelBatch\s*\([\s\S]*?\n\s{4}\}/);
     assert.ok(batchFnMatch, "onAccelBatch must exist");
