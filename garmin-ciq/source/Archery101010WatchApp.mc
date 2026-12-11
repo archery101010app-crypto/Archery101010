@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.214";
+    hidden const BOOT_GUARD_VER = "2.215";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -3620,7 +3620,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.214";
+const APP_VER_LABEL = "v2.215";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 

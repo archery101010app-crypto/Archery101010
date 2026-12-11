@@ -17,7 +17,6 @@ import {
   subscribeWatchMessages,
   subscribeWatchConnectionStatus,
   pingNativeWatch,
-  installAppOnWatch,
   calculateActiveKcal,
   getOrCreatePhoneWatchPairingCode,
   refreshPhoneWatchPairingWindow,
@@ -848,7 +847,7 @@ export default function SmartwatchMiniApp({
   const manualAnalysisStartRef = useRef<number | null>(null);
   const touchStartXRef = useRef<number | null>(null);
   const pointerStartXRef = useRef<number | null>(null);
-  const [watchShape, setWatchShape] = useState<"ROUND" | "SQUARE">("ROUND");
+  const [watchShape] = useState<"ROUND" | "SQUARE">("ROUND");
   const [sensitivity, setSensitivity] = useState<"ALTA" | "MEDIA" | "BAJA">("MEDIA");
   const [justDetectedShot, setJustDetectedShot] = useState<boolean>(false);
   const [, setWristImpulseLevel] = useState<number>(0);
@@ -2598,37 +2597,27 @@ export default function SmartwatchMiniApp({
     );
   }
 
-  // Show install CTA on native Android or iOS when no paired watch reports the companion app yet
-  const showInstallOnWatch =
-    (watchConnStatus.isNativeAndroid &&
-      watchConnStatus.bridgeReady &&
-      typeof watchConnStatus.watchAppInstalledCount === "number" &&
-      watchConnStatus.watchAppInstalledCount === 0) ||
-    (Boolean(watchConnStatus.isNativeIos) &&
-      watchConnStatus.bridgeReady &&
-      !isWatchConnected);
-
   return (
     <AnimatePresence>
       <motion.div
         role="dialog"
         aria-modal="true"
         aria-label={tx(
-          "ARCHERY 101010 · Vista de reloj deportivo",
-          "ARCHERY 101010 · Sports watch view"
+          "ARCHERY 101010 · Vincular reloj y pulso",
+          "ARCHERY 101010 · Link watch and pulse"
         )}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-[10050] bg-black/95 backdrop-blur-md flex flex-col items-center justify-center p-3 select-none overflow-hidden overscroll-contain"
+        className="fixed inset-0 z-[10050] bg-black/95 backdrop-blur-md flex flex-col items-center justify-center p-4 select-none overflow-hidden overscroll-contain"
       >
         <div
           dir="ltr"
-          className="w-full max-w-[384px] max-h-[95dvh] overflow-y-auto overscroll-contain overflow-x-hidden bg-[#06080C] border border-white/12 rounded-[28px] pt-[16px] pb-[16px] px-[16px] flex flex-col items-center gap-[12px] relative shadow-[0_24px_64px_rgba(0,0,0,0.88)]"
+          className="w-full max-w-[388px] bg-[#06080C] border border-white/12 rounded-[26px] px-[18px] pt-[18px] pb-[18px] flex flex-col items-center gap-[15px] relative shadow-[0_24px_64px_rgba(0,0,0,0.88)]"
         >
           {/* Razor-thin 101010 brand accent hairline (zero glow) */}
           <div
-            className="absolute top-0 left-4 right-4 h-[2px] opacity-75"
+            className="absolute top-0 left-5 right-5 h-[2px] opacity-75"
             style={{
               background:
                 "linear-gradient(90deg, transparent 4%, #00BFFF 32%, #FF1E1E 54%, #FFE500 76%, transparent 96%)"
@@ -2636,17 +2625,17 @@ export default function SmartwatchMiniApp({
           />
 
           {/* 1. Clean Single-Row Header: Official Retina Logo + Solid-White Status Pill + Sync Icon + Close Icon */}
-          <div className="w-full flex items-center justify-between gap-[6px]">
-            <div className="flex items-center gap-[7px] min-w-0">
+          <div className="w-full flex items-center justify-between gap-[8px]">
+            <div className="flex items-center gap-[8px] min-w-0">
               <img
                 src="/images/brand_logo_header.png"
                 srcSet="/images/brand_logo_header.png 1x, /images/brand_logo_full.png 2x"
                 alt="ARCHERY 101010"
-                className="h-[11.5px] w-auto object-contain shrink-0 select-none pointer-events-none [image-rendering:-webkit-optimize-contrast]"
+                className="h-[12px] w-auto object-contain shrink-0 select-none pointer-events-none [image-rendering:-webkit-optimize-contrast]"
                 draggable={false}
               />
               <div
-                className={`inline-flex items-center gap-[5px] rounded-full px-[8px] py-[4px] shrink-0 border ${
+                className={`inline-flex items-center gap-[5px] rounded-full px-[9px] py-[4.5px] shrink-0 border ${
                   isWatchConnected
                     ? "bg-[#04141F] border-[#00C853]/55"
                     : "bg-[#10141C] border-white/15"
@@ -2706,7 +2695,7 @@ export default function SmartwatchMiniApp({
                   type="button"
                   onClick={onClose}
                   className="min-w-[40px] min-h-[40px] w-10 h-10 rounded-full bg-[#12151C] border border-white/18 text-white flex items-center justify-center hover:bg-white/10 cursor-pointer shrink-0 transition"
-                  aria-label={tx("Cerrar vista previa del reloj", "Close watch preview")}
+                  aria-label={tx("Cerrar ventana de vinculación", "Close pairing dialog")}
                 >
                   <X size={17} aria-hidden="true" />
                 </button>
@@ -2714,26 +2703,26 @@ export default function SmartwatchMiniApp({
             </div>
           </div>
 
-          {/* 2. Unified 2-Column Bento Control Strip (Zero walls of text, 100% solid white) */}
-          <div className="w-full grid grid-cols-[1.28fr_0.72fr] gap-[10px]">
+          {/* 2. Balanced 2-Column Bento Control Strip: Vincular Reloj + Pulso */}
+          <div className="w-full grid grid-cols-[1.26fr_0.74fr] gap-[10px] items-stretch">
             {/* Left Bento Tile: Smart-TV-Style 3-Digit Watch Link Input */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 submitPhoneWatchCode(phoneWatchCodeInput);
               }}
-              className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[12px] py-[11px] flex flex-col justify-between gap-[8px] min-w-0"
+              className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[13px] py-[14px] flex flex-col justify-between gap-[11px] min-w-0"
             >
               <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[9.5px] font-extrabold tracking-[0.11em] text-white uppercase leading-none">
+                <span className="text-[10px] font-extrabold tracking-[0.10em] text-white uppercase leading-none">
                   {tx("VINCULAR RELOJ", "LINK WATCH")}
                 </span>
-                <span className="text-[9px] font-bold uppercase tracking-[0.06em] text-[#FFE500] leading-none">
+                <span className="text-[9.5px] font-bold uppercase tracking-[0.06em] text-[#FFE500] leading-none">
                   {tx("3 DÍGITOS", "3 DIGITS")}
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <input
                   ref={phoneWatchCodeInputRef}
                   type="text"
@@ -2757,12 +2746,12 @@ export default function SmartwatchMiniApp({
                   placeholder="000"
                   aria-label={tx("Código de 3 dígitos del reloj", "3-digit watch code")}
                   dir="ltr"
-                  className="w-[78px] min-h-[40px] h-[42px] rounded-[11px] bg-[#06080C] border border-white/18 focus:border-[#00A8F3] text-center font-sans text-[18px] font-black tracking-[0.2em] text-[#FFE500] placeholder:text-white/25 tabular-nums outline-none shrink-0"
+                  className="w-[78px] min-h-[44px] h-[44px] rounded-[12px] bg-[#06080C] border border-white/18 focus:border-[#00A8F3] text-center font-sans text-[19px] font-black tracking-[0.2em] text-[#FFE500] placeholder:text-white/25 tabular-nums outline-none shrink-0"
                 />
                 <button
                   type="submit"
                   disabled={phoneWatchCodeInput.length !== 3 || isApprovingWatchLink}
-                  className="flex-1 min-h-[40px] h-[42px] px-2.5 rounded-[11px] bg-[#00A8F3] hover:brightness-105 text-[#020305] text-[11px] font-extrabold uppercase tracking-[0.05em] cursor-pointer active:scale-95 transition disabled:opacity-45"
+                  className="flex-1 min-h-[44px] h-[44px] px-2.5 rounded-[12px] bg-[#00A8F3] hover:brightness-105 text-[#020305] text-[11px] font-extrabold uppercase tracking-[0.05em] flex items-center justify-center text-center leading-tight cursor-pointer active:scale-95 transition disabled:opacity-45"
                 >
                   {isApprovingWatchLink ? tx("Enviando", "Linking") : tx("Vincular", "Link")}
                 </button>
@@ -2776,24 +2765,39 @@ export default function SmartwatchMiniApp({
                   <button
                     type="button"
                     onClick={handleRetryPhoneWatchCode}
-                    className="min-h-[30px] px-2 rounded-[8px] bg-white text-black text-[9.5px] font-black uppercase shrink-0 cursor-pointer active:scale-95 transition"
+                    className="min-h-[28px] px-2 rounded-[8px] bg-white text-black text-[9.5px] font-black uppercase shrink-0 cursor-pointer active:scale-95 transition"
                   >
                     {tx("Reintentar", "Retry")}
+                  </button>
+                </div>
+              ) : hasCloudWatchLinked ? (
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[10.5px] font-bold leading-tight text-[#00C853] whitespace-nowrap">
+                    {tx("● Reloj vinculado", "● Watch linked")}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isUnlinkingPhoneWatch}
+                    onClick={handleUnlinkPhoneWatch}
+                    className="min-h-[28px] px-2 py-1 rounded-[8px] bg-[#121621] hover:bg-[#1A2030] border border-white/25 text-white text-[9px] font-extrabold uppercase tracking-[0.04em] inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer active:scale-95 transition disabled:opacity-55"
+                  >
+                    <Unlink size={10} aria-hidden="true" />
+                    <span>
+                      {isUnlinkingPhoneWatch
+                        ? tx("Espera", "Wait")
+                        : tx("Desvincular", "Unlink")}
+                    </span>
                   </button>
                 </div>
               ) : (
                 <span
                   className={`text-[10.5px] font-semibold leading-tight break-words ${
-                    hasCloudWatchLinked
-                      ? "text-[#00C853]"
-                      : phoneWatchLinkMsg.kind === "sent"
+                    phoneWatchLinkMsg.kind === "sent"
                       ? "text-[#00A8F3]"
                       : "text-[#CBD5E1]"
                   }`}
                 >
-                  {hasCloudWatchLinked
-                    ? tx("● Reloj vinculado", "● Watch linked")
-                    : phoneWatchLinkMsg.kind !== "idle"
+                  {phoneWatchLinkMsg.kind !== "idle"
                     ? phoneWatchLinkMsg.text
                     : tx("Escribe el código del reloj", "Enter code from watch")}
                 </span>
@@ -2801,13 +2805,13 @@ export default function SmartwatchMiniApp({
             </form>
 
             {/* Right Bento Tile: Live Heart Rate */}
-            <div className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[11px] py-[11px] flex flex-col justify-between gap-[8px] min-w-0">
+            <div className="bg-[#0B0E14] border border-white/12 rounded-[18px] px-[12px] py-[14px] flex flex-col justify-between gap-[11px] min-w-0">
               <div className="flex items-center justify-between gap-1">
-                <span className="text-[9.5px] font-extrabold tracking-[0.12em] text-white uppercase leading-none">
+                <span className="text-[10px] font-extrabold tracking-[0.12em] text-white uppercase leading-none">
                   {tx("PULSO", "PULSE")}
                 </span>
                 <span
-                  className={`w-[7px] h-[7px] rounded-full shrink-0 ${
+                  className={`w-[7.5px] h-[7.5px] rounded-full shrink-0 ${
                     bleHrStatus.state === "connected"
                       ? "bg-[#00C853]"
                       : bleHrStatus.errorCode
@@ -2820,7 +2824,7 @@ export default function SmartwatchMiniApp({
               <button
                 type="button"
                 onClick={() => setShowBleHrModal(true)}
-                className={`w-full min-h-[40px] h-[42px] px-[6px] rounded-[11px] text-[11px] font-extrabold uppercase tracking-[0.06em] text-center text-white tabular-nums cursor-pointer active:scale-95 transition ${
+                className={`w-full min-h-[44px] h-[44px] px-[6px] rounded-[12px] text-[11px] font-extrabold uppercase tracking-[0.06em] flex items-center justify-center text-center leading-tight text-white tabular-nums cursor-pointer active:scale-95 transition ${
                   bleHrStatus.state === "connected"
                     ? "bg-[#061A12] border border-[#00C853]/55"
                     : bleHrStatus.errorCode
@@ -2835,7 +2839,7 @@ export default function SmartwatchMiniApp({
                   : t("bleHrConnect")}
               </button>
 
-              <span className="text-[10px] font-semibold text-white text-center leading-tight break-words">
+              <span className="text-[10.5px] font-semibold text-[#CBD5E1] text-center leading-tight break-words">
                 {bleHrStatus.state === "connected"
                   ? bleHrStatus.deviceName || tx("Conectado", "Connected")
                   : bleHrStatus.errorCode === "WEAR_APP_REQUIRED"
@@ -2850,141 +2854,6 @@ export default function SmartwatchMiniApp({
               </span>
             </div>
           </div>
-
-          {hasCloudWatchLinked && (
-            <button
-              type="button"
-              disabled={isUnlinkingPhoneWatch}
-              onClick={handleUnlinkPhoneWatch}
-              className="w-full min-h-[40px] px-3.5 rounded-[13px] bg-[#0E121B] hover:bg-[#171D2B] border border-white/50 text-white text-[11.5px] font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition disabled:opacity-55"
-            >
-              <Unlink size={13} aria-hidden="true" />
-              <span>
-                {isUnlinkingPhoneWatch
-                  ? tx("Desvinculando", "Unlinking")
-                  : tx("Desvincular reloj", "Unlink watch")}
-              </span>
-            </button>
-          )}
-
-          {/* 3. Hero Smartwatch Centerpiece + Discreet Round/Square Corner Toggle */}
-          <div className="w-full relative flex items-center justify-center pt-[18px] pb-[4px]">
-            <div className="absolute top-0 right-0 flex items-center gap-[3px] p-[3px] rounded-[10px] bg-[#0D1118] border border-white/12 z-10">
-              <button
-                type="button"
-                onClick={() => setWatchShape("ROUND")}
-                aria-label={tx("Reloj redondo", "Round watch")}
-                title={tx("Redondo", "Round")}
-                className={`w-[26px] h-[24px] rounded-[7px] flex items-center justify-center cursor-pointer transition ${
-                  watchShape === "ROUND"
-                    ? "bg-[#151E2B] border border-[#00BFFF]/45 text-[#00BFFF]"
-                    : "text-white border border-transparent hover:bg-white/5"
-                }`}
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
-                  <circle cx="12" cy="12" r="8" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWatchShape("SQUARE")}
-                aria-label={tx("Reloj cuadrado", "Square watch")}
-                title={tx("Cuadrado", "Square")}
-                className={`w-[26px] h-[24px] rounded-[7px] flex items-center justify-center cursor-pointer transition ${
-                  watchShape === "SQUARE"
-                    ? "bg-[#151E2B] border border-[#00BFFF]/45 text-[#00BFFF]"
-                    : "text-white border border-transparent hover:bg-white/5"
-                }`}
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true">
-                  <rect x="4" y="4" width="16" height="16" rx="4" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Matte Titanium Hardware Bezel wrapping the 284x284 centered interactive watch screen */}
-            <div
-              className={`p-[10px] relative bg-[#12151C] border-[1.5px] border-[#262B36] shadow-[0_14px_34px_rgba(0,0,0,0.85)] transition-all ${
-                watchShape === "ROUND" ? "rounded-full" : "rounded-[58px]"
-              }`}
-            >
-              {/* Physical Side Button / Digital Crown on right side of watch hardware */}
-              <button
-                type="button"
-                onClick={handlePhysicalWatchButton}
-                title={
-                  isAnalysisWatchMode
-                    ? tx("Botón físico del reloj (Inicio / Final)", "Physical watch button (Start / End)")
-                    : tx("Corona del reloj (+1 flecha)", "Watch crown (+1 arrow)")
-                }
-                aria-label={
-                  isAnalysisWatchMode
-                    ? tx("Botón físico: iniciar o finalizar análisis", "Physical button: start or end analysis")
-                    : tx("Corona del reloj: sumar 1 flecha", "Watch crown: add 1 arrow")
-                }
-                className={`absolute -right-[7px] top-1/2 -translate-y-1/2 w-[7px] h-[42px] rounded-r-[4px] border cursor-pointer active:scale-95 ${
-                  isAnalysisWatchMode && manualAnalysisStartMs
-                    ? "bg-[#FF1E1E] border-white/40"
-                    : "bg-[#1F242E] border-[#343B48]"
-                }`}
-              />
-              <WatchFaceContent {...watchFaceProps} />
-            </div>
-          </div>
-
-          {/* 4. Unified 4-Tab Capsule (100% solid white) */}
-          <div className="w-full grid grid-cols-4 gap-[4px] p-[4px] bg-[#0B0E14] border border-white/10 rounded-[14px]">
-            {[
-              { idx: 0, label: tx("FLECHAS", "ARROWS") },
-              { idx: 1, label: tx("PUNTOS", "SCORE") },
-              { idx: 2, label: tx("PASOS", "STEPS") },
-              { idx: 3, label: tx("RESUMEN", "SUMMARY") }
-            ].map((tab) => (
-              <button
-                key={tab.idx}
-                type="button"
-                onClick={() => setScreenIdx(tab.idx)}
-                className={`py-[8px] px-[2px] rounded-[10px] text-[9.5px] font-extrabold uppercase tracking-[0.06em] text-center text-white border transition cursor-pointer ${
-                  screenIdx === tab.idx
-                    ? "bg-[#131B26] border-[#00BFFF]/55"
-                    : "bg-transparent border-transparent hover:bg-white/[0.04]"
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {/* 5. Calm 1-Line Companion App Action (replaces loud warning banner) */}
-          {showInstallOnWatch && (
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic(25);
-                installAppOnWatch();
-              }}
-              className="w-full flex items-center justify-between gap-2 px-[13px] py-[10px] rounded-[14px] bg-[#0B0E14] border border-white/12 text-white cursor-pointer active:scale-[0.99] transition"
-            >
-              <span className="inline-flex items-center gap-[8px] text-[11px] font-semibold text-white">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#00BFFF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="6" />
-                  <polyline points="12 10 12 12 13 13" />
-                  <path d="m16.13 7.66-.81-4.05a2 2 0 0 0-2-1.61h-2.68a2 2 0 0 0-2 1.61l-.78 4.05" />
-                  <path d="m7.88 16.36.8 4a2 2 0 0 0 2 1.61h2.72a2 2 0 0 0 2-1.61l.81-4.05" />
-                </svg>
-                <span>
-                  {watchConnStatus.isNativeIos
-                    ? tx("App compañera del reloj", "Companion watch app")
-                    : tx("¿Sin app en tu reloj?", "No app on your watch?")}
-                </span>
-              </span>
-              <span className="text-[10.5px] font-extrabold tracking-[0.08em] uppercase text-[#00BFFF] shrink-0">
-                {watchConnStatus.isNativeIos
-                  ? tx("ABRIR →", "OPEN →")
-                  : tx("INSTALAR →", "INSTALL →")}
-              </span>
-            </button>
-          )}
         </div>
 
         <BleHeartRateModal
