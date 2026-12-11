@@ -2426,6 +2426,51 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
         ciqSrc.includes("(mPollInFlightMs > 0 && now >= mPollInFlightMs && (now - mPollInFlightMs) < 10000)"),
       "Cloud polling and heartbeat pings must enforce single-flight BLE HTTP serialization via mPollInFlightMs"
     );
+    assert.ok(
+      ciqSrc.includes("if (!mManualBaselineSeeded) {") &&
+        ciqSrc.includes("if (manualAnalysisRecording || isWatchOrigStart) {"),
+      "applyCalibrationJsonString must seed manualStopAt baseline even when manualAnalysisRecording was started on watch before first cloud poll"
+    );
+
+    const fnSlots: Record<string, number> = {};
+    const fnRe = /function\s+(\w+)\s*\(([\s\S]*?)\)(?:\s*as\s*[^\s{]+)?\s*\{/g;
+    let fm: RegExpExecArray | null;
+    while ((fm = fnRe.exec(ciqSrc)) !== null) {
+      const fnName = fm[1];
+      const pRaw = fm[2].trim();
+      const pCount = pRaw ? pRaw.split(",").length : 0;
+      let depth = 1;
+      let pos = fnRe.lastIndex;
+      while (pos < ciqSrc.length && depth > 0) {
+        if (ciqSrc[pos] === "{") depth++;
+        else if (ciqSrc[pos] === "}") depth--;
+        pos++;
+      }
+      const fnBody = ciqSrc.slice(fnRe.lastIndex, pos - 1).replace(/\/\/.*$/gm, "");
+      const vCount = (fnBody.match(/\bvar\s+\w+/g) || []).length;
+      const cCount = (fnBody.match(/\bcatch\s*\(\s*\w+/g) || []).length;
+      fnSlots[fnName] = pCount + vCount + cCount + 3;
+    }
+    const criticalChains = [
+      ["onSensorTick", "finalizeAnalysisWindow", "extractDecimatedWindowArrays"],
+      ["onSensorTick", "finalizeAnalysisWindow", "findReleaseEffectiveCount", "findStillnessPlateau"],
+      ["onSensorTick", "finalizeAnalysisWindow", "findReleaseEffectiveCount", "resolveReleaseIndexAfterPlateau"],
+      ["onSensorTick", "finalizeAnalysisWindow", "runSixAxisFusionLoop", "fastEmaAlpha", "clampF"],
+      ["onSensorTick", "finalizeAnalysisWindow", "buildTrajectoryPrefixBufs", "computeSettleThresholdsFromBase", "clampF"],
+      ["onSensorTick", "finalizeAnalysisWindow", "findSettleIndexWithMask"],
+      ["onSensorTick", "finalizeAnalysisWindow", "findPrepStartIndexSliding"],
+      ["onSensorTick", "finalizeAnalysisWindow", "computeWeightedAimSwayAndMoa", "computeSliceWeightedRms", "clampF"],
+      ["onSensorTick", "finalizeAnalysisWindow", "computePostReleaseAndBreakMetrics", "clampF"],
+      ["onSensorTick", "finalizeAnalysisWindow", "emitAnalysisShotPayload", "fmtTenths1"],
+      ["onSensorTick", "finalizeAnalysisWindow", "enqueueWatchCommand", "flushNextQueuedCommand", "buildTelemetryDocFields"]
+    ];
+    for (const chain of criticalChains) {
+      const sumSlots = chain.reduce((acc, fn) => acc + (fnSlots[fn] ?? 999), 0);
+      assert.ok(
+        sumSlots <= 80,
+        `TVM 128-slot stack budget exceeded on ${chain.join(" -> ")}: ${sumSlots} slots (must stay <= 80)`
+      );
+    }
 
     const iqPath = path.resolve(process.cwd(), "public/Archery101010.iq");
     assert.ok(fs.existsSync(iqPath), "Compiled public/Archery101010.iq must exist");

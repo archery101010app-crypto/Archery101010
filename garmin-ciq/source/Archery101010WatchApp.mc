@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.213";
+    hidden const BOOT_GUARD_VER = "2.214";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -1145,13 +1145,18 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function onSensorTick() as Void {
-        try {
-        var now = System.getTimer();
         if (mPendingAnaJob != null) {
             var job = mPendingAnaJob;
             mPendingAnaJob = null;
             finalizeAnalysisWindow(job[0], job[1], job[2] != 0, job[3] != 0);
+            return;
         }
+        runSensorTickBody();
+    }
+
+    function runSensorTickBody() as Void {
+        try {
+        var now = System.getTimer();
         var inBoot = isInBootWindow();
 
         // Always update ActivityMonitor steps
@@ -1690,11 +1695,12 @@ class Archery101010WatchView extends WatchUi.View {
         manualAnalysisRecording = true;
         mAutoPendingMs = 0;
         mAutoQuietMs = 0;
+        mPendingAnaJob = null;
         var nowT = System.getTimer();
         var safeLag = (lagMs > 0 && lagMs <= 12000) ? lagMs : 0;
         manualAnalysisStartTimerMs = nowT - safeLag;
         mManualStartFromWatch = notifyPhone;
-        mManualStartPhoneTs = notifyPhone ? 0l : ((phoneStartTs > 0l) ? phoneStartTs : 0l);
+        mManualStartPhoneTs = notifyPhone ? (Time.now().value().toLong() * 1000l) : ((phoneStartTs > 0l) ? phoneStartTs : 0l);
         screenIdx = 1;
         mLastLocalActionMs = nowT;
         markUserActivity(true);
@@ -1745,7 +1751,7 @@ class Archery101010WatchView extends WatchUi.View {
         if ((endTimer - startTimer) < 550) {
             manualAnalysisRecording = false;
             manualAnalysisStartTimerMs = 0;
-            if (consumedPhoneStart > 0l) {
+            if (!mManualStartFromWatch && consumedPhoneStart > 0l) {
                 mLastConsumedStartTs = consumedPhoneStart;
             }
             mManualStartPhoneTs = 0l;
@@ -1758,7 +1764,7 @@ class Archery101010WatchView extends WatchUi.View {
             WatchUi.requestUpdate();
             return;
         }
-        if (consumedPhoneStart > 0l) {
+        if (!mManualStartFromWatch && consumedPhoneStart > 0l) {
             mLastConsumedStartTs = consumedPhoneStart;
         }
         manualAnalysisRecording = false;
@@ -1807,15 +1813,10 @@ class Archery101010WatchView extends WatchUi.View {
         aOut as Lang.String,
         rPair as Lang.String,
         sampleMeta as Lang.Array<Lang.Number>
-    ) as Void {
-        var stabPct = metrics[0].toNumber();
-        var swayCm = metrics[1];
-        var holdMoa = metrics[2];
-        var ftPct = metrics[3].toNumber();
-        var relJumpCm = metrics[4];
-        var preBreakCm = metrics[5];
-        var rdStr = (preBreakCm > faceRadiusCm * 0.16) ? "A" : ((ftPct < 72) ? "D" : "C");
-        var senStr = (sampleMeta[0] > 0) ? "6AXIS" : "ACCEL";
+    ) as Lang.String {
+        var stabPct = ($.clampF(metrics[0], 0.0, 100.0) + 0.5).toNumber();
+        var ftPct = ($.clampF(metrics[3], 0.0, 100.0) + 0.5).toNumber();
+        var rdStr = (metrics[5] > faceRadiusCm * 0.16) ? "A" : ((ftPct < 72) ? "D" : "C");
 
         arrowsCount = arrowsCount + 1;
         mAwaitingPhoneSync = true;
@@ -1824,33 +1825,29 @@ class Archery101010WatchView extends WatchUi.View {
         if (nowOffsetMs < 0 || nowOffsetMs > 30000) { nowOffsetMs = 0; }
         var epochMsStr = (Time.now().value().toLong() * 1000l - nowOffsetMs.toLong() + (endTimer % 1000)).toString();
         var hrPart = (heartRateBpm >= 35 && heartRateBpm <= 240) ? (",\"bpm\":" + heartRateBpm.toString()) : "";
-        var safeBow = (bowTypeStr.length() > 30) ? bowTypeStr.substring(0, 30) : bowTypeStr;
         var shotPrefix =
             "{\"v\":1,\"id\":\"SHOT-" + epochMsStr + "-" + arrowsCount.toString() + "\"" +
             ",\"n\":" + arrowsCount.toString() +
             ",\"ts\":" + epochMsStr +
             ",\"d\":" + distanceM.toString() +
-            ",\"bowType\":\"" + safeBow + "\"" +
+            ",\"bowType\":\"" + ((bowTypeStr.length() > 30) ? bowTypeStr.substring(0, 30) : bowTypeStr) + "\"" +
             ",\"prepSec\":" + $.fmtTenths1(prepSec) +
             ",\"aimSec\":" + $.fmtTenths1(aimSec) +
             ",\"stab\":" + stabPct.toString() +
-            ",\"swayCm\":" + $.fmtTenths1(swayCm) +
-            ",\"moa\":" + $.fmtTenths1(holdMoa) +
-            ",\"relCm\":" + $.fmtTenths1(relJumpCm) +
-            ",\"brk\":" + $.fmtTenths1(preBreakCm) +
+            ",\"swayCm\":" + $.fmtTenths1(metrics[1]) +
+            ",\"moa\":" + $.fmtTenths1(metrics[2]) +
+            ",\"relCm\":" + $.fmtTenths1(metrics[4]) +
+            ",\"brk\":" + $.fmtTenths1(metrics[5]) +
             ",\"ft\":" + ftPct.toString() +
             ",\"rd\":\"" + rdStr + "\"" +
-            ",\"src\":\"CIQ\",\"sen\":\"" + senStr + "\"";
+            ",\"src\":\"CIQ\",\"sen\":\"" + ((sampleMeta[0] > 0) ? "6AXIS" : "ACCEL") + "\"";
         var shotJson = shotPrefix +
             ",\"hz\":" + sampleMeta[1].toString() + ",\"sc\":" + sampleMeta[2].toString() +
             hrPart + ",\"p\":" + pOut + ",\"a\":" + aOut + ",\"r\":" + rPair + "}";
         if (shotJson.length() > 3400) {
             shotJson = shotPrefix + hrPart + ",\"p\":[],\"a\":[],\"r\":" + rPair + "}";
         }
-
-        enqueueWatchCommand("ANALYSIS_SHOT", shotJson, 1);
-        saveStateToStorage();
-        requestUpdateIfActive();
+        return shotJson;
     }
 
     (:typecheck(false))
@@ -1860,120 +1857,122 @@ class Archery101010WatchView extends WatchUi.View {
         notifyPhoneStopFallback as Lang.Boolean,
         isAutoShot as Lang.Boolean
     ) as Void {
+        var ring;
+        var d;
+        var tsArr;
+        var imu;
+        var outBufs;
+        var preSettleBufs;
         try {
             mApp.runtimeStage("A_FIN");
-            var ring = mAnaRing;
-            if (ring == null || ring[0] == null || ring[1] == null || ring[2] == null || ring[3] == null) {
+            ring = mAnaRing;
+            if (ring == null || ring[0] == null || ring[1] == null || ring[2] == null || ring[3] == null || (!isAutoShot && (endTimer - startTimer) < 550)) {
                 if (notifyPhoneStopFallback) {
                     enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
                 }
+                mApp.clearRuntimeStage();
                 syncHighFreqAccelerometer();
                 WatchUi.requestUpdate();
                 return;
             }
 
-            if (!isAutoShot && (endTimer - startTimer) < 550) {
-                if (notifyPhoneStopFallback) {
-                    enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
-                }
-                syncHighFreqAccelerometer();
-                WatchUi.requestUpdate();
-                return;
-            }
-
-            var winStartTimer = startTimer;
+            d = startTimer;
             if (mLastAnaReleaseTimer > 0 && (endTimer - mLastAnaReleaseTimer) > 900 && (endTimer - mLastAnaReleaseTimer) < 30000) {
-                var minCleanTimer = mLastAnaReleaseTimer + 450;
-                if (minCleanTimer > winStartTimer && (endTimer - minCleanTimer) >= 650) {
-                    winStartTimer = minCleanTimer;
+                if ((mLastAnaReleaseTimer + 450) > d && (endTimer - (mLastAnaReleaseTimer + 450)) >= 650) {
+                    d = mLastAnaReleaseTimer + 450;
                 }
             }
 
-            var winData = $.extractDecimatedWindowArrays(
+            d = $.extractDecimatedWindowArrays(
                 ring,
-                [mAnaCount, mAnaIdx, mAnaSize, winStartTimer, endTimer] as Lang.Array<Lang.Number>
+                [mAnaCount, mAnaIdx, mAnaSize, d, endTimer] as Lang.Array<Lang.Number>
             );
-            if (winData == null) {
+            if (d == null) {
                 if (notifyPhoneStopFallback) {
                     enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
                 }
+                mApp.clearRuntimeStage();
                 syncHighFreqAccelerometer();
                 WatchUi.requestUpdate();
                 return;
             }
 
-            var imu = [winData[0], winData[1], winData[2], winData[3], winData[4], winData[5]];
-            var tsArr = winData[7] as Lang.Array<Lang.Number>;
-            var count = winData[8] as Lang.Number;
-            var effCount = $.findReleaseEffectiveCount(imu, winData[6] as Lang.Array<Lang.Float>, tsArr, count, isAutoShot ? (startTimer + 9485) : 0, mCalZeroVec, bowTypeStr);
-            winData = null;
+            imu = [d[0], d[1], d[2], d[3], d[4], d[5]];
+            tsArr = d[7] as Lang.Array<Lang.Number>;
+            d = [
+                d[8] as Lang.Number,
+                $.findReleaseEffectiveCount(imu, d[6] as Lang.Array<Lang.Float>, tsArr, d[8] as Lang.Number, isAutoShot ? (startTimer + 9485) : 0, mCalZeroVec, bowTypeStr),
+                0,
+                0,
+                0
+            ] as Lang.Array<Lang.Number>;
             if (mAnaSize <= 245) {
                 mAnaRing = null;
                 mAnaCount = 0;
                 mAnaIdx = 0;
                 ring = null;
             }
-            var releaseTimer = (effCount < count) ? tsArr[effCount] : tsArr[effCount - 1];
-            mLastAnaReleaseTimer = releaseTimer;
-            var faceRadiusCm = (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr.equals("Compound")) ? 40.0 : 61.0)));
-            var distCm = (distanceM * 100.0 > 1000.0) ? (distanceM * 100.0) : 1000.0;
+            d[2] = (d[1] < d[0]) ? tsArr[d[1]] : tsArr[d[1] - 1];
+            mLastAnaReleaseTimer = d[2];
 
-            var geom = [faceRadiusCm, distCm] as Lang.Array<Lang.Float>;
-            var outBufs = [
-                new [effCount] as Lang.Array<Lang.Float>,
-                new [effCount] as Lang.Array<Lang.Float>,
-                new [effCount] as Lang.Array<Lang.Float>,
-                new [effCount] as Lang.Array<Lang.Float>
+            outBufs = [
+                new [d[1]] as Lang.Array<Lang.Float>,
+                new [d[1]] as Lang.Array<Lang.Float>,
+                new [d[1]] as Lang.Array<Lang.Float>,
+                new [d[1]] as Lang.Array<Lang.Float>,
+                [
+                    (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr.equals("Compound")) ? 40.0 : 61.0))),
+                    (distanceM * 100.0 > 1000.0) ? (distanceM * 100.0) : 1000.0
+                ] as Lang.Array<Lang.Float>,
+                null
             ];
-            var refVec = $.projectAimingTrajectory(imu, tsArr, effCount, geom, outBufs, mCalZeroVec, mHasHardwareGyro && !isLowRamDevice, bowWristStr);
-            var idxPair = $.findSettleAndPrepIndices(
-                [outBufs[0], outBufs[1], outBufs[2], imu[3], imu[4], imu[5], imu[0], imu[1], imu[2], outBufs[3]],
-                tsArr,
-                effCount,
-                faceRadiusCm,
-                isAutoShot,
-                refVec,
-                mSettleScale,
-                mCalZeroVec
-            );
-            var prepStartIdx = idxPair[0];
-            var settleIdx = idxPair[1];
+            preSettleBufs = $.computeAimingRefAndGyroBias(imu, tsArr, d[1], mCalZeroVec, mHasHardwareGyro && !isLowRamDevice);
+            $.runSixAxisFusionLoop(imu, tsArr, d[1], preSettleBufs, outBufs[4], outBufs, bowWristStr);
+            outBufs[5] = [preSettleBufs[3], preSettleBufs[4], preSettleBufs[5], preSettleBufs[9]] as Lang.Array<Lang.Float>;
 
-            var prepSec = ((tsArr[settleIdx] - tsArr[prepStartIdx]).toFloat() / 1000.0);
-            if (prepSec < 0.4) { prepSec = 0.4; }
-            if (prepSec > (isAutoShot ? 6.5 : 10.0)) { prepSec = isAutoShot ? 6.5 : 10.0; }
-            var aimSec = ((releaseTimer - tsArr[settleIdx]).toFloat() / 1000.0);
-            if (aimSec < 0.5) { aimSec = 0.5; }
-            if (aimSec > (isAutoShot ? 14.0 : 24.0)) { aimSec = isAutoShot ? 14.0 : 24.0; }
+            imu = [outBufs[0], outBufs[1], outBufs[2], imu[3], imu[4], imu[5], imu[0], imu[1], imu[2], outBufs[3]];
+            preSettleBufs = $.buildTrajectoryPrefixBufs(imu, tsArr, d[1], mSettleScale, outBufs[5][3] > 0.5);
+            d[4] = $.findSettleIndexWithMask(imu, preSettleBufs[0], tsArr, d[1], preSettleBufs[1]);
+            preSettleBufs = preSettleBufs[0];
+            d[3] = $.findPrepStartIndexSliding(imu, preSettleBufs, tsArr, d[4], outBufs[4][0], isAutoShot, outBufs[5], mCalZeroVec);
+            preSettleBufs = null;
 
-            var metrics = $.computeAimAndFollowMetrics(
-                [outBufs[0], outBufs[1], imu[0], imu[1], imu[2]],
+            imu = [outBufs[0], outBufs[1], imu[6], imu[7], imu[8]];
+            preSettleBufs = $.computeWeightedAimSwayAndMoa(imu, tsArr, [d[4], d[1], d[0], d[2]] as Lang.Array<Lang.Number>, outBufs[4]);
+            ring = $.computePostReleaseAndBreakMetrics(
+                imu,
                 tsArr,
-                [settleIdx, effCount, count, releaseTimer] as Lang.Array<Lang.Number>,
-                refVec,
-                geom,
+                [d[1], d[0], d[2]] as Lang.Array<Lang.Number>,
+                outBufs[5],
+                [outBufs[4][0], preSettleBufs[3], preSettleBufs[4]] as Lang.Array<Lang.Float>,
                 ring,
                 [mAnaCount, mAnaIdx, mAnaSize] as Lang.Array<Lang.Number>
             );
-            var nxArr = outBufs[0] as Lang.Array<Lang.Float>;
-            var nyArr = outBufs[1] as Lang.Array<Lang.Float>;
-            var pOut = $.buildSampledPolylineJson(nxArr, nyArr, prepStartIdx, settleIdx - prepStartIdx, isLowRamDevice ? 4 : 10, effCount);
-            var aOut = $.buildSampledPolylineJson(nxArr, nyArr, settleIdx, (effCount - 1) - settleIdx, isLowRamDevice ? 8 : 22, effCount);
-            var rPair = "[" + $.fmtMilli3(nxArr[effCount - 1]) + "," + $.fmtMilli3(nyArr[effCount - 1]) + "]";
-            var estHz = (effCount > 1 && (tsArr[effCount - 1] - tsArr[0]) >= 40)
-                ? (((effCount - 1) * 1000) / (tsArr[effCount - 1] - tsArr[0]))
-                : (isLowRamDevice ? 12 : 25);
-            emitAnalysisShotPayload(
-                releaseTimer,
-                prepSec,
-                aimSec,
-                metrics,
-                faceRadiusCm,
-                pOut,
-                aOut,
-                rPair,
-                [(refVec[3] > 0.5) ? 1 : 0, estHz, effCount] as Lang.Array<Lang.Number>
+            imu = null;
+            d = emitAnalysisShotPayload(
+                d[2],
+                $.clampF(((tsArr[d[4]] - tsArr[d[3]]).toFloat() / 1000.0), 0.4, isAutoShot ? 6.5 : 10.0),
+                $.clampF(((d[2] - tsArr[d[4]]).toFloat() / 1000.0), 0.5, isAutoShot ? 14.0 : 24.0),
+                [preSettleBufs[0], preSettleBufs[1], preSettleBufs[2], ring[0], ring[1], ring[2]] as Lang.Array<Lang.Float>,
+                outBufs[4][0],
+                $.buildSampledPolylineJson(outBufs[0], outBufs[1], d[3], d[4] - d[3], isLowRamDevice ? 4 : 10, d[1]),
+                $.buildSampledPolylineJson(outBufs[0], outBufs[1], d[4], (d[1] - 1) - d[4], isLowRamDevice ? 8 : 22, d[1]),
+                "[" + $.fmtMilli3(outBufs[0][d[1] - 1]) + "," + $.fmtMilli3(outBufs[1][d[1] - 1]) + "]",
+                [
+                    (outBufs[5][3] > 0.5) ? 1 : 0,
+                    (d[1] > 1 && (tsArr[d[1] - 1] - tsArr[0]) >= 40)
+                        ? (((d[1] - 1) * 1000) / (tsArr[d[1] - 1] - tsArr[0]))
+                        : (isLowRamDevice ? 12 : 25),
+                    d[1]
+                ] as Lang.Array<Lang.Number>
             );
+            outBufs = null;
+            tsArr = null;
+            ring = null;
+            preSettleBufs = null;
+            enqueueWatchCommand("ANALYSIS_SHOT", d, 1);
+            saveStateToStorage();
+            requestUpdateIfActive();
             mApp.clearRuntimeStage();
             syncHighFreqAccelerometer();
         } catch (exFin) {
@@ -2616,9 +2615,9 @@ class Archery101010WatchView extends WatchUi.View {
         var reqStart = $.extractJsonLong(calJson, "\"manualStartAt\":");
         var reqStop = $.extractJsonLong(calJson, "\"manualStopAt\":");
         var isWatchOrigStart = (calJson.find("\"manualStartSource\":\"watch\"") != null);
-        if (!mManualBaselineSeeded && !manualAnalysisRecording) {
+        if (!mManualBaselineSeeded) {
             mManualBaselineSeeded = true;
-            if (isWatchOrigStart) {
+            if (manualAnalysisRecording || isWatchOrigStart) {
                 if (reqStart != null && reqStart > 0l) {
                     mLastRemoteStartTs = reqStart;
                     mLastConsumedStartTs = reqStart;
@@ -2666,10 +2665,16 @@ class Archery101010WatchView extends WatchUi.View {
                 mLastRemoteStartTs = reqStart;
             }
             if (manualAnalysisRecording) {
-                if (!mManualStartFromWatch && !isWatchOrigStart && reqStart != null && reqStart > 0l && reqStop > reqStart) {
-                    mManualStartPhoneTs = reqStart;
+                if (mManualStartFromWatch) {
+                    if (isWatchOrigStart && reqStart != null && reqStart > 0l && reqStop > reqStart && stopWallAge <= 20000l && stopDocAge <= 15000l && (mManualStartPhoneTs <= 0l || reqStop >= (mManualStartPhoneTs - 4000l))) {
+                        stopManualAnalysisWithPhoneTs(false, defaultLagMs, reqStop);
+                    }
+                } else {
+                    if (!isWatchOrigStart && reqStart != null && reqStart > 0l && reqStop > reqStart) {
+                        mManualStartPhoneTs = reqStart;
+                    }
+                    stopManualAnalysisWithPhoneTs(false, defaultLagMs, reqStop);
                 }
-                stopManualAnalysisWithPhoneTs(false, defaultLagMs, reqStop);
             } else if (!isWatchOrigStart && stopWallAge <= 35000l && stopDocAge <= 25000l && reqStart != null && reqStart > 0l && reqStop > reqStart && reqStart != mLastConsumedStartTs) {
                 emitLateManualWindowFromPhone(reqStart, reqStop, defaultLagMs);
             } else if (reqStart != null && reqStart > 0l) {
@@ -3615,7 +3620,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.213";
+const APP_VER_LABEL = "v2.214";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 
@@ -3884,13 +3889,12 @@ function formatWalkedDual(meters as Lang.Number, isImperial as Lang.Boolean) as 
 }
 
 function fmtSigned3(val as Lang.Float) as Lang.String {
-    var neg = (val < 0.0);
-    var absVal = neg ? -val : val;
-    var scaled = (absVal * 1000.0 + 0.5).toNumber();
-    var whole = scaled / 1000;
+    var safeVal = (val >= -9999.0 && val <= 9999.0) ? val : 0.0;
+    var neg = (safeVal < 0.0);
+    var scaled = ((neg ? -safeVal : safeVal) * 1000.0 + 0.5).toNumber();
     var frac = scaled % 1000;
     var pad = (frac < 10) ? "00" : ((frac < 100) ? "0" : "");
-    return (neg ? "-" : "") + whole.toString() + "." + pad + frac.toString();
+    return (neg ? "-" : "") + (scaled / 1000).toString() + "." + pad + frac.toString();
 }
 
 function fmtMilli3(val as Lang.Float) as Lang.String {
@@ -3898,7 +3902,7 @@ function fmtMilli3(val as Lang.Float) as Lang.String {
 }
 
 function clampF(val as Lang.Float, minV as Lang.Float, maxV as Lang.Float) as Lang.Float {
-    if (val < minV) { return minV; }
+    if (!(val >= minV)) { return minV; }
     if (val > maxV) { return maxV; }
     return val;
 }
@@ -3916,7 +3920,7 @@ function vibeDone() as Lang.Array<Attention.VibeProfile> {
 }
 
 function fmtTenths1(val as Lang.Float) as Lang.String {
-    var safe = (val >= 0.0) ? val : 0.0;
+    var safe = (val >= 0.0 && val <= 9999.0) ? val : 0.0;
     var scaled = (safe * 10.0 + 0.5).toNumber();
     return (scaled / 10).toString() + "." + (scaled % 10).toString();
 }
@@ -3929,12 +3933,16 @@ function buildSampledPolylineJson(
     maxSteps as Lang.Number,
     effCount as Lang.Number
 ) as Lang.String {
+    if (effCount <= 0) {
+        return "[]";
+    }
     var safeSpan = (span >= 1) ? span : 1;
     var steps = (safeSpan >= maxSteps) ? maxSteps : (safeSpan + 1);
     if (steps < 2) { steps = 2; }
     var out = "[";
     for (var i = 0; i < steps; i++) {
         var srcIdx = fromIdx + ((i * safeSpan) / (steps - 1));
+        if (srcIdx < 0) { srcIdx = 0; }
         if (srcIdx >= effCount) { srcIdx = effCount - 1; }
         if (i > 0) { out = out + ","; }
         out = out + "[" + fmtMilli3(nxArr[srcIdx]) + "," + fmtMilli3(nyArr[srcIdx]) + "]";
@@ -4232,63 +4240,6 @@ function findReleaseEffectiveCount(
 }
 
 (:typecheck(false))
-function projectAimingTrajectory(
-    imu as Lang.Array,
-    tsArr as Lang.Array<Lang.Number>,
-    effCount as Lang.Number,
-    geom as Lang.Array<Lang.Float>,
-    outBufs as Lang.Array,
-    calZeroVec as Lang.Array<Lang.Number>?,
-    allowHwGyro as Lang.Boolean,
-    bowWrist as Lang.String
-) as Lang.Array<Lang.Float> {
-    var refs = computeAimingRefAndGyroBias(imu, tsArr, effCount, calZeroVec, allowHwGyro);
-    runSixAxisFusionLoop(imu, tsArr, effCount, refs, geom, outBufs, bowWrist);
-    return [refs[3], refs[4], refs[5], refs[9]] as Lang.Array<Lang.Float>;
-}
-
-(:typecheck(false))
-function findSettleAndPrepIndices(
-    vecs as Lang.Array,
-    tsArr as Lang.Array<Lang.Number>,
-    effCount as Lang.Number,
-    faceRadiusCm as Lang.Float,
-    isAutoShot as Lang.Boolean,
-    anchorVec as Lang.Array<Lang.Float>,
-    settleScale as Lang.Float,
-    calZeroVec as Lang.Array<Lang.Number>?
-) as Lang.Array<Lang.Number> {
-    var built = buildTrajectoryPrefixBufs(vecs, tsArr, effCount, settleScale, anchorVec[3] > 0.5);
-    var preSettleBufs = built[0] as Lang.Array;
-    var settleIdx = findSettleIndexWithMask(vecs, preSettleBufs, tsArr, effCount, built[1] as Lang.Array<Lang.Float>);
-    var prepStartIdx = findPrepStartIndexSliding(vecs, preSettleBufs, tsArr, settleIdx, faceRadiusCm, isAutoShot, anchorVec, calZeroVec);
-    return [prepStartIdx, settleIdx] as Lang.Array<Lang.Number>;
-}
-
-(:typecheck(false))
-function computeAimAndFollowMetrics(
-    vecs as Lang.Array,
-    tsArr as Lang.Array<Lang.Number>,
-    bounds as Lang.Array<Lang.Number>,
-    refVec as Lang.Array<Lang.Float>,
-    geom as Lang.Array<Lang.Float>,
-    anaRing as Lang.Array?,
-    anaMeta as Lang.Array<Lang.Number>
-) as Lang.Array<Lang.Float> {
-    var aimCore = computeWeightedAimSwayAndMoa(vecs, tsArr, bounds, geom);
-    var tailMetrics = computePostReleaseAndBreakMetrics(
-        vecs,
-        tsArr,
-        [bounds[1], bounds[2], bounds[3]] as Lang.Array<Lang.Number>,
-        refVec,
-        [geom[0], aimCore[3], aimCore[4]] as Lang.Array<Lang.Float>,
-        anaRing,
-        anaMeta
-    );
-    return [aimCore[0], aimCore[1], aimCore[2], tailMetrics[0], tailMetrics[1], tailMetrics[2]] as Lang.Array<Lang.Float>;
-}
-
-(:typecheck(false))
 function computePostReleaseAndBreakMetrics(
     vecs as Lang.Array,
     tsArr as Lang.Array<Lang.Number>,
@@ -4300,109 +4251,93 @@ function computePostReleaseAndBreakMetrics(
 ) as Lang.Array<Lang.Float> {
     var nxArr = vecs[0] as Lang.Array<Lang.Float>;
     var nyArr = vecs[1] as Lang.Array<Lang.Float>;
-    var xs = vecs[2] as Lang.Array<Lang.Float>;
-    var ys = vecs[3] as Lang.Array<Lang.Float>;
-    var zs = vecs[4] as Lang.Array<Lang.Float>;
-    var effCount = bounds[0];
-    var count = bounds[1];
-    var releaseTimer = bounds[2];
-    var faceRadiusCm = aimCfg[0];
-
-    // Post-release [releaseTimer + 80ms .. releaseTimer + 340ms] Follow-Through bow-arm stability (1 m/s² = 101.9716 mg)
     var fAx = 0.0;
     var fAy = 0.0;
     var fAz = 0.0;
-    var fN = 0;
-    for (var fi = effCount; fi < count; fi++) {
-        var dtPost = tsArr[fi] - releaseTimer;
-        if (dtPost >= 80 && dtPost <= 340) {
-            fAx = fAx + xs[fi];
-            fAy = fAy + ys[fi];
-            fAz = fAz + zs[fi];
-            fN = fN + 1;
+    var n = 0;
+    var i;
+    var rIdx;
+    for (i = bounds[0]; i < bounds[1]; i++) {
+        rIdx = tsArr[i] - bounds[2];
+        if (rIdx >= 80 && rIdx <= 340) {
+            fAx = fAx + vecs[2][i];
+            fAy = fAy + vecs[3][i];
+            fAz = fAz + vecs[4][i];
+            n = n + 1;
         }
     }
-    if (fN < 2 && anaRing != null && anaRing[0] != null && anaRing[1] != null && anaRing[2] != null && anaRing[3] != null) {
-        var ringCount = anaMeta[0];
-        var ringIdx = anaMeta[1];
-        var ringSize = anaMeta[2];
-        for (var ri = 0; ri < ringCount; ri++) {
-            var rIdx = (ringIdx - 1 - ri + ringSize) % ringSize;
-            var rt = anaRing[0][rIdx];
-            if (rt == null || rt < releaseTimer + 80) {
+    if (n < 2 && anaRing != null && anaRing[0] != null && anaRing[1] != null && anaRing[2] != null && anaRing[3] != null) {
+        for (i = 0; i < anaMeta[0]; i++) {
+            rIdx = (anaMeta[1] - 1 - i + anaMeta[2]) % anaMeta[2];
+            if (anaRing[0][rIdx] == null || anaRing[0][rIdx] < bounds[2] + 80) {
                 break;
             }
-            if (rt <= releaseTimer + 340 && anaRing[1][rIdx] != null && anaRing[2][rIdx] != null && anaRing[3][rIdx] != null) {
+            if (anaRing[0][rIdx] <= bounds[2] + 340 && anaRing[1][rIdx] != null && anaRing[2][rIdx] != null && anaRing[3][rIdx] != null) {
                 fAx = fAx + anaRing[1][rIdx];
                 fAy = fAy + anaRing[2][rIdx];
                 fAz = fAz + anaRing[3][rIdx];
-                fN = fN + 1;
+                n = n + 1;
             }
         }
     }
     var ftPct = 92;
-    if (fN >= 2) {
-        fAx = fAx / fN;
-        fAy = fAy / fN;
-        fAz = fAz / fN;
-        var fDriftMs2 = Math.sqrt(
+    if (n >= 2) {
+        fAx = fAx / n;
+        fAy = fAy / n;
+        fAz = fAz / n;
+        fAx = Math.sqrt(
             (fAx - refVec[0]) * (fAx - refVec[0]) +
             (fAy - refVec[1]) * (fAy - refVec[1]) +
             (fAz - refVec[2]) * (fAz - refVec[2])
         ).toFloat() / 101.9716;
-        var adjDrift = (fDriftMs2 > 0.85) ? (fDriftMs2 - 0.85) : 0.0;
-        ftPct = (100.0 - adjDrift * 9.5 + 0.5).toNumber();
-        if (ftPct < 42) { ftPct = 42; }
-        if (ftPct > 99) { ftPct = 99; }
+        fAy = (fAx > 0.85) ? (fAx - 0.85) : 0.0;
+        ftPct = (clampF(100.0 - fAy * 9.5, 42.0, 99.0) + 0.5).toNumber();
     }
 
-    // Exact 500ms Release Jump (max disp) & [releaseTimer - 650 .. -280] Pre-Break anticipation check
-    var halfStart = effCount - 1;
-    for (var hs = 0; hs < effCount; hs++) {
-        if (tsArr[hs] >= releaseTimer - 500) {
-            halfStart = hs;
+    rIdx = bounds[0] - 1;
+    for (i = 0; i < bounds[0]; i++) {
+        if (tsArr[i] >= bounds[2] - 500) {
+            rIdx = i;
             break;
         }
     }
     var relJumpCm = 0.6;
-    if ((effCount - halfStart) >= 2) {
-        var maxDisp = 0.0;
-        for (var hd = halfStart; hd < effCount; hd++) {
-            var dCm = Math.sqrt(
-                (nxArr[hd] - nxArr[halfStart]) * (nxArr[hd] - nxArr[halfStart]) +
-                (nyArr[hd] - nyArr[halfStart]) * (nyArr[hd] - nyArr[halfStart])
-            ).toFloat() * faceRadiusCm;
-            if (dCm > maxDisp) { maxDisp = dCm; }
+    if ((bounds[0] - rIdx) >= 2) {
+        fAx = 0.0;
+        for (i = rIdx; i < bounds[0]; i++) {
+            fAy = Math.sqrt(
+                (nxArr[i] - nxArr[rIdx]) * (nxArr[i] - nxArr[rIdx]) +
+                (nyArr[i] - nyArr[rIdx]) * (nyArr[i] - nyArr[rIdx])
+            ).toFloat() * aimCfg[0];
+            if (fAy > fAx) { fAx = fAy; }
         }
-        relJumpCm = maxDisp;
+        relJumpCm = fAx;
     }
-    if (relJumpCm < 0.2) { relJumpCm = 0.2; }
-    if (relJumpCm > faceRadiusCm * 0.6) { relJumpCm = faceRadiusCm * 0.6; }
+    relJumpCm = clampF(relJumpCm, 0.2, aimCfg[0] * 0.6);
 
-    var pbSumX = 0.0;
-    var pbSumY = 0.0;
-    var pbN = 0;
-    for (var pb = 0; pb < effCount; pb++) {
-        if (tsArr[pb] >= releaseTimer - 650 && tsArr[pb] <= releaseTimer - 280) {
-            pbSumX = pbSumX + nxArr[pb];
-            pbSumY = pbSumY + nyArr[pb];
-            pbN = pbN + 1;
+    fAx = 0.0;
+    fAy = 0.0;
+    n = 0;
+    for (i = 0; i < bounds[0]; i++) {
+        if (tsArr[i] >= bounds[2] - 650 && tsArr[i] <= bounds[2] - 280) {
+            fAx = fAx + nxArr[i];
+            fAy = fAy + nyArr[i];
+            n = n + 1;
         }
     }
-    var pbRefNx = (pbN >= 2) ? (pbSumX / pbN) : aimCfg[1];
-    var pbRefNy = (pbN >= 2) ? (pbSumY / pbN) : aimCfg[2];
+    fAx = (n >= 2) ? (fAx / n) : aimCfg[1];
+    fAy = (n >= 2) ? (fAy / n) : aimCfg[2];
     var preBreakCm = 0.3;
-    for (var br = 0; br < effCount; br++) {
-        if (tsArr[br] > releaseTimer - 280) {
-            var bCm = Math.sqrt(
-                (nxArr[br] - pbRefNx) * (nxArr[br] - pbRefNx) +
-                (nyArr[br] - pbRefNy) * (nyArr[br] - pbRefNy)
-            ).toFloat() * faceRadiusCm;
-            if (bCm > preBreakCm) { preBreakCm = bCm; }
+    for (i = 0; i < bounds[0]; i++) {
+        if (tsArr[i] > bounds[2] - 280) {
+            fAz = Math.sqrt(
+                (nxArr[i] - fAx) * (nxArr[i] - fAx) +
+                (nyArr[i] - fAy) * (nyArr[i] - fAy)
+            ).toFloat() * aimCfg[0];
+            if (fAz > preBreakCm) { preBreakCm = fAz; }
         }
     }
-    if (preBreakCm < 0.2) { preBreakCm = 0.2; }
-    if (preBreakCm > faceRadiusCm * 0.6) { preBreakCm = faceRadiusCm * 0.6; }
+    preBreakCm = clampF(preBreakCm, 0.2, aimCfg[0] * 0.6);
     return [ftPct.toFloat(), relJumpCm, preBreakCm] as Lang.Array<Lang.Float>;
 }
 
@@ -4412,9 +4347,7 @@ function fastEmaAlpha(negLogOneMinusA as Lang.Float, dtRatio as Lang.Float) as L
         return 0.001;
     }
     var a = x / (1.0 + (0.5 * x) + (0.0833333 * x * x));
-    if (a < 0.005) { return 0.005; }
-    if (a > 0.92) { return 0.92; }
-    return a.toFloat();
+    return clampF(a.toFloat(), 0.005, 0.92);
 }
 
 (:typecheck(false))
@@ -4432,12 +4365,12 @@ function extractDecimatedWindowArrays(anaBufs as Lang.Array, meta as Lang.Array<
     var anaSize = meta[2];
     var winStart = meta[3];
     var endT = meta[4];
-
     var rawCount = 0;
-    for (var i = 0; i < anaCount; i++) {
-        var idx = (anaIdx - 1 - i + anaSize) % anaSize;
-        var st = aT[idx];
-        if (st != null && st >= winStart && st <= endT) {
+    var i;
+    var idx;
+    for (i = 0; i < anaCount; i++) {
+        idx = (anaIdx - 1 - i + anaSize) % anaSize;
+        if (aT[idx] != null && aT[idx] >= winStart && aT[idx] <= endT) {
             rawCount = rawCount + 1;
         }
     }
@@ -4446,116 +4379,95 @@ function extractDecimatedWindowArrays(anaBufs as Lang.Array, meta as Lang.Array<
     }
 
     var matchIdx = new [rawCount] as Lang.Array<Lang.Number>;
-    var mWrite = rawCount - 1;
-    for (var j = 0; j < anaCount && mWrite >= 0; j++) {
-        var rIdx = (anaIdx - 1 - j + anaSize) % anaSize;
-        var rt = aT[rIdx];
-        if (rt != null && rt >= winStart && rt <= endT) {
-            matchIdx[mWrite] = rIdx;
-            mWrite = mWrite - 1;
+    var g = rawCount - 1;
+    for (i = 0; i < anaCount && g >= 0; i++) {
+        idx = (anaIdx - 1 - i + anaSize) % anaSize;
+        if (aT[idx] != null && aT[idx] >= winStart && aT[idx] <= endT) {
+            matchIdx[g] = idx;
+            g = g - 1;
         }
     }
 
-    var maxWork = (anaSize <= 185) ? 40 : ((anaSize <= 250) ? 110 : 185);
-    var count = (rawCount > maxWork) ? maxWork : rawCount;
+    idx = (anaSize <= 185) ? 40 : ((anaSize <= 250) ? 110 : 185);
+    var count = (rawCount > idx) ? idx : rawCount;
     var xs = new [count] as Lang.Array<Lang.Float>;
     var ys = new [count] as Lang.Array<Lang.Float>;
     var zs = new [count] as Lang.Array<Lang.Float>;
-    var pks = new [count] as Lang.Array<Lang.Float>;
     var gxs = new [count] as Lang.Array<Lang.Float>;
     var gys = new [count] as Lang.Array<Lang.Float>;
     var gzs = new [count] as Lang.Array<Lang.Float>;
+    var pks = new [count] as Lang.Array<Lang.Float>;
     var tsArr = new [count] as Lang.Array<Lang.Number>;
-    for (var c = 0; c < count; c++) {
-        var gStart = (c * rawCount) / count;
-        var gEnd = ((c + 1) * rawCount) / count;
+    var acc = new [8] as Lang.Array<Lang.Float>;
+    var gStart;
+    var gEnd;
+    var pkIdx;
+    var prevGMag;
+    var bx;
+    var by;
+    var bz;
+    for (i = 0; i < count; i++) {
+        gStart = (i * rawCount) / count;
+        gEnd = ((i + 1) * rawCount) / count;
         if (gEnd <= gStart) { gEnd = gStart + 1; }
         if (gEnd > rawCount) { gEnd = rawCount; }
-        var gCnt = gEnd - gStart;
-        var repIdx = matchIdx[gEnd - 1];
-        tsArr[c] = aT[repIdx];
-        if (gCnt == 1) {
-            xs[c] = (aAx[repIdx] != null) ? aAx[repIdx] : 0.0;
-            ys[c] = (aAy[repIdx] != null) ? aAy[repIdx] : 0.0;
-            zs[c] = (aAz[repIdx] != null) ? aAz[repIdx] : 1000.0;
-            pks[c] = (aPk != null && aPk[repIdx] != null) ? aPk[repIdx] : 0.0;
-            gxs[c] = (aGx != null && aGx[repIdx] != null) ? aGx[repIdx] : 0.0;
-            gys[c] = (aGy != null && aGy[repIdx] != null) ? aGy[repIdx] : 0.0;
-            gzs[c] = (aGz != null && aGz[repIdx] != null) ? aGz[repIdx] : 0.0;
+        idx = matchIdx[gEnd - 1];
+        tsArr[i] = aT[idx];
+        if ((gEnd - gStart) == 1) {
+            xs[i] = (aAx[idx] != null) ? aAx[idx] : 0.0;
+            ys[i] = (aAy[idx] != null) ? aAy[idx] : 0.0;
+            zs[i] = (aAz[idx] != null) ? aAz[idx] : 1000.0;
+            pks[i] = (aPk != null && aPk[idx] != null) ? aPk[idx] : 0.0;
+            gxs[i] = (aGx != null && aGx[idx] != null) ? aGx[idx] : 0.0;
+            gys[i] = (aGy != null && aGy[idx] != null) ? aGy[idx] : 0.0;
+            gzs[i] = (aGz != null && aGz[idx] != null) ? aGz[idx] : 0.0;
         } else {
-            decimateWindowBin(anaBufs, matchIdx, gStart, gEnd, c, [xs, ys, zs, pks, gxs, gys, gzs]);
+            acc[0] = 0.0; acc[1] = 0.0; acc[2] = 0.0;
+            acc[3] = 0.0; acc[4] = 0.0; acc[5] = 0.0;
+            acc[6] = 0.0; acc[7] = -1.0;
+            pkIdx = idx;
+            prevGMag = -1.0;
+            for (g = gStart; g < gEnd; g++) {
+                idx = matchIdx[g];
+                bx = (aAx[idx] != null) ? aAx[idx] : 0.0;
+                by = (aAy[idx] != null) ? aAy[idx] : 0.0;
+                bz = (aAz[idx] != null) ? aAz[idx] : 1000.0;
+                acc[0] = acc[0] + bx;
+                acc[1] = acc[1] + by;
+                acc[2] = acc[2] + bz;
+                bx = Math.sqrt(bx * bx + by * by + bz * bz).toFloat();
+                if ((bx - 1000.0).abs() > acc[7]) {
+                    acc[7] = (bx - 1000.0).abs();
+                    pkIdx = idx;
+                }
+                if (prevGMag >= 0.0 && (bx - prevGMag).abs() > acc[6]) {
+                    acc[6] = (bx - prevGMag).abs();
+                }
+                prevGMag = bx;
+                if (aPk != null && aPk[idx] != null && aPk[idx] > acc[6]) {
+                    acc[6] = aPk[idx];
+                }
+                if (aGx != null && aGx[idx] != null) { acc[3] = acc[3] + aGx[idx]; }
+                if (aGy != null && aGy[idx] != null) { acc[4] = acc[4] + aGy[idx]; }
+                if (aGz != null && aGz[idx] != null) { acc[5] = acc[5] + aGz[idx]; }
+            }
+            g = gEnd - gStart;
+            if (acc[7] > 120.0 && aAx[pkIdx] != null && aAy[pkIdx] != null && aAz[pkIdx] != null) {
+                xs[i] = aAx[pkIdx];
+                ys[i] = aAy[pkIdx];
+                zs[i] = aAz[pkIdx];
+            } else {
+                xs[i] = (acc[0] / g).toFloat();
+                ys[i] = (acc[1] / g).toFloat();
+                zs[i] = (acc[2] / g).toFloat();
+            }
+            pks[i] = acc[6];
+            gxs[i] = (acc[3] / g).toFloat();
+            gys[i] = (acc[4] / g).toFloat();
+            gzs[i] = (acc[5] / g).toFloat();
         }
     }
     return [xs, ys, zs, gxs, gys, gzs, pks, tsArr, count];
-}
-
-(:typecheck(false))
-function decimateWindowBin(
-    anaBufs as Lang.Array,
-    matchIdx as Lang.Array<Lang.Number>,
-    gStart as Lang.Number,
-    gEnd as Lang.Number,
-    outIdx as Lang.Number,
-    dst as Lang.Array
-) as Void {
-    var aAx = anaBufs[1] as Lang.Array<Lang.Float>;
-    var aAy = anaBufs[2] as Lang.Array<Lang.Float>;
-    var aAz = anaBufs[3] as Lang.Array<Lang.Float>;
-    var aPk = anaBufs[4];
-    var aGx = anaBufs[5];
-    var aGy = anaBufs[6];
-    var aGz = anaBufs[7];
-    var gCnt = gEnd - gStart;
-    var repIdx = matchIdx[gEnd - 1];
-    var sumX = 0.0;
-    var sumY = 0.0;
-    var sumZ = 0.0;
-    var sumGx = 0.0;
-    var sumGy = 0.0;
-    var sumGz = 0.0;
-    var maxPk = 0.0;
-    var maxDev = -1.0;
-    var pkIdx = repIdx;
-    var prevGMag = -1.0;
-    for (var g = gStart; g < gEnd; g++) {
-        var bIdx = matchIdx[g];
-        var bx = (aAx[bIdx] != null) ? aAx[bIdx] : 0.0;
-        var by = (aAy[bIdx] != null) ? aAy[bIdx] : 0.0;
-        var bz = (aAz[bIdx] != null) ? aAz[bIdx] : 1000.0;
-        sumX = sumX + bx;
-        sumY = sumY + by;
-        sumZ = sumZ + bz;
-        var bMag = Math.sqrt(bx * bx + by * by + bz * bz).toFloat();
-        var bDev = (bMag - 1000.0).abs();
-        if (bDev > maxDev) {
-            maxDev = bDev;
-            pkIdx = bIdx;
-        }
-        if (prevGMag >= 0.0) {
-            var intraJump = (bMag - prevGMag).abs();
-            if (intraJump > maxPk) { maxPk = intraJump; }
-        }
-        prevGMag = bMag;
-        if (aPk != null && aPk[bIdx] != null && aPk[bIdx] > maxPk) {
-            maxPk = aPk[bIdx];
-        }
-        if (aGx != null && aGx[bIdx] != null) { sumGx = sumGx + aGx[bIdx]; }
-        if (aGy != null && aGy[bIdx] != null) { sumGy = sumGy + aGy[bIdx]; }
-        if (aGz != null && aGz[bIdx] != null) { sumGz = sumGz + aGz[bIdx]; }
-    }
-    if (maxDev > 120.0 && aAx[pkIdx] != null && aAy[pkIdx] != null && aAz[pkIdx] != null) {
-        dst[0][outIdx] = aAx[pkIdx];
-        dst[1][outIdx] = aAy[pkIdx];
-        dst[2][outIdx] = aAz[pkIdx];
-    } else {
-        dst[0][outIdx] = (sumX / gCnt).toFloat();
-        dst[1][outIdx] = (sumY / gCnt).toFloat();
-        dst[2][outIdx] = (sumZ / gCnt).toFloat();
-    }
-    dst[3][outIdx] = maxPk;
-    dst[4][outIdx] = (sumGx / gCnt).toFloat();
-    dst[5][outIdx] = (sumGy / gCnt).toFloat();
-    dst[6][outIdx] = (sumGz / gCnt).toFloat();
 }
 
 (:typecheck(false))
@@ -4579,18 +4491,22 @@ function buildImuPrefixBufs(imu as Lang.Array, count as Lang.Number) as Lang.Arr
     pAx[0] = 0.0;
     pAy[0] = 0.0;
     pAz[0] = 0.0;
+    var xi;
+    var yi;
+    var zi;
+    var magI;
     for (var i = 0; i < count; i++) {
-        var xi = xs[i];
-        var yi = ys[i];
-        var zi = zs[i];
-        var magI = Math.sqrt(xi * xi + yi * yi + zi * zi).toFloat();
-        var linI = (magI - 1000.0).abs();
-        var gyI = Math.sqrt(gxs[i] * gxs[i] + gys[i] * gys[i] + gzs[i] * gzs[i]).toFloat();
+        xi = xs[i];
+        yi = ys[i];
+        zi = zs[i];
+        magI = Math.sqrt(xi * xi + yi * yi + zi * zi).toFloat();
         magArr[i] = magI;
-        linArr[i] = linI;
-        gyArr[i] = gyI;
-        pLin[i + 1] = pLin[i] + linI;
-        pGy[i + 1] = pGy[i] + gyI;
+        magI = (magI - 1000.0).abs();
+        linArr[i] = magI;
+        pLin[i + 1] = pLin[i] + magI;
+        magI = Math.sqrt(gxs[i] * gxs[i] + gys[i] * gys[i] + gzs[i] * gzs[i]).toFloat();
+        gyArr[i] = magI;
+        pGy[i + 1] = pGy[i] + magI;
         pAx[i + 1] = pAx[i] + xi;
         pAy[i + 1] = pAy[i] + yi;
         pAz[i + 1] = pAz[i] + zi;
@@ -4606,7 +4522,6 @@ function findStillnessPlateau(
     count as Lang.Number,
     calZeroVec as Lang.Array<Lang.Number>?
 ) as Lang.Array {
-    var xs = imu[0] as Lang.Array<Lang.Float>;
     var ys = imu[1] as Lang.Array<Lang.Float>;
     var zs = imu[2] as Lang.Array<Lang.Float>;
     var pLin = preImu[3] as Lang.Array<Lang.Float>;
@@ -4614,63 +4529,76 @@ function findStillnessPlateau(
     var pAx = preImu[5] as Lang.Array<Lang.Float>;
     var pAy = preImu[6] as Lang.Array<Lang.Float>;
     var pAz = preImu[7] as Lang.Array<Lang.Float>;
-
-    var calMode = 0; // 0: none, 1: rest, 2: aim
+    var calMode = 0;
     var czX = 0.0;
     var czY = 0.0;
     var czZ = 0.0;
+    var a;
+    var b;
+    var c;
+    var d;
     if (calZeroVec != null && calZeroVec.size() == 3) {
         czX = calZeroVec[0].toFloat();
         czY = calZeroVec[1].toFloat();
         czZ = calZeroVec[2].toFloat();
-        var czNorm = Math.sqrt(czX * czX + czY * czY + czZ * czZ).toFloat();
-        if (czNorm >= 600.0 && czNorm <= 1350.0) {
-            var isAimCal = ((czX.abs() / czNorm) <= 0.55) && (Math.sqrt(czY * czY + czZ * czZ).toFloat() >= 690.0);
-            calMode = isAimCal ? 2 : 1;
+        a = Math.sqrt(czX * czX + czY * czY + czZ * czZ).toFloat();
+        if (a >= 600.0 && a <= 1350.0) {
+            calMode = (((czX.abs() / a) <= 0.55) && (Math.sqrt(czY * czY + czZ * czZ).toFloat() >= 690.0)) ? 2 : 1;
         }
     }
 
     var bestPlatIdx = -1;
     var bestPlatScore = -1.0;
     var curRunStart = -1;
-    var platVec = [xs[count - 1], ys[count - 1], zs[count - 1]] as Lang.Array<Lang.Float>;
+    var platVec = [imu[0][count - 1], ys[count - 1], zs[count - 1]] as Lang.Array<Lang.Float>;
     var winDurTotal = (tsArr[count - 1] - tsArr[0] > 1000) ? (tsArr[count - 1] - tsArr[0]).toFloat() : 1000.0;
     var wFrom = 0;
+    var w;
+    var mAx;
+    var mAy;
+    var mAz;
 
     for (var pScan = 3; pScan < count; pScan++) {
         while (wFrom < pScan && (tsArr[pScan] - tsArr[wFrom]) > 350) {
             wFrom = wFrom + 1;
         }
-        var wCnt = (pScan - wFrom) + 1;
-        var mAx = (pAx[pScan + 1] - pAx[wFrom]) / wCnt;
-        var mAy = (pAy[pScan + 1] - pAy[wFrom]) / wCnt;
-        var mAz = (pAz[pScan + 1] - pAz[wFrom]) / wCnt;
-        var minY = ys[wFrom];
-        var maxY = minY;
-        var minZ = zs[wFrom];
-        var maxZ = minZ;
-        for (var w = wFrom + 1; w <= pScan; w++) {
-            if (ys[w] < minY) { minY = ys[w]; }
-            if (ys[w] > maxY) { maxY = ys[w]; }
-            if (zs[w] < minZ) { minZ = zs[w]; }
-            if (zs[w] > maxZ) { maxZ = zs[w]; }
+        w = (pScan - wFrom) + 1;
+        mAx = (pAx[pScan + 1] - pAx[wFrom]) / w;
+        mAy = (pAy[pScan + 1] - pAy[wFrom]) / w;
+        mAz = (pAz[pScan + 1] - pAz[wFrom]) / w;
+        a = ys[wFrom];
+        b = a;
+        c = zs[wFrom];
+        d = c;
+        for (w = wFrom + 1; w <= pScan; w++) {
+            if (ys[w] < a) { a = ys[w]; }
+            if (ys[w] > b) { b = ys[w]; }
+            if (zs[w] < c) { c = zs[w]; }
+            if (zs[w] > d) { d = zs[w]; }
         }
-        var gNormW = Math.sqrt(mAx * mAx + mAy * mAy + mAz * mAz).toFloat();
-        if (gNormW < 400.0) { gNormW = 1000.0; }
-        var postureOk = ((mAx.abs() / gNormW) <= 0.80) && (Math.sqrt(mAy * mAy + mAz * mAz).toFloat() >= 570.0);
-        var spanOk = ((maxY - minY) <= 245.0) && ((maxZ - minZ) <= 245.0);
-        var calDist = (calMode > 0)
+        b = b - a;
+        d = d - c;
+        a = Math.sqrt(mAx * mAx + mAy * mAy + mAz * mAz).toFloat();
+        if (a < 400.0) { a = 1000.0; }
+        c = (calMode > 0)
             ? Math.sqrt((mAx - czX) * (mAx - czX) + (mAy - czY) * (mAy - czY) + (mAz - czZ) * (mAz - czZ)).toFloat()
             : 0.0;
-        var calOk = (calMode == 1) ? (calDist >= 183.0) : true;
-        if (postureOk && calOk && spanOk && ((pLin[pScan + 1] - pLin[wFrom]) / wCnt) <= 128.0 && ((pGy[pScan + 1] - pGy[wFrom]) / wCnt) <= 0.48) {
+        w = (pScan - wFrom) + 1;
+        if (
+            ((mAx.abs() / a) <= 0.80) &&
+            (Math.sqrt(mAy * mAy + mAz * mAz).toFloat() >= 570.0) &&
+            ((calMode == 1) ? (c >= 183.0) : true) &&
+            (b <= 245.0) &&
+            (d <= 245.0) &&
+            (((pLin[pScan + 1] - pLin[wFrom]) / w) <= 128.0) &&
+            (((pGy[pScan + 1] - pGy[wFrom]) / w) <= 0.48)
+        ) {
             if (curRunStart < 0) { curRunStart = pScan; }
-            var runDur = tsArr[pScan] - tsArr[curRunStart];
-            if (runDur >= 440 && (tsArr[pScan] - tsArr[0]) >= 640) {
-                var calBonus = (calMode == 2 && calDist <= 367.0) ? 150.0 : 0.0;
-                var pScore = runDur.toFloat() + (((tsArr[pScan] - tsArr[0]).toFloat() / winDurTotal) * 350.0) + calBonus;
-                if (pScore >= bestPlatScore) {
-                    bestPlatScore = pScore;
+            w = tsArr[pScan] - tsArr[curRunStart];
+            if (w >= 440 && (tsArr[pScan] - tsArr[0]) >= 640) {
+                a = w.toFloat() + (((tsArr[pScan] - tsArr[0]).toFloat() / winDurTotal) * 350.0) + ((calMode == 2 && c <= 367.0) ? 150.0 : 0.0);
+                if (a >= bestPlatScore) {
+                    bestPlatScore = a;
                     bestPlatIdx = pScan;
                     platVec[0] = mAx;
                     platVec[1] = mAy;
@@ -4707,8 +4635,14 @@ function resolveReleaseIndexAfterPlateau(
 
     var lo520 = 0;
     var hi45 = 0;
+    var sT;
+    var jk;
+    var maxJerk;
+    var dAx;
+    var dAy;
+    var dAz;
     for (var rScan = 3; rScan < count; rScan++) {
-        var sT = tsArr[rScan];
+        sT = tsArr[rScan];
         while (lo520 < rScan && tsArr[lo520] < (sT - 520)) {
             lo520 = lo520 + 1;
         }
@@ -4718,41 +4652,40 @@ function resolveReleaseIndexAfterPlateau(
         if (sT < searchStartMs || (tsArr[count - 1] - sT) > 9000) {
             continue;
         }
-        var magCur = magArr[rScan];
-        var maxJerk = pks[rScan];
-        for (var jk = 1; rScan - jk >= 0 && (jk <= 2 || (sT - tsArr[rScan - jk]) <= 90); jk++) {
-            var jump = (magCur - magArr[rScan - jk]).abs();
-            if (jump > maxJerk) { maxJerk = jump; }
+        maxJerk = pks[rScan];
+        for (jk = 1; rScan - jk >= 0 && (jk <= 2 || (sT - tsArr[rScan - jk]) <= 90); jk++) {
+            dAx = (magArr[rScan] - magArr[rScan - jk]).abs();
+            if (dAx > maxJerk) { maxJerk = dAx; }
         }
         if (maxJerk < minJerkMg || (linArr[rScan] + gyArr[rScan] * 112.0) < minImpMg) {
             continue;
         }
 
-        var preN = hi45 - lo520;
-        if (preN < 3) {
+        jk = hi45 - lo520;
+        if (jk < 3) {
             continue;
         }
-        if (((pLin[hi45] - pLin[lo520]) / preN) > 138.0 || ((pGy[hi45] - pGy[lo520]) / preN) > 0.55) {
+        if (((pLin[hi45] - pLin[lo520]) / jk) > 138.0 || ((pGy[hi45] - pGy[lo520]) / jk) > 0.55) {
             continue;
         }
         if (bestPlatIdx >= 0) {
-            var dAx = (((preBufs[5][hi45] - preBufs[5][lo520]) / preN) - platVec[0]).toFloat();
-            var dAy = (((preBufs[6][hi45] - preBufs[6][lo520]) / preN) - platVec[1]).toFloat();
-            var dAz = (((preBufs[7][hi45] - preBufs[7][lo520]) / preN) - platVec[2]).toFloat();
+            dAx = (((preBufs[5][hi45] - preBufs[5][lo520]) / jk) - platVec[0]).toFloat();
+            dAy = (((preBufs[6][hi45] - preBufs[6][lo520]) / jk) - platVec[1]).toFloat();
+            dAz = (((preBufs[7][hi45] - preBufs[7][lo520]) / jk) - platVec[2]).toFloat();
             if (Math.sqrt(dAx * dAx + dAy * dAy + dAz * dAz).toFloat() > 316.0) {
                 continue;
             }
         }
 
-        var onsetIdx = rScan;
-        while (onsetIdx > 4 && (sT - tsArr[onsetIdx - 1]) <= 90) {
-            if (linArr[onsetIdx - 1] <= 122.0 && gyArr[onsetIdx - 1] <= 0.45) {
+        jk = rScan;
+        while (jk > 4 && (sT - tsArr[jk - 1]) <= 90) {
+            if (linArr[jk - 1] <= 122.0 && gyArr[jk - 1] <= 0.45) {
                 break;
             }
-            onsetIdx = onsetIdx - 1;
+            jk = jk - 1;
         }
-        var preCount = (onsetIdx >= 5) ? onsetIdx : 4;
-        return (preCount <= count) ? preCount : count;
+        jk = (jk >= 5) ? jk : 4;
+        return (jk <= count) ? jk : count;
     }
 
     if (bestPlatIdx >= 4) {
@@ -4776,30 +4709,32 @@ function computeAimingRefAndGyroBias(
     var gxs = imu[3] as Lang.Array<Lang.Float>;
     var gys = imu[4] as Lang.Array<Lang.Float>;
     var gzs = imu[5] as Lang.Array<Lang.Float>;
-
-    var endMs = tsArr[effCount - 1];
     var refAx = 0.0;
     var refAy = 0.0;
     var refAz = 0.0;
     var refGx = 0.0;
     var refGy = 0.0;
     var refGz = 0.0;
+    var endMs = tsArr[effCount - 1];
     var refN = 0;
     var biasN = 0;
     var hasRealGyro = false;
-    for (var r = 0; r < effCount; r++) {
+    var r;
+    var a;
+    var b;
+    var c;
+    for (r = 0; r < effCount; r++) {
         if (gxs[r].abs() > 0.001 || gys[r].abs() > 0.001 || gzs[r].abs() > 0.001) {
             hasRealGyro = true;
         }
-        var ageMs = endMs - tsArr[r];
-        if (ageMs >= 85 && ageMs <= 900) {
+        if ((endMs - tsArr[r]) >= 85 && (endMs - tsArr[r]) <= 900) {
             refAx = refAx + xs[r];
             refAy = refAy + ys[r];
             refAz = refAz + zs[r];
             refN = refN + 1;
-            var rMag = Math.sqrt(xs[r] * xs[r] + ys[r] * ys[r] + zs[r] * zs[r]).toFloat();
-            var rGyMag = Math.sqrt(gxs[r] * gxs[r] + gys[r] * gys[r] + gzs[r] * gzs[r]).toFloat();
-            if ((rMag - 1000.0).abs() <= 46.0 && rGyMag <= 0.12) {
+            a = Math.sqrt(xs[r] * xs[r] + ys[r] * ys[r] + zs[r] * zs[r]).toFloat();
+            b = Math.sqrt(gxs[r] * gxs[r] + gys[r] * gys[r] + gzs[r] * gzs[r]).toFloat();
+            if ((a - 1000.0).abs() <= 46.0 && b <= 0.12) {
                 refGx = refGx + gxs[r];
                 refGy = refGy + gys[r];
                 refGz = refGz + gzs[r];
@@ -4808,12 +4743,11 @@ function computeAimingRefAndGyroBias(
         }
     }
     if (refN < 3) {
-        var refStart = (effCount > 8) ? (effCount - 8) : 0;
         refAx = 0.0; refAy = 0.0; refAz = 0.0; refN = 0;
-        for (var r2 = refStart; r2 < effCount; r2++) {
-            refAx = refAx + xs[r2];
-            refAy = refAy + ys[r2];
-            refAz = refAz + zs[r2];
+        for (r = (effCount > 8) ? (effCount - 8) : 0; r < effCount; r++) {
+            refAx = refAx + xs[r];
+            refAy = refAy + ys[r];
+            refAz = refAz + zs[r];
             refN = refN + 1;
         }
     }
@@ -4826,25 +4760,31 @@ function computeAimingRefAndGyroBias(
     var anchorAz = refAz;
 
     if (calZeroVec != null && calZeroVec.size() == 3) {
-        var czX = calZeroVec[0].toFloat();
-        var czY = calZeroVec[1].toFloat();
-        var czZ = calZeroVec[2].toFloat();
-        var czNorm = Math.sqrt(czX * czX + czY * czY + czZ * czZ).toFloat();
+        a = calZeroVec[0].toFloat();
+        b = calZeroVec[1].toFloat();
+        c = calZeroVec[2].toFloat();
+        var czNorm = Math.sqrt(a * a + b * b + c * c).toFloat();
         if (czNorm >= 600.0 && czNorm <= 1350.0) {
-            var dCal = Math.sqrt((anchorAx - czX) * (anchorAx - czX) + (anchorAy - czY) * (anchorAy - czY) + (anchorAz - czZ) * (anchorAz - czZ)).toFloat();
-            if (dCal <= 224.0) {
-                refAx = 0.85 * refAx + 0.15 * czX;
-                refAy = 0.85 * refAy + 0.15 * czY;
-                refAz = 0.85 * refAz + 0.15 * czZ;
+            czNorm = Math.sqrt((anchorAx - a) * (anchorAx - a) + (anchorAy - b) * (anchorAy - b) + (anchorAz - c) * (anchorAz - c)).toFloat();
+            if (czNorm <= 224.0) {
+                refAx = 0.85 * refAx + 0.15 * a;
+                refAy = 0.85 * refAy + 0.15 * b;
+                refAz = 0.85 * refAz + 0.15 * c;
             }
         }
     }
-    var biasGx = clampF((biasN >= 3) ? (refGx / biasN) : 0.0, -0.045, 0.045);
-    var biasGy = clampF((biasN >= 3) ? (refGy / biasN) : 0.0, -0.045, 0.045);
-    var biasGz = clampF((biasN >= 3) ? (refGz / biasN) : 0.0, -0.045, 0.045);
-
-    var useGyro = (hasRealGyro && allowHwGyro);
-    return [refAx, refAy, refAz, anchorAx, anchorAy, anchorAz, biasGx, biasGy, biasGz, useGyro ? 1.0 : 0.0] as Lang.Array<Lang.Float>;
+    return [
+        refAx,
+        refAy,
+        refAz,
+        anchorAx,
+        anchorAy,
+        anchorAz,
+        clampF((biasN >= 3) ? (refGx / biasN) : 0.0, -0.045, 0.045),
+        clampF((biasN >= 3) ? (refGy / biasN) : 0.0, -0.045, 0.045),
+        clampF((biasN >= 3) ? (refGz / biasN) : 0.0, -0.045, 0.045),
+        (hasRealGyro && allowHwGyro) ? 1.0 : 0.0
+    ] as Lang.Array<Lang.Float>;
 }
 
 (:typecheck(false))
@@ -4876,93 +4816,98 @@ function runSixAxisFusionLoop(
     var uz = refs[2] / refNorm;
     var ly = -wristSign * uz;
     var lz = wristSign * uy;
-    var lNorm = Math.sqrt(ly * ly + lz * lz).toFloat();
-    if (lNorm < 0.25) { lNorm = 0.25; }
-    ly = ly / lNorm;
-    lz = lz / lNorm;
+    var a = Math.sqrt(ly * ly + lz * lz).toFloat();
+    if (a < 0.25) { a = 0.25; }
+    ly = ly / a;
+    lz = lz / a;
     var refElevRad = Math.asin(clampF(wristSign * ux, -0.98, 0.98)).toFloat();
 
     var sAx = xs[0];
     var sAy = ys[0];
     var sAz = zs[0];
-    var initNorm = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
-    if (initNorm < 400.0) { initNorm = 1000.0; }
+    a = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
+    if (a < 400.0) { a = 1000.0; }
     var gYaw = 0.0;
-    var gPitch = -(Math.asin(clampF((wristSign * sAx) / initNorm, -0.98, 0.98)).toFloat() - refElevRad) * 0.28;
-    var useGyro = (refs[9] > 0.5);
+    var gPitch = -(Math.asin(clampF((wristSign * sAx) / a, -0.98, 0.98)).toFloat() - refElevRad) * 0.28;
     var defaultDt = clampF((n > 1) ? ((tsArr[1] - tsArr[0]).toFloat() / 1000.0) : 0.04, 0.002, 0.12);
-
-    for (var m = 0; m < n; m++) {
-        var dtSec = (m > 0) ? clampF((tsArr[m] - tsArr[m - 1]).toFloat() / 1000.0, 0.002, 0.12) : defaultDt;
-        var dtRatio = dtSec / 0.02;
-        var rawX = xs[m];
-        var rawY = ys[m];
-        var rawZ = zs[m];
-        var isShockM = ((Math.sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ).toFloat() - 1000.0).abs() > 56.0);
-        var alphaG = fastEmaAlpha(isShockM ? 0.051293 : 0.274437, dtRatio);
-        sAx = (1.0 - alphaG) * sAx + alphaG * rawX;
-        sAy = (1.0 - alphaG) * sAy + alphaG * rawY;
-        sAz = (1.0 - alphaG) * sAz + alphaG * rawZ;
+    var useGyro = (refs[9] > 0.5);
+    var m;
+    var dtSec;
+    var rawX;
+    var rawY;
+    var rawZ;
+    var cGx;
+    var cGy;
+    var cGz;
+    var b;
+    var isShockM;
+    for (m = 0; m < n; m++) {
+        dtSec = (m > 0) ? clampF((tsArr[m] - tsArr[m - 1]).toFloat() / 1000.0, 0.002, 0.12) : defaultDt;
+        rawX = xs[m];
+        rawY = ys[m];
+        rawZ = zs[m];
+        isShockM = ((Math.sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ).toFloat() - 1000.0).abs() > 56.0);
+        a = fastEmaAlpha(isShockM ? 0.051293 : 0.274437, dtSec / 0.02);
+        sAx = (1.0 - a) * sAx + a * rawX;
+        sAy = (1.0 - a) * sAy + a * rawY;
+        sAz = (1.0 - a) * sAz + a * rawZ;
         xs[m] = sAx;
         ys[m] = sAy;
         zs[m] = sAz;
-        var sNorm = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
-        if (sNorm < 400.0) { sNorm = 1000.0; }
-        var accPitch = -(Math.asin(clampF((wristSign * sAx) / sNorm, -0.98, 0.98)).toFloat() - refElevRad) * 0.28;
+        a = Math.sqrt(sAx * sAx + sAy * sAy + sAz * sAz).toFloat();
+        if (a < 400.0) { a = 1000.0; }
+        b = -(Math.asin(clampF((wristSign * sAx) / a, -0.98, 0.98)).toFloat() - refElevRad) * 0.28;
 
-        var cGx = (gxs[m] - refs[6]).toFloat();
-        var cGy = (gys[m] - refs[7]).toFloat();
-        var cGz = (gzs[m] - refs[8]).toFloat();
+        cGx = (gxs[m] - refs[6]).toFloat();
+        cGy = (gys[m] - refs[7]).toFloat();
+        cGz = (gzs[m] - refs[8]).toFloat();
         gxs[m] = cGx;
         gys[m] = cGy;
         gzs[m] = cGz;
         if (useGyro) {
-            var gShock = isShockM ? 0.08 : 1.0;
             if (m > 0) {
-                var alphaPitchAcc = fastEmaAlpha(0.174353, dtRatio);
-                gYaw = gYaw + (-(cGx * ux + cGy * uy + cGz * uz)) * gShock * dtSec * 0.28;
-                gPitch = (1.0 - alphaPitchAcc) * (gPitch + (-(cGy * ly + cGz * lz)) * gShock * dtSec * 0.28) + alphaPitchAcc * accPitch;
+                a = fastEmaAlpha(0.174353, dtSec / 0.02);
+                gYaw = gYaw + (-(cGx * ux + cGy * uy + cGz * uz)) * (isShockM ? 0.08 : 1.0) * dtSec * 0.28;
+                gPitch = (1.0 - a) * (gPitch + (-(cGy * ly + cGz * lz)) * (isShockM ? 0.08 : 1.0) * dtSec * 0.28) + a * b;
             } else {
-                gPitch = accPitch;
+                gPitch = b;
             }
         } else {
             gYaw = (((sAy - refs[1]) * ly + (sAz - refs[2]) * lz) / refNorm) * 0.35;
-            gPitch = accPitch;
+            gPitch = b;
         }
         nxArr[m] = gYaw;
         nyArr[m] = gPitch;
-        var linDeltaMs2 = Math.sqrt((rawX - sAx) * (rawX - sAx) + (rawY - sAy) * (rawY - sAy) + (rawZ - sAz) * (rawZ - sAz)).toFloat() / 101.9716;
-        enOut[m] = linDeltaMs2 + Math.sqrt(cGx * cGx + cGy * cGy + cGz * cGz).toFloat() * 1.6;
+        a = Math.sqrt((rawX - sAx) * (rawX - sAx) + (rawY - sAy) * (rawY - sAy) + (rawZ - sAz) * (rawZ - sAz)).toFloat() / 101.9716;
+        enOut[m] = a + Math.sqrt(cGx * cGx + cGy * cGy + cGz * cGz).toFloat() * 1.6;
         gdOut[m] = Math.sqrt((sAx - refs[3]) * (sAx - refs[3]) + (sAy - refs[4]) * (sAy - refs[4]) + (sAz - refs[5]) * (sAz - refs[5])).toFloat();
     }
 
-    var endMs = tsArr[n - 1];
-    var meanYaw = 0.0;
-    var meanPitch = 0.0;
+    a = 0.0;
+    b = 0.0;
     var cN = 0;
-    for (var c = 0; c < n; c++) {
-        if ((endMs - tsArr[c]) <= 1200) {
-            meanYaw = meanYaw + nxArr[c];
-            meanPitch = meanPitch + nyArr[c];
+    for (m = 0; m < n; m++) {
+        if ((tsArr[n - 1] - tsArr[m]) <= 1200) {
+            a = a + nxArr[m];
+            b = b + nyArr[m];
             cN = cN + 1;
         }
     }
     if (cN < 3) {
-        meanYaw = 0.0; meanPitch = 0.0; cN = 0;
-        var cFrom = (n > 5) ? (n - 5) : 0;
-        for (var c2 = cFrom; c2 < n; c2++) {
-            meanYaw = meanYaw + nxArr[c2];
-            meanPitch = meanPitch + nyArr[c2];
+        a = 0.0; b = 0.0; cN = 0;
+        for (m = (n > 5) ? (n - 5) : 0; m < n; m++) {
+            a = a + nxArr[m];
+            b = b + nyArr[m];
             cN = cN + 1;
         }
     }
     if (cN > 0) {
-        meanYaw = meanYaw / cN;
-        meanPitch = meanPitch / cN;
+        a = a / cN;
+        b = b / cN;
     }
-    for (var p = 0; p < n; p++) {
-        nxArr[p] = clampF(((Math.tan(nxArr[p] - meanYaw).toFloat() * geom[1]) / geom[0]).toFloat(), -1.08, 1.08);
-        nyArr[p] = clampF(((Math.tan(nyArr[p] - meanPitch).toFloat() * geom[1]) / geom[0]).toFloat(), -1.08, 1.08);
+    for (m = 0; m < n; m++) {
+        nxArr[m] = clampF(((Math.tan(nxArr[m] - a).toFloat() * geom[1]) / geom[0]).toFloat(), -1.08, 1.08);
+        nyArr[m] = clampF(((Math.tan(nyArr[m] - b).toFloat() * geom[1]) / geom[0]).toFloat(), -1.08, 1.08);
     }
 }
 
@@ -4978,7 +4923,6 @@ function buildTrajectoryPrefixBufs(
     var nyArr = vecs[1] as Lang.Array<Lang.Float>;
     var gdArr = vecs[2] as Lang.Array<Lang.Float>;
     var enArr = vecs[9] as Lang.Array<Lang.Float>;
-
     var radArr = new [effCount] as Lang.Array<Lang.Float>;
     var gyMagArr = new [effCount] as Lang.Array<Lang.Float>;
     var cumPath = new [effCount] as Lang.Array<Lang.Float>;
@@ -5000,26 +4944,32 @@ function buildTrajectoryPrefixBufs(
     var endMs = tsArr[effCount - 1];
     var baseAcc = [0.0, 0.0, 0.0, 0.0] as Lang.Array<Lang.Float>;
     var baseN = 0;
-    for (var b = 0; b < effCount; b++) {
-        var nxb = nxArr[b];
-        var nyb = nyArr[b];
-        var rVal = Math.sqrt(nxb * nxb + nyb * nyb).toFloat();
-        var gxb = vecs[3][b] as Lang.Float;
-        var gyb = vecs[4][b] as Lang.Float;
-        var gzb = vecs[5][b] as Lang.Float;
-        var gyVal = Math.sqrt(gxb * gxb + gyb * gyb + gzb * gzb).toFloat();
+    var b;
+    var nxb;
+    var nyb;
+    var rVal;
+    var gxb;
+    var gyb;
+    var gzb;
+    var gyVal;
+    var dtB;
+    for (b = 0; b < effCount; b++) {
+        nxb = nxArr[b];
+        nyb = nyArr[b];
+        rVal = Math.sqrt(nxb * nxb + nyb * nyb).toFloat();
+        gxb = vecs[3][b] as Lang.Float;
+        gyb = vecs[4][b] as Lang.Float;
+        gzb = vecs[5][b] as Lang.Float;
+        gyVal = Math.sqrt(gxb * gxb + gyb * gyb + gzb * gzb).toFloat();
         radArr[b] = rVal;
         gyMagArr[b] = gyVal;
         if (b == 0) {
             cumPath[0] = 0.0;
         } else {
-            var sDx = nxb - nxArr[b - 1];
-            var sDy = nyb - nyArr[b - 1];
-            cumPath[b] = cumPath[b - 1] + Math.sqrt(sDx * sDx + sDy * sDy).toFloat();
+            dtB = nxb - nxArr[b - 1];
+            cumPath[b] = cumPath[b - 1] + Math.sqrt(dtB * dtB + (nyb - nyArr[b - 1]) * (nyb - nyArr[b - 1])).toFloat();
         }
-        var dtB = (b > 0) ? ((tsArr[b] - tsArr[b - 1]).toFloat() / 1000.0) : 0.04;
-        if (dtB < 0.002) { dtB = 0.002; }
-        if (dtB > 0.12) { dtB = 0.12; }
+        dtB = clampF((b > 0) ? ((tsArr[b] - tsArr[b - 1]).toFloat() / 1000.0) : 0.04, 0.002, 0.12);
         pRad[b + 1] = pRad[b] + rVal;
         pGd[b + 1] = pGd[b] + gdArr[b];
         pEn[b + 1] = pEn[b] + enArr[b];
@@ -5028,8 +4978,7 @@ function buildTrajectoryPrefixBufs(
         pGyDt[b + 1] = pGyDt[b] + (gyb * dtB);
         pGzDt[b + 1] = pGzDt[b] + (gzb * dtB);
 
-        var bAge = endMs - tsArr[b];
-        if (bAge >= 100 && bAge <= 850) {
+        if ((endMs - tsArr[b]) >= 100 && (endMs - tsArr[b]) <= 850) {
             baseAcc[0] = baseAcc[0] + gdArr[b];
             baseAcc[1] = baseAcc[1] + gyVal;
             baseAcc[2] = baseAcc[2] + enArr[b];
@@ -5040,16 +4989,15 @@ function buildTrajectoryPrefixBufs(
     if (baseN < 3) {
         baseAcc = [0.0, 0.0, 0.0, 0.0] as Lang.Array<Lang.Float>;
         baseN = 0;
-        for (var b2 = (effCount > 6) ? (effCount - 6) : 0; b2 < effCount; b2++) {
-            baseAcc[0] = baseAcc[0] + gdArr[b2];
-            baseAcc[1] = baseAcc[1] + gyMagArr[b2];
-            baseAcc[2] = baseAcc[2] + enArr[b2];
-            baseAcc[3] = baseAcc[3] + radArr[b2];
+        for (b = (effCount > 6) ? (effCount - 6) : 0; b < effCount; b++) {
+            baseAcc[0] = baseAcc[0] + gdArr[b];
+            baseAcc[1] = baseAcc[1] + gyMagArr[b];
+            baseAcc[2] = baseAcc[2] + enArr[b];
+            baseAcc[3] = baseAcc[3] + radArr[b];
             baseN = baseN + 1;
         }
     }
-    var lims = computeSettleThresholdsFromBase(baseAcc, baseN, rawSettleScale, hasGyroData);
-    return [[radArr, gyMagArr, cumPath, pRad, pGd, pEn, pGyMag, pGxDt, pGyDt, pGzDt], lims];
+    return [[radArr, gyMagArr, cumPath, pRad, pGd, pEn, pGyMag, pGxDt, pGyDt, pGzDt], computeSettleThresholdsFromBase(baseAcc, baseN, rawSettleScale, hasGyroData)];
 }
 
 function computeSettleThresholdsFromBase(
@@ -5063,14 +5011,16 @@ function computeSettleThresholdsFromBase(
     var anchorMeanGy = (baseN > 0) ? (baseAcc[1] / baseN) : 0.03;
     var anchorMeanEn = (baseN > 0) ? (baseAcc[2] / baseN) : 0.12;
     var anchorMeanRad = (baseN > 0) ? (baseAcc[3] / baseN) : 0.09;
-
-    var gdLimitMg = clampF(((anchorMeanGd * 2.25 + 21.4 > 40.8) ? (anchorMeanGd * 2.25 + 21.4) : 40.8) * sc, 36.7, 114.2);
-    var gyLimit = clampF(((anchorMeanGy * 2.28 + 0.044 > 0.084) ? (anchorMeanGy * 2.28 + 0.044) : 0.084) * sc, 0.078, 0.20);
-    var enLimit = clampF(((anchorMeanEn * 2.28 + 0.31 > 0.70) ? (anchorMeanEn * 2.28 + 0.31) : 0.70) * sc, 0.62, 1.44);
-    var netDispLimit = clampF(((anchorMeanGy * 0.62 + 0.0098 > 0.0175) ? (anchorMeanGy * 0.62 + 0.0098) : 0.0175) * sc, 0.015, 0.032);
-    var settleRad = clampF(((anchorMeanRad * 2.05 + 0.06 > 0.21) ? (anchorMeanRad * 2.05 + 0.06) : 0.21) * sc, 0.16, 0.36);
-    var gravDriftLimitMg = clampF(((anchorMeanGd * 1.78 + 19.4 > 31.6) ? (anchorMeanGd * 1.78 + 19.4) : 31.6) * sc, 27.5, 75.5);
-    return [settleRad, gdLimitMg, gyLimit, enLimit, netDispLimit, gravDriftLimitMg, sc, hasGyroData ? 1.0 : 0.0] as Lang.Array<Lang.Float>;
+    return [
+        clampF(((anchorMeanRad * 2.05 + 0.06 > 0.21) ? (anchorMeanRad * 2.05 + 0.06) : 0.21) * sc, 0.16, 0.36),
+        clampF(((anchorMeanGd * 2.25 + 21.4 > 40.8) ? (anchorMeanGd * 2.25 + 21.4) : 40.8) * sc, 36.7, 114.2),
+        clampF(((anchorMeanGy * 2.28 + 0.044 > 0.084) ? (anchorMeanGy * 2.28 + 0.044) : 0.084) * sc, 0.078, 0.20),
+        clampF(((anchorMeanEn * 2.28 + 0.31 > 0.70) ? (anchorMeanEn * 2.28 + 0.31) : 0.70) * sc, 0.62, 1.44),
+        clampF(((anchorMeanGy * 0.62 + 0.0098 > 0.0175) ? (anchorMeanGy * 0.62 + 0.0098) : 0.0175) * sc, 0.015, 0.032),
+        clampF(((anchorMeanGd * 1.78 + 19.4 > 31.6) ? (anchorMeanGd * 1.78 + 19.4) : 31.6) * sc, 27.5, 75.5),
+        sc,
+        hasGyroData ? 1.0 : 0.0
+    ] as Lang.Array<Lang.Float>;
 }
 
 (:typecheck(false))
@@ -5090,13 +5040,6 @@ function findSettleIndexWithMask(
     var radArr = preBufs[0] as Lang.Array<Lang.Float>;
     var gyMagArr = preBufs[1] as Lang.Array<Lang.Float>;
     var cumPath = preBufs[2] as Lang.Array<Lang.Float>;
-    var pRad = preBufs[3] as Lang.Array<Lang.Float>;
-    var pGd = preBufs[4] as Lang.Array<Lang.Float>;
-    var pEn = preBufs[5] as Lang.Array<Lang.Float>;
-    var pGyMag = preBufs[6] as Lang.Array<Lang.Float>;
-    var pGxDt = preBufs[7] as Lang.Array<Lang.Float>;
-    var pGyDt = preBufs[8] as Lang.Array<Lang.Float>;
-    var pGzDt = preBufs[9] as Lang.Array<Lang.Float>;
     var settleRad = lims[0];
     var gdLimitMg = lims[1];
     var gyLimit = lims[2];
@@ -5105,65 +5048,74 @@ function findSettleIndexWithMask(
 
     var outMask = new [effCount] as Lang.Array<Lang.Boolean>;
     var prevIdx = 0;
-    for (var mi = 0; mi < effCount; mi++) {
-        var winStart = tsArr[mi] - 350;
-        while (prevIdx < mi && tsArr[prevIdx] < winStart) {
+    var i;
+    var wN;
+    var gyroOut;
+    var a;
+    var b;
+    var c;
+    var d;
+    for (i = 0; i < effCount; i++) {
+        while (prevIdx < i && tsArr[prevIdx] < (tsArr[i] - 350)) {
             prevIdx = prevIdx + 1;
         }
-        var wN = (mi - prevIdx) + 1;
-        var meanR = ((pRad[mi + 1] - pRad[prevIdx]) / wN).toFloat();
-        var meanG = ((pGd[mi + 1] - pGd[prevIdx]) / wN).toFloat();
-        var meanEn = ((pEn[mi + 1] - pEn[prevIdx]) / wN).toFloat();
-        var gyroOut = false;
+        wN = (i - prevIdx) + 1;
+        gyroOut = false;
         if (hasGyroData) {
-            var meanGy = ((pGyMag[mi + 1] - pGyMag[prevIdx]) / wN).toFloat();
-            var sGx = (pGxDt[mi + 1] - pGxDt[prevIdx]).toFloat();
-            var sGy = (pGyDt[mi + 1] - pGyDt[prevIdx]).toFloat();
-            var sGz = (pGzDt[mi + 1] - pGzDt[prevIdx]).toFloat();
-            var netDisp = Math.sqrt(sGx * sGx + sGy * sGy + sGz * sGz).toFloat();
-            gyroOut = (meanGy > gyLimit || netDisp > lims[4]);
+            a = (preBufs[7][i + 1] - preBufs[7][prevIdx]).toFloat();
+            b = (preBufs[8][i + 1] - preBufs[8][prevIdx]).toFloat();
+            c = (preBufs[9][i + 1] - preBufs[9][prevIdx]).toFloat();
+            d = Math.sqrt(a * a + b * b + c * c).toFloat();
+            gyroOut = ((((preBufs[6][i + 1] - preBufs[6][prevIdx]) / wN).toFloat() > gyLimit) || d > lims[4]);
         }
-        var dSx = (sxArr[mi] - sxArr[prevIdx]).toFloat();
-        var dSy = (syArr[mi] - syArr[prevIdx]).toFloat();
-        var dSz = (szArr[mi] - szArr[prevIdx]).toFloat();
-        var driftMg = Math.sqrt(dSx * dSx + dSy * dSy + dSz * dSz).toFloat();
+        a = (sxArr[i] - sxArr[prevIdx]).toFloat();
+        b = (syArr[i] - syArr[prevIdx]).toFloat();
+        c = (szArr[i] - szArr[prevIdx]).toFloat();
+        d = Math.sqrt(a * a + b * b + c * c).toFloat();
 
-        var pathLenNorm = (cumPath[mi] - cumPath[prevIdx]).toFloat();
-        var dNx = nxArr[mi] - nxArr[prevIdx];
-        var dNy = nyArr[mi] - nyArr[prevIdx];
-        var netDriftNorm = Math.sqrt(dNx * dNx + dNy * dNy).toFloat();
-        var isMonotonicApproach = (radArr[prevIdx] > settleRad * 0.85 && netDriftNorm > monoLimitNorm && pathLenNorm > 0.01 && (netDriftNorm / pathLenNorm) >= 0.82);
-        outMask[mi] = (meanR > settleRad || meanG > gdLimitMg || meanEn > lims[3] || gyroOut || driftMg > lims[5] || isMonotonicApproach);
+        a = (cumPath[i] - cumPath[prevIdx]).toFloat();
+        b = nxArr[i] - nxArr[prevIdx];
+        c = nyArr[i] - nyArr[prevIdx];
+        b = Math.sqrt(b * b + c * c).toFloat();
+        outMask[i] = (
+            (((preBufs[3][i + 1] - preBufs[3][prevIdx]) / wN).toFloat() > settleRad) ||
+            (((preBufs[4][i + 1] - preBufs[4][prevIdx]) / wN).toFloat() > gdLimitMg) ||
+            (((preBufs[5][i + 1] - preBufs[5][prevIdx]) / wN).toFloat() > lims[3]) ||
+            gyroOut ||
+            d > lims[5] ||
+            (radArr[prevIdx] > settleRad * 0.85 && b > monoLimitNorm && a > 0.01 && (b / a) >= 0.82)
+        );
     }
 
-    var endMs = tsArr[effCount - 1];
-    var scanStart = effCount - 1;
-    while (scanStart > 4 && (endMs - tsArr[scanStart]) < 80) {
-        scanStart = scanStart - 1;
+    wN = effCount - 1;
+    while (wN > 4 && (tsArr[effCount - 1] - tsArr[wN]) < 80) {
+        wN = wN - 1;
     }
-    var settleIdx = (scanStart < effCount - 3) ? scanStart : (effCount - 3);
+    var settleIdx = (wN < effCount - 3) ? wN : (effCount - 3);
     if (settleIdx < 1) { settleIdx = 1; }
-    var priorPtr = scanStart - 1;
-    for (var sIdx = scanStart; sIdx >= 1; sIdx--) {
-        if (outMask[sIdx]) {
-            if (priorPtr >= sIdx) { priorPtr = sIdx - 1; }
-            while (priorPtr >= 0 && (tsArr[sIdx] - tsArr[priorPtr]) < 650) {
-                priorPtr = priorPtr - 1;
+    prevIdx = wN - 1;
+    var exactSettle;
+    var m;
+    for (i = wN; i >= 1; i--) {
+        if (outMask[i]) {
+            if (prevIdx >= i) { prevIdx = i - 1; }
+            while (prevIdx >= 0 && (tsArr[i] - tsArr[prevIdx]) < 650) {
+                prevIdx = prevIdx - 1;
             }
-            if (priorPtr < 0 || outMask[priorPtr]) {
-                var exactSettle = sIdx + 1;
-                var searchFrom = sIdx;
-                while (searchFrom > 1 && (tsArr[sIdx] - tsArr[searchFrom - 1]) <= 180) {
-                    searchFrom = searchFrom - 1;
+            if (prevIdx < 0 || outMask[prevIdx]) {
+                exactSettle = i + 1;
+                m = i;
+                while (m > 1 && (tsArr[i] - tsArr[m - 1]) <= 180) {
+                    m = m - 1;
                 }
-                for (var m = searchFrom; m < effCount - 2; m++) {
-                    var mAhead = m + 1;
-                    while (mAhead < effCount - 2 && (tsArr[mAhead] - tsArr[m]) < 40) {
-                        mAhead = mAhead + 1;
+                for (; m < effCount - 2; m++) {
+                    wN = m + 1;
+                    while (wN < effCount - 2 && (tsArr[wN] - tsArr[m]) < 40) {
+                        wN = wN + 1;
                     }
-                    var gyM = hasGyroData ? gyMagArr[m] : 0.0;
-                    var gyAhead = hasGyroData ? gyMagArr[mAhead] : 0.0;
-                    if (radArr[m] <= settleRad && gdArr[m] <= gdLimitMg && gyM <= gyLimit && radArr[mAhead] <= settleRad && gdArr[mAhead] <= gdLimitMg && gyAhead <= gyLimit) {
+                    a = hasGyroData ? gyMagArr[m] : 0.0;
+                    b = hasGyroData ? gyMagArr[wN] : 0.0;
+                    if (radArr[m] <= settleRad && gdArr[m] <= gdLimitMg && a <= gyLimit && radArr[wN] <= settleRad && gdArr[wN] <= gdLimitMg && b <= gyLimit) {
                         exactSettle = m;
                         break;
                     }
@@ -5172,7 +5124,7 @@ function findSettleIndexWithMask(
                 break;
             }
         }
-        settleIdx = sIdx;
+        settleIdx = i;
     }
     if (settleIdx < 1) { settleIdx = 1; }
     if (settleIdx > effCount - 3) { settleIdx = (effCount >= 4) ? (effCount - 3) : 1; }
@@ -5198,62 +5150,67 @@ function findPrepStartIndexSliding(
     var szArr = vecs[8] as Lang.Array<Lang.Float>;
     var pEn = preBufs[5] as Lang.Array<Lang.Float>;
     var pGyMag = preBufs[6] as Lang.Array<Lang.Float>;
-
     var hasRestingCal = false;
     var czX = 0.0;
     var czY = 0.0;
     var czZ = 0.0;
+    var a;
     if (calZeroVec != null && calZeroVec.size() == 3) {
         czX = calZeroVec[0].toFloat();
         czY = calZeroVec[1].toFloat();
         czZ = calZeroVec[2].toFloat();
-        var czNorm = Math.sqrt(czX * czX + czY * czY + czZ * czZ).toFloat();
-        if (czNorm >= 600.0 && czNorm <= 1350.0) {
-            var dAnchor = Math.sqrt(
+        a = Math.sqrt(czX * czX + czY * czY + czZ * czZ).toFloat();
+        if (a >= 600.0 && a <= 1350.0) {
+            a = Math.sqrt(
                 (anchorVec[0] - czX) * (anchorVec[0] - czX) +
                 (anchorVec[1] - czY) * (anchorVec[1] - czY) +
                 (anchorVec[2] - czZ) * (anchorVec[2] - czZ)
             ).toFloat();
-            hasRestingCal = (dAnchor >= 326.0);
+            hasRestingCal = (a >= 326.0);
         }
     }
 
-    var maxPrepLookMs = isAutoShot ? 5000 : 10000;
     var earliestFloor = 0;
-    for (var f = 0; f < settleIdx; f++) {
-        if ((tsArr[settleIdx] - tsArr[f]) <= maxPrepLookMs) {
-            earliestFloor = f;
+    var pIdx;
+    for (pIdx = 0; pIdx < settleIdx; pIdx++) {
+        if ((tsArr[settleIdx] - tsArr[pIdx]) <= (isAutoShot ? 5000 : 10000)) {
+            earliestFloor = pIdx;
             break;
         }
     }
     var prepStartIdx = earliestFloor;
     var sawActiveSweep = false;
     var oldest = settleIdx - 1;
-    for (var pIdx = settleIdx - 1; pIdx >= earliestFloor; pIdx--) {
+    var meanEn;
+    var meanGy;
+    var sweepCmSec;
+    var gravShiftMg;
+    var returnedToCal;
+    var armLoweredFromSetUp;
+    for (pIdx = settleIdx - 1; pIdx >= earliestFloor; pIdx--) {
         if (oldest > pIdx) { oldest = pIdx; }
-        var winStart = tsArr[pIdx] - 320;
-        while (oldest > 0 && tsArr[oldest - 1] >= winStart) {
+        while (oldest > 0 && tsArr[oldest - 1] >= (tsArr[pIdx] - 320)) {
             oldest = oldest - 1;
         }
-        var wN = (pIdx - oldest) + 1;
-        var meanEn = (pEn[pIdx + 1] - pEn[oldest]) / wN;
-        var meanGy = (pGyMag[pIdx + 1] - pGyMag[oldest]) / wN;
-        var dtSpan = (tsArr[pIdx] - tsArr[oldest]).toFloat() / 1000.0;
-        if (dtSpan < 0.05) { dtSpan = 0.05; }
-        var sweepCmSec = (Math.sqrt(
+        meanEn = (pEn[pIdx + 1] - pEn[oldest]) / ((pIdx - oldest) + 1);
+        meanGy = (pGyMag[pIdx + 1] - pGyMag[oldest]) / ((pIdx - oldest) + 1);
+        a = (tsArr[pIdx] - tsArr[oldest]).toFloat() / 1000.0;
+        if (a < 0.05) { a = 0.05; }
+        sweepCmSec = (Math.sqrt(
             (nxArr[pIdx] - nxArr[oldest]) * (nxArr[pIdx] - nxArr[oldest]) +
             (nyArr[pIdx] - nyArr[oldest]) * (nyArr[pIdx] - nyArr[oldest])
-        ).toFloat() * faceRadiusCm) / dtSpan;
-        var dSx = (sxArr[pIdx] - sxArr[oldest]).toFloat();
-        var dSy = (syArr[pIdx] - syArr[oldest]).toFloat();
-        var dSz = (szArr[pIdx] - szArr[oldest]).toFloat();
-        var gravShiftMg = Math.sqrt(dSx * dSx + dSy * dSy + dSz * dSz).toFloat();
-        var returnedToCal = hasRestingCal && (Math.sqrt(
+        ).toFloat() * faceRadiusCm) / a;
+        gravShiftMg = Math.sqrt(
+            (sxArr[pIdx] - sxArr[oldest]) * (sxArr[pIdx] - sxArr[oldest]) +
+            (syArr[pIdx] - syArr[oldest]) * (syArr[pIdx] - syArr[oldest]) +
+            (szArr[pIdx] - szArr[oldest]) * (szArr[pIdx] - szArr[oldest])
+        ).toFloat();
+        returnedToCal = hasRestingCal && (Math.sqrt(
             (sxArr[pIdx] - czX) * (sxArr[pIdx] - czX) +
             (syArr[pIdx] - czY) * (syArr[pIdx] - czY) +
             (szArr[pIdx] - czZ) * (szArr[pIdx] - czZ)
         ).toFloat() <= 168.3);
-        var armLoweredFromSetUp = (gdArr[pIdx] >= 229.4);
+        armLoweredFromSetUp = (gdArr[pIdx] >= 229.4);
 
         if (meanGy >= 0.14 || meanEn >= 0.35 || sweepCmSec >= 9.0 || gravShiftMg >= 56.1) {
             sawActiveSweep = true;
@@ -5285,10 +5242,10 @@ function computeSliceWeightedRms(
     var mx = 0.0;
     var my = 0.0;
     var wSum = 0.0;
-    for (var i = fromIdx; i < effCount; i++) {
-        var w = (i > 0) ? ((tsArr[i] - tsArr[i - 1]).toFloat() / 1000.0) : 0.04;
-        if (w < 0.002) { w = 0.002; }
-        if (w > 0.12) { w = 0.12; }
+    var i;
+    var w;
+    for (i = fromIdx; i < effCount; i++) {
+        w = clampF((i > 0) ? ((tsArr[i] - tsArr[i - 1]).toFloat() / 1000.0) : 0.04, 0.002, 0.12);
         mx = mx + nxArr[i] * w;
         my = my + nyArr[i] * w;
         wSum = wSum + w;
@@ -5298,16 +5255,15 @@ function computeSliceWeightedRms(
         my = my / wSum;
     }
     var sqCm = 0.0;
-    for (var j = fromIdx; j < effCount; j++) {
-        var w2 = (j > 0) ? ((tsArr[j] - tsArr[j - 1]).toFloat() / 1000.0) : 0.04;
-        if (w2 < 0.002) { w2 = 0.002; }
-        if (w2 > 0.12) { w2 = 0.12; }
-        var dx = (nxArr[j] - mx) * faceRadiusCm;
-        var dy = (nyArr[j] - my) * faceRadiusCm;
-        sqCm = sqCm + ((dx * dx) + (dy * dy)) * w2;
+    var dx;
+    var dy;
+    for (i = fromIdx; i < effCount; i++) {
+        w = clampF((i > 0) ? ((tsArr[i] - tsArr[i - 1]).toFloat() / 1000.0) : 0.04, 0.002, 0.12);
+        dx = (nxArr[i] - mx) * faceRadiusCm;
+        dy = (nyArr[i] - my) * faceRadiusCm;
+        sqCm = sqCm + ((dx * dx) + (dy * dy)) * w;
     }
-    var rms = (wSum > 0.0001) ? Math.sqrt(sqCm / wSum).toFloat() : fallbackRms;
-    return [rms, mx, my] as Lang.Array<Lang.Float>;
+    return [(wSum > 0.0001) ? Math.sqrt(sqCm / wSum).toFloat() : fallbackRms, mx, my] as Lang.Array<Lang.Float>;
 }
 
 (:typecheck(false))
@@ -5317,57 +5273,20 @@ function computeWeightedAimSwayAndMoa(
     bounds as Lang.Array<Lang.Number>,
     geom as Lang.Array<Lang.Float>
 ) as Lang.Array<Lang.Float> {
-    var nxArr = vecs[0] as Lang.Array<Lang.Float>;
-    var nyArr = vecs[1] as Lang.Array<Lang.Float>;
-    var settleIdx = bounds[0];
-    var effCount = bounds[1];
-    var releaseTimer = bounds[3];
-    var faceRadiusCm = geom[0];
-    var distCm = geom[1];
+    var aimStats = computeSliceWeightedRms(vecs[0], vecs[1], tsArr, bounds[0], bounds[1], geom[0], 1.5);
+    var swayCm = clampF(aimStats[0], 0.3, geom[0]);
+    var stabPct = (clampF(100.0 - ((swayCm / geom[0]) * 82.0), 38.0, 99.0) + 0.5).toNumber();
 
-    var aimStats = computeSliceWeightedRms(nxArr, nyArr, tsArr, settleIdx, effCount, faceRadiusCm, 1.5);
-    var swayCm = aimStats[0];
-    if (swayCm < 0.3) { swayCm = 0.3; }
-    if (swayCm > faceRadiusCm) { swayCm = faceRadiusCm; }
-    var stabPct = (100.0 - ((swayCm / faceRadiusCm) * 82.0) + 0.5).toNumber();
-    if (stabPct < 38) { stabPct = 38; }
-    if (stabPct > 99) { stabPct = 99; }
-
-    var critFrom = settleIdx;
-    for (var cScan = effCount - 1; cScan >= settleIdx; cScan--) {
-        if ((releaseTimer - tsArr[cScan]) <= 1500) {
+    var critFrom = bounds[0];
+    for (var cScan = bounds[1] - 1; cScan >= bounds[0]; cScan--) {
+        if ((bounds[3] - tsArr[cScan]) <= 1500) {
             critFrom = cScan;
         }
     }
-    var critStats = computeSliceWeightedRms(nxArr, nyArr, tsArr, critFrom, effCount, faceRadiusCm, swayCm);
+    var critStats = computeSliceWeightedRms(vecs[0], vecs[1], tsArr, critFrom, bounds[1], geom[0], swayCm);
     var meanAimNx = aimStats[1];
-    var meanAimNy = aimStats[2];
-    var holdMoa = clampF(Math.atan2(critStats[0], distCm).toFloat() * 3437.7468, 0.4, 60.0);
-    return [stabPct.toFloat(), swayCm, holdMoa, meanAimNx, meanAimNy] as Lang.Array<Lang.Float>;
-}
-
-(:typecheck(false))
-function boxcarGyroRad(arr, i as Lang.Number, n as Lang.Number, nG as Lang.Number) as Lang.Float {
-    if (arr == null || nG <= 0) {
-        return 0.0;
-    }
-    var gFrom = (i * nG) / n;
-    var gTo = ((i + 1) * nG) / n;
-    if (gTo <= gFrom) {
-        gTo = gFrom + 1;
-    }
-    if (gTo > nG) {
-        gTo = nG;
-    }
-    var sum = 0.0;
-    var cnt = 0;
-    for (var g = gFrom; g < gTo; g++) {
-        if (arr[g] != null) {
-            sum = sum + arr[g].toFloat();
-            cnt = cnt + 1;
-        }
-    }
-    return (cnt > 0) ? ((sum / cnt) * 0.0174533).toFloat() : 0.0;
+    var holdMoa = clampF(Math.atan2(critStats[0], geom[1]).toFloat() * 3437.7468, 0.4, 60.0);
+    return [stabPct.toFloat(), swayCm, holdMoa, meanAimNx, aimStats[2]] as Lang.Array<Lang.Float>;
 }
 
 function fmtSignedMs2(mgVal as Lang.Number) as Lang.String {
