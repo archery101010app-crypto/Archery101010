@@ -2410,9 +2410,11 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
     const regBody = regFnMatch[0].replace(/\/\/.*$/gm, "");
     assert.ok(
       regBody.includes("Sensor.registerSensorDataListener(method(:onAccelBatch), opts);") &&
-        !regBody.includes(":gyroscope") &&
+        regBody.includes('mApp.runtimeStage("P_GYRO")') &&
+        regBody.includes('!mApp.isBootSkipped("P_GYRO")') &&
+        regBody.includes(":gyroscope => { :enabled => true }") &&
         !regBody.includes("getMaxSampleRateForSensorType"),
-      "registerHighFreqAccelerometer must register pure 25Hz :accelerometer without :gyroscope or getMaxSampleRateForSensorType to prevent CIQ 5.x native IQ! faults on FR965"
+      "registerHighFreqAccelerometer must use the self-healing P_GYRO 6-axis tier (no rate probing) with automatic fallback to the proven pure 25Hz :accelerometer listener"
     );
     const batchFnMatch = ciqSrc.match(/function\s+onAccelBatch\s*\([\s\S]*?\n\s{4}\}/);
     assert.ok(batchFnMatch, "onAccelBatch must exist");
@@ -2745,8 +2747,8 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
         ciqSrc.includes("elapsedSinceLocal > 15000") &&
         ciqSrc.includes("var qCap = isLowRamDevice ? 4 : ((mAnaSize <= 245) ? 8 : MAX_CMD_QUEUE_SIZE);") &&
         ciqSrc.includes("if (mAnaSize <= 245)") &&
-        ciqSrc.includes("isLowRamDevice ? 4 : 10") &&
-        ciqSrc.includes("isLowRamDevice ? 8 : 22"),
+        ciqSrc.includes("isLowRamDevice ? 4 : 14") &&
+        ciqSrc.includes("isLowRamDevice ? 8 : 32"),
       "Garmin CIQ must guard full final-end SCORE_INPUT & incomplete NEXT_END, self-recover mAwaitingPhoneSync after 15s, free mAnaRing on <=128KB devices during finalizeAnalysisWindow, and cap queue/polylines by RAM tier"
     );
 

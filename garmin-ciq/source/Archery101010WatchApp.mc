@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.218";
+    hidden const BOOT_GUARD_VER = "2.219";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -723,7 +723,29 @@ class Archery101010WatchView extends WatchUi.View {
                     }
                 } catch (exMax) {}
             }
-            // Register pure 25Hz accelerometer (never :gyroscope or getMaxSampleRateForSensorType, which trigger native CIQ 5.x IQ! faults on STMicro watches like FR965)
+            // Self-healing 6-axis tier: only `:gyroscope => { :enabled => true }` (no rate probing). P_GYRO stays armed until the
+            // first gyro batch is processed, so any native fault auto-falls back to the proven pure 25Hz accelerometer path on relaunch.
+            if (!isLowRamDevice && (Sensor has :GyroscopeData) && !mApp.isBootSkipped("P_GYRO")) {
+                mApp.runtimeStage("P_GYRO");
+                try {
+                    var optsGyro = {
+                        :period => 1,
+                        :accelerometer => { :enabled => true, :sampleRate => sampleHz },
+                        :gyroscope => { :enabled => true }
+                    };
+                    Sensor.registerSensorDataListener(method(:onAccelBatch), optsGyro);
+                    var gr = mAnaRing;
+                    if (gr != null && gr[5] == null) {
+                        gr[5] = new [mAnaSize];
+                        gr[6] = new [mAnaSize];
+                        gr[7] = new [mAnaSize];
+                    }
+                    mHighFreqAccelActive = true;
+                    mHasHardwareGyro = true;
+                    return;
+                } catch (exGyro) {}
+            }
+            // Pure 25Hz accelerometer fallback (proven stable on FR965)
             mApp.runtimeStage("P_ACCEL");
             var accRates = (sampleHz != 15) ? ([sampleHz, 15] as Lang.Array<Lang.Number>) : ([sampleHz] as Lang.Array<Lang.Number>);
             for (var ar = 0; ar < accRates.size(); ar++) {
@@ -1091,7 +1113,81 @@ class Archery101010WatchView extends WatchUi.View {
         processInertialSample25Hz(ax, ay, az, 0.0, 0.0, 100, now);
     }
 
-    (:typecheck(false))
+    (:colorOnly, :typecheck(false))
+    function onAccelBatch(sensorData as Sensor.SensorData) as Void {
+        try {
+            if (!mApp.mIsAppActive || sensorData == null || !(sensorData has :accelerometerData) || sensorData.accelerometerData == null) {
+                return;
+            }
+            var acc = sensorData.accelerometerData;
+            var xs = acc.x;
+            var ys = acc.y;
+            var zs = acc.z;
+            if (xs == null || ys == null || zs == null) {
+                return;
+            }
+            var gxs = null;
+            var gys = null;
+            var gzs = null;
+            if (mHasHardwareGyro && (sensorData has :gyroscopeData) && sensorData.gyroscopeData != null) {
+                gxs = sensorData.gyroscopeData.x;
+                gys = sensorData.gyroscopeData.y;
+                gzs = sensorData.gyroscopeData.z;
+            }
+            var n = xs.size();
+            if (ys.size() < n) { n = ys.size(); }
+            if (zs.size() < n) { n = zs.size(); }
+            if (n <= 0) {
+                return;
+            }
+            ensureAnalysisBuffersAllocated();
+            var dtMs = (n > 1) ? (1000 / n) : 40;
+            var wallTimer = System.getTimer();
+            var batchSpanMs = n * dtMs;
+            if (mBatchClockMs <= 0 || (wallTimer - mBatchClockMs).abs() > 1400) {
+                mBatchClockMs = wallTimer - batchSpanMs;
+            }
+            var batchStartMs = mBatchClockMs + dtMs;
+            mBatchClockMs = mBatchClockMs + batchSpanMs;
+            var driftMs = wallTimer - mBatchClockMs;
+            if (driftMs > 40) {
+                mBatchClockMs = mBatchClockMs + 8;
+            } else if (driftMs < -40) {
+                mBatchClockMs = mBatchClockMs - 8;
+            }
+            var nGx = (gxs != null) ? gxs.size() : 0;
+            var nGy = (gys != null) ? gys.size() : 0;
+            var nGz = (gzs != null) ? gzs.size() : 0;
+            var imuF = mImuFloats;
+            var gi;
+            var gyRad;
+            var gzRad;
+            for (var i = 0; i < n; i++) {
+                if (xs[i] == null || ys[i] == null || zs[i] == null) {
+                    continue;
+                }
+                // Map each accel sample to the time-aligned gyro sample (gyro may stream at a different native rate)
+                gi = (nGx > 0) ? ((i * nGx) / n) : -1;
+                imuF[10] = (gi >= 0 && gi < nGx && gxs[gi] != null) ? (gxs[gi].toFloat() * 0.0174533) : 0.0;
+                gi = (nGy > 0) ? ((i * nGy) / n) : -1;
+                gyRad = (gi >= 0 && gi < nGy && gys[gi] != null) ? (gys[gi].toFloat() * 0.0174533) : 0.0;
+                gi = (nGz > 0) ? ((i * nGz) / n) : -1;
+                gzRad = (gi >= 0 && gi < nGz && gzs[gi] != null) ? (gzs[gi].toFloat() * 0.0174533) : 0.0;
+                processInertialSample25Hz(
+                    0.0 - xs[i].toFloat(),
+                    0.0 - ys[i].toFloat(),
+                    0.0 - zs[i].toFloat(),
+                    gyRad,
+                    gzRad,
+                    dtMs,
+                    batchStartMs + (i * dtMs)
+                );
+            }
+            mApp.clearRuntimeStage();
+        } catch (exBatch) {}
+    }
+
+    (:monoOnly, :typecheck(false))
     function onAccelBatch(sensorData as Sensor.SensorData) as Void {
         try {
             if (!mApp.mIsAppActive || sensorData == null || !(sensorData has :accelerometerData) || sensorData.accelerometerData == null) {
@@ -1968,8 +2064,8 @@ class Archery101010WatchView extends WatchUi.View {
                     $.clampF(((n[2] - ts[n[4]]).toFloat() / 1000.0), 0.5, isAutoShot ? 14.0 : 24.0),
                     [aim[0], aim[1], aim[2], r[0], r[1], r[2]],
                     ob[4][0],
-                    $.buildSampledPolylineJson(ob[0], ob[1], n[3], n[4] - n[3], isLowRamDevice ? 4 : 10, n[1]),
-                    $.buildSampledPolylineJson(ob[0], ob[1], n[4], (n[1] - 1) - n[4], isLowRamDevice ? 8 : 22, n[1]),
+                    $.buildSampledPolylineJson(ob[0], ob[1], n[3], n[4] - n[3], isLowRamDevice ? 4 : 14, n[1]),
+                    $.buildSampledPolylineJson(ob[0], ob[1], n[4], (n[1] - 1) - n[4], isLowRamDevice ? 8 : 32, n[1]),
                     "[" + $.fmtMilli3(ob[0][n[1] - 1]) + "," + $.fmtMilli3(ob[1][n[1] - 1]) + "]",
                     [
                         (ob[5][3] > 0.5) ? 1 : 0,
@@ -3634,7 +3730,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.218";
+const APP_VER_LABEL = "v2.219";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 
