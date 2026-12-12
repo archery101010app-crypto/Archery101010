@@ -51,7 +51,7 @@ class Archery101010WatchApp extends Application.AppBase {
     // if the previous launch died mid-stage, that stage is skipped on next launch
     // and its code is shown on screen so the exact cause is visible on device.
     // =========================================================================
-    hidden const BOOT_GUARD_VER = "2.217";
+    hidden const BOOT_GUARD_VER = "2.218";
     public var mBootPrevStage as Lang.String = "";
     public var mBootSkips as Lang.String = ",";
     public var mBootOk as Lang.Boolean = false;
@@ -360,6 +360,7 @@ class Archery101010WatchView extends WatchUi.View {
     hidden var mManualBaselineSeeded as Lang.Boolean = false;
     hidden var mLastAnaReleaseTimer as Lang.Number = 0;
     hidden var mPendingAnaJob as Lang.Array<Lang.Number>? = null;
+    hidden var mAnaJobCtx as Lang.Array? = null;
 
     // Adaptive Polling & Optical HR state
     hidden var mLastLocalActionMs as Lang.Number = 0;
@@ -496,6 +497,7 @@ class Archery101010WatchView extends WatchUi.View {
         pauseSensorTimer();
         mHighFreqAccelActive = false;
         mPendingAnaJob = null;
+        mAnaJobCtx = null;
         releaseAnalysisBuffersIfLowRam();
         saveStateToStorage();
     }
@@ -924,6 +926,7 @@ class Archery101010WatchView extends WatchUi.View {
         mManualStartFromWatch = false;
         mLastAnaReleaseTimer = 0;
         mPendingAnaJob = null;
+        mAnaJobCtx = null;
         try {
             if (Toybox has :ActivityMonitor) {
                 var monInfo = ActivityMonitor.getInfo();
@@ -1145,6 +1148,10 @@ class Archery101010WatchView extends WatchUi.View {
     }
 
     function onSensorTick() as Void {
+        if (mAnaJobCtx != null) {
+            stepAnalysisJob();
+            return;
+        }
         if (mPendingAnaJob != null) {
             var job = mPendingAnaJob;
             mPendingAnaJob = null;
@@ -1433,6 +1440,7 @@ class Archery101010WatchView extends WatchUi.View {
                             mManualStartPhoneTs = 0l;
                             mManualStartFromWatch = false;
                             mPendingAnaJob = null;
+                            mAnaJobCtx = null;
                         }
                     }
                 }
@@ -1847,6 +1855,8 @@ class Archery101010WatchView extends WatchUi.View {
         return shotJson;
     }
 
+    // Watchdog-safe staged Analysis pipeline: each onSensorTick (200ms) executes exactly ONE bounded stage,
+    // so no single callback ever exceeds the Connect IQ "Code Executed Too Long" bytecode watchdog.
     (:typecheck(false))
     function finalizeAnalysisWindow(
         startTimer as Lang.Number,
@@ -1854,123 +1864,135 @@ class Archery101010WatchView extends WatchUi.View {
         notifyPhoneStopFallback as Lang.Boolean,
         isAutoShot as Lang.Boolean
     ) as Void {
-        var ring;
-        var d;
-        var tsArr;
-        var imu;
-        var outBufs;
-        var preSettleBufs;
+        var winStart = startTimer;
+        if (mLastAnaReleaseTimer > 0 && (endTimer - mLastAnaReleaseTimer) > 900 && (endTimer - mLastAnaReleaseTimer) < 30000) {
+            if ((mLastAnaReleaseTimer + 450) > winStart && (endTimer - (mLastAnaReleaseTimer + 450)) >= 650) {
+                winStart = mLastAnaReleaseTimer + 450;
+            }
+        }
+        mAnaJobCtx = [0, startTimer, endTimer, notifyPhoneStopFallback, isAutoShot, winStart, null, null, null, null, null, null, null, null];
+    }
+
+    (:typecheck(false))
+    function abortAnalysisJob(notifyPhone) as Void {
+        mAnaJobCtx = null;
+        mApp.clearRuntimeStage();
+        if (notifyPhone) {
+            enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
+        }
+        syncHighFreqAccelerometer();
+        WatchUi.requestUpdate();
+    }
+
+    (:typecheck(false))
+    function stepAnalysisJob() as Void {
+        var c = mAnaJobCtx;
+        var stage = c[0];
+        var startTimer = c[1];
+        var isAutoShot = c[4];
+        var imu = c[6];
+        var ts = c[7];
+        var n = c[9];
+        var ob = c[11];
+        var r;
+        var aim;
         try {
-            ring = mAnaRing;
-            if (ring == null || ring[0] == null || ring[1] == null || ring[2] == null || ring[3] == null || (!isAutoShot && (endTimer - startTimer) < 550)) {
-                if (notifyPhoneStopFallback) {
-                    enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
+            mApp.runtimeStage("A_F" + stage.toString());
+            if (stage == 0) {
+                r = mAnaRing;
+                if (r == null || (!isAutoShot && (c[2] - startTimer) < 550)) {
+                    abortAnalysisJob(c[3]);
+                    return;
                 }
+                r = $.extractDecimatedWindowArrays(r, [mAnaCount, mAnaIdx, mAnaSize, c[5], c[2]]);
+                if (r == null) {
+                    abortAnalysisJob(c[3]);
+                    return;
+                }
+                if (mAnaSize <= 245) {
+                    mAnaRing = null;
+                    mAnaCount = 0;
+                    mAnaIdx = 0;
+                }
+                c[6] = [r[0], r[1], r[2], r[3], r[4], r[5]];
+                c[7] = r[7];
+                c[8] = r[6];
+                aim = isAutoShot ? (startTimer + 9485) : 0;
+                c[9] = [r[8], (aim != 0) ? $.findReleaseEffectiveCount(r[7], r[8], aim) : 0, 0, 0, 0];
+            } else if (stage == 1) {
+                c[10] = $.buildImuPrefixBufs(imu, n[0]);
+            } else if (stage == 2) {
+                c[11] = $.findStillnessPlateau(imu, c[10], ts, n[0], mCalZeroVec);
+            } else if (stage == 3) {
+                if (n[1] <= 0) {
+                    n[1] = $.resolveReleaseIndexAfterPlateau(c[10], c[8], ts, n[0], ob[0], ob[1], bowTypeStr);
+                }
+                c[8] = null;
+                c[10] = null;
+                n[2] = (n[1] < n[0]) ? ts[n[1]] : ts[n[1] - 1];
+                mLastAnaReleaseTimer = n[2];
+                c[11] = [
+                    new [n[1]],
+                    new [n[1]],
+                    new [n[1]],
+                    new [n[1]],
+                    [
+                        (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr.equals("Compound")) ? 40.0 : 61.0))),
+                        (distanceM * 100.0 > 1000.0) ? (distanceM * 100.0) : 1000.0
+                    ],
+                    null
+                ];
+                c[12] = $.computeAimingRefAndGyroBias(imu, ts, n[1], mCalZeroVec, mHasHardwareGyro && !isLowRamDevice);
+            } else if (stage == 4) {
+                r = c[12];
+                $.runSixAxisFusionLoop(imu, ts, n[1], r, ob[4], ob, bowWristStr);
+                ob[5] = [r[3], r[4], r[5], r[9]];
+            } else if (stage == 5) {
+                c[12] = [ob[0], ob[1], ob[2], imu[3], imu[4], imu[5], imu[0], imu[1], imu[2], ob[3]];
+                c[10] = $.buildTrajectoryPrefixBufs(c[12], ts, n[1], mSettleScale, ob[5][3] > 0.5);
+            } else if (stage == 6) {
+                r = c[10];
+                n[4] = $.findSettleIndexWithMask(c[12], r[0], ts, n[1], r[1]);
+            } else if (stage == 7) {
+                var preSettleBufs = c[10][0];
+                n[3] = $.findPrepStartIndexSliding(c[12], preSettleBufs, ts, n[4], ob[4][0], isAutoShot, ob[5], mCalZeroVec);
+                c[10] = null;
+                c[12] = null;
+            } else if (stage == 8) {
+                imu = [ob[0], ob[1], imu[0], imu[1], imu[2]];
+                aim = $.computeWeightedAimSwayAndMoa(imu, ts, [n[4], n[1], n[0], n[2]], ob[4]);
+                r = $.computePostReleaseAndBreakMetrics(imu, ts, [n[1], n[0], n[2]], ob[5], [ob[4][0], aim[3], aim[4]], mAnaRing, [mAnaCount, mAnaIdx, mAnaSize]);
+                c[13] = emitAnalysisShotPayload(
+                    n[2],
+                    $.clampF(((ts[n[4]] - ts[n[3]]).toFloat() / 1000.0), 0.4, isAutoShot ? 6.5 : 10.0),
+                    $.clampF(((n[2] - ts[n[4]]).toFloat() / 1000.0), 0.5, isAutoShot ? 14.0 : 24.0),
+                    [aim[0], aim[1], aim[2], r[0], r[1], r[2]],
+                    ob[4][0],
+                    $.buildSampledPolylineJson(ob[0], ob[1], n[3], n[4] - n[3], isLowRamDevice ? 4 : 10, n[1]),
+                    $.buildSampledPolylineJson(ob[0], ob[1], n[4], (n[1] - 1) - n[4], isLowRamDevice ? 8 : 22, n[1]),
+                    "[" + $.fmtMilli3(ob[0][n[1] - 1]) + "," + $.fmtMilli3(ob[1][n[1] - 1]) + "]",
+                    [
+                        (ob[5][3] > 0.5) ? 1 : 0,
+                        (n[1] > 1 && (ts[n[1] - 1] - ts[0]) >= 40) ? (((n[1] - 1) * 1000) / (ts[n[1] - 1] - ts[0])) : (isLowRamDevice ? 12 : 25),
+                        n[1]
+                    ]
+                );
+                c[6] = null;
+                c[7] = null;
+                c[11] = null;
+            } else {
+                r = c[13];
+                mAnaJobCtx = null;
+                mApp.clearRuntimeStage();
+                enqueueWatchCommand("ANALYSIS_SHOT", r, 1);
+                saveStateToStorage();
+                requestUpdateIfActive();
                 syncHighFreqAccelerometer();
-                WatchUi.requestUpdate();
                 return;
             }
-
-            d = startTimer;
-            if (mLastAnaReleaseTimer > 0 && (endTimer - mLastAnaReleaseTimer) > 900 && (endTimer - mLastAnaReleaseTimer) < 30000) {
-                if ((mLastAnaReleaseTimer + 450) > d && (endTimer - (mLastAnaReleaseTimer + 450)) >= 650) {
-                    d = mLastAnaReleaseTimer + 450;
-                }
-            }
-
-            d = $.extractDecimatedWindowArrays(
-                ring,
-                [mAnaCount, mAnaIdx, mAnaSize, d, endTimer] as Lang.Array<Lang.Number>
-            );
-            if (d == null) {
-                if (notifyPhoneStopFallback) {
-                    enqueueWatchCommand("ANALYSIS_MANUAL_STOP", "", 0);
-                }
-                syncHighFreqAccelerometer();
-                WatchUi.requestUpdate();
-                return;
-            }
-
-            imu = [d[0], d[1], d[2], d[3], d[4], d[5]];
-            tsArr = d[7] as Lang.Array<Lang.Number>;
-            d = [
-                d[8] as Lang.Number,
-                $.findReleaseEffectiveCount(imu, d[6] as Lang.Array<Lang.Float>, tsArr, d[8] as Lang.Number, isAutoShot ? (startTimer + 9485) : 0, mCalZeroVec, bowTypeStr),
-                0,
-                0,
-                0
-            ] as Lang.Array<Lang.Number>;
-            if (mAnaSize <= 245) {
-                mAnaRing = null;
-                mAnaCount = 0;
-                mAnaIdx = 0;
-                ring = null;
-            }
-            d[2] = (d[1] < d[0]) ? tsArr[d[1]] : tsArr[d[1] - 1];
-            mLastAnaReleaseTimer = d[2];
-
-            outBufs = [
-                new [d[1]] as Lang.Array<Lang.Float>,
-                new [d[1]] as Lang.Array<Lang.Float>,
-                new [d[1]] as Lang.Array<Lang.Float>,
-                new [d[1]] as Lang.Array<Lang.Float>,
-                [
-                    (distanceM <= 20) ? 20.0 : ((distanceM <= 26) ? 30.0 : ((distanceM <= 36) ? 40.0 : ((distanceM <= 55 && bowTypeStr.equals("Compound")) ? 40.0 : 61.0))),
-                    (distanceM * 100.0 > 1000.0) ? (distanceM * 100.0) : 1000.0
-                ] as Lang.Array<Lang.Float>,
-                null
-            ];
-            preSettleBufs = $.computeAimingRefAndGyroBias(imu, tsArr, d[1], mCalZeroVec, mHasHardwareGyro && !isLowRamDevice);
-            $.runSixAxisFusionLoop(imu, tsArr, d[1], preSettleBufs, outBufs[4], outBufs, bowWristStr);
-            outBufs[5] = [preSettleBufs[3], preSettleBufs[4], preSettleBufs[5], preSettleBufs[9]] as Lang.Array<Lang.Float>;
-
-            imu = [outBufs[0], outBufs[1], outBufs[2], imu[3], imu[4], imu[5], imu[0], imu[1], imu[2], outBufs[3]];
-            preSettleBufs = $.buildTrajectoryPrefixBufs(imu, tsArr, d[1], mSettleScale, outBufs[5][3] > 0.5);
-            d[4] = $.findSettleIndexWithMask(imu, preSettleBufs[0], tsArr, d[1], preSettleBufs[1]);
-            preSettleBufs = preSettleBufs[0];
-            d[3] = $.findPrepStartIndexSliding(imu, preSettleBufs, tsArr, d[4], outBufs[4][0], isAutoShot, outBufs[5], mCalZeroVec);
-            preSettleBufs = null;
-
-            imu = [outBufs[0], outBufs[1], imu[6], imu[7], imu[8]];
-            preSettleBufs = $.computeWeightedAimSwayAndMoa(imu, tsArr, [d[4], d[1], d[0], d[2]] as Lang.Array<Lang.Number>, outBufs[4]);
-            ring = $.computePostReleaseAndBreakMetrics(
-                imu,
-                tsArr,
-                [d[1], d[0], d[2]] as Lang.Array<Lang.Number>,
-                outBufs[5],
-                [outBufs[4][0], preSettleBufs[3], preSettleBufs[4]] as Lang.Array<Lang.Float>,
-                ring,
-                [mAnaCount, mAnaIdx, mAnaSize] as Lang.Array<Lang.Number>
-            );
-            imu = null;
-            d = emitAnalysisShotPayload(
-                d[2],
-                $.clampF(((tsArr[d[4]] - tsArr[d[3]]).toFloat() / 1000.0), 0.4, isAutoShot ? 6.5 : 10.0),
-                $.clampF(((d[2] - tsArr[d[4]]).toFloat() / 1000.0), 0.5, isAutoShot ? 14.0 : 24.0),
-                [preSettleBufs[0], preSettleBufs[1], preSettleBufs[2], ring[0], ring[1], ring[2]] as Lang.Array<Lang.Float>,
-                outBufs[4][0],
-                $.buildSampledPolylineJson(outBufs[0], outBufs[1], d[3], d[4] - d[3], isLowRamDevice ? 4 : 10, d[1]),
-                $.buildSampledPolylineJson(outBufs[0], outBufs[1], d[4], (d[1] - 1) - d[4], isLowRamDevice ? 8 : 22, d[1]),
-                "[" + $.fmtMilli3(outBufs[0][d[1] - 1]) + "," + $.fmtMilli3(outBufs[1][d[1] - 1]) + "]",
-                [
-                    (outBufs[5][3] > 0.5) ? 1 : 0,
-                    (d[1] > 1 && (tsArr[d[1] - 1] - tsArr[0]) >= 40)
-                        ? (((d[1] - 1) * 1000) / (tsArr[d[1] - 1] - tsArr[0]))
-                        : (isLowRamDevice ? 12 : 25),
-                    d[1]
-                ] as Lang.Array<Lang.Number>
-            );
-            outBufs = null;
-            tsArr = null;
-            ring = null;
-            preSettleBufs = null;
-            enqueueWatchCommand("ANALYSIS_SHOT", d, 1);
-            saveStateToStorage();
-            requestUpdateIfActive();
-            syncHighFreqAccelerometer();
-        } catch (exFin) {
-            syncHighFreqAccelerometer();
-            WatchUi.requestUpdate();
+            c[0] = (stage == 0 && isAutoShot) ? 3 : (stage + 1);
+        } catch (exJob) {
+            abortAnalysisJob(c[3]);
         }
     }
 
@@ -2845,6 +2867,7 @@ class Archery101010WatchView extends WatchUi.View {
                     mAutoQuietMs = 0;
                     mAutoPendingMs = 0;
                     mPendingAnaJob = null;
+                    mAnaJobCtx = null;
                 }
             }
 
@@ -2926,6 +2949,18 @@ class Archery101010WatchView extends WatchUi.View {
         $.drawCentered(dc, pillX + (pillW / 2), pillY + (pillH / 2), fMicro, txtCol, statusLabel);
     }
 
+    (:colorOnly)
+    function drawFaultLabel(dc as Graphics.Dc) as Void {
+        var diagLbl = mApp.bootDiagLabel();
+        if (diagLbl.length() > 0) {
+            $.drawCentered(dc, dc.getWidth() / 2, dc.getHeight() - (dc.getHeight() / 6), Graphics.FONT_XTINY, 0xFFE500, "ERR:" + diagLbl);
+        }
+    }
+
+    (:monoOnly)
+    function drawFaultLabel(dc as Graphics.Dc) as Void {
+    }
+
     (:typecheck(false))
     function onUpdate(dc as Graphics.Dc) as Void {
         try {
@@ -2936,6 +2971,7 @@ class Archery101010WatchView extends WatchUi.View {
                 mDrawStage = mApp.isBootSkipped("U_FONT") ? "U_BODY" : "U_FONT";
                 if (inBoot) { mApp.bootStage(mDrawStage); }
                 drawMainScreen(dc);
+                drawFaultLabel(dc);
             }
             if (inBoot) {
                 mApp.bootStage("U_DONE");
@@ -3598,7 +3634,7 @@ class Archery101010WatchView extends WatchUi.View {
 // Stateless Module-Level Helpers (keeps Archery101010WatchView < 200 CLASSDEF entries across CIQ 3.x-8.x)
 // =============================================================================
 
-const APP_VER_LABEL = "v2.217";
+const APP_VER_LABEL = "v2.218";
 const FS_BASE_PATH = "projects/archery101010-c0bb4/databases/(default)/documents/";
 const FS_REST_BASE = "https://firestore.googleapis.com/v1/" + FS_BASE_PATH;
 
@@ -4187,34 +4223,16 @@ function extractJsonZeroVecMg(jsonStr as Lang.String) as Lang.Array<Lang.Number>
 
 (:typecheck(false))
 function findReleaseEffectiveCount(
-    imu as Lang.Array,
-    pks as Lang.Array<Lang.Float>,
     tsArr as Lang.Array<Lang.Number>,
     count as Lang.Number,
-    autoEndMs as Lang.Number,
-    calZeroVec as Lang.Array<Lang.Number>?,
-    bowType as Lang.String
+    autoEndMs as Lang.Number
 ) as Lang.Number {
-    if (autoEndMs != 0) {
-        // In AUTO mode, startTimer == trigMs - 9500, so autoEndMs == trigMs - 15 (exact release onset regardless of callback jitter)
-        var autoEff = count - 1;
-        while (autoEff > 5 && tsArr[autoEff] > autoEndMs) {
-            autoEff = autoEff - 1;
-        }
-        return (autoEff >= 4) ? autoEff : count;
+    // In AUTO mode, startTimer == trigMs - 9500, so autoEndMs == trigMs - 15 (exact release onset regardless of callback jitter)
+    var autoEff = count - 1;
+    while (autoEff > 5 && tsArr[autoEff] > autoEndMs) {
+        autoEff = autoEff - 1;
     }
-    var preImu = buildImuPrefixBufs(imu, count);
-    var platInfo = findStillnessPlateau(imu, preImu, tsArr, count, calZeroVec);
-    var bestPlatIdx = platInfo[0] as Lang.Number;
-    return resolveReleaseIndexAfterPlateau(
-        preImu,
-        pks,
-        tsArr,
-        count,
-        bestPlatIdx,
-        platInfo[1] as Lang.Array<Lang.Float>,
-        bowType
-    );
+    return (autoEff >= 4) ? autoEff : count;
 }
 
 (:typecheck(false))
@@ -4344,29 +4362,28 @@ function extractDecimatedWindowArrays(anaBufs as Lang.Array, meta as Lang.Array<
     var winStart = meta[3];
     var endT = meta[4];
     var rawCount = 0;
+    var newestOff = -1;
     var i;
     var idx;
+    // Ring timestamps are strictly monotonic, so walk backwards from the newest sample and stop at winStart
     for (i = 0; i < anaCount; i++) {
         idx = (anaIdx - 1 - i + anaSize) % anaSize;
-        if (aT[idx] != null && aT[idx] >= winStart && aT[idx] <= endT) {
-            rawCount = rawCount + 1;
+        if (aT[idx] == null || aT[idx] < winStart) {
+            break;
+        }
+        if (aT[idx] <= endT) {
+            if (newestOff < 0) { newestOff = i; }
+            rawCount = i - newestOff + 1;
         }
     }
-    if (rawCount < 4) {
+    if (rawCount < 4 || newestOff < 0) {
         return null;
     }
+    // Chronological ring index of raw sample r (0 = oldest) is (base + r) % anaSize
+    var base = anaIdx + anaSize - newestOff - rawCount;
+    var g;
 
-    var matchIdx = new [rawCount] as Lang.Array<Lang.Number>;
-    var g = rawCount - 1;
-    for (i = 0; i < anaCount && g >= 0; i++) {
-        idx = (anaIdx - 1 - i + anaSize) % anaSize;
-        if (aT[idx] != null && aT[idx] >= winStart && aT[idx] <= endT) {
-            matchIdx[g] = idx;
-            g = g - 1;
-        }
-    }
-
-    idx = (anaSize <= 185) ? 40 : ((anaSize <= 250) ? 110 : 185);
+    idx = (anaSize <= 185) ? 40 : ((anaSize <= 250) ? 110 : 120);
     var count = (rawCount > idx) ? idx : rawCount;
     var xs = new [count] as Lang.Array<Lang.Float>;
     var ys = new [count] as Lang.Array<Lang.Float>;
@@ -4389,7 +4406,7 @@ function extractDecimatedWindowArrays(anaBufs as Lang.Array, meta as Lang.Array<
         gEnd = ((i + 1) * rawCount) / count;
         if (gEnd <= gStart) { gEnd = gStart + 1; }
         if (gEnd > rawCount) { gEnd = rawCount; }
-        idx = matchIdx[gEnd - 1];
+        idx = (base + gEnd - 1) % anaSize;
         tsArr[i] = aT[idx];
         if ((gEnd - gStart) == 1) {
             xs[i] = (aAx[idx] != null) ? aAx[idx] : 0.0;
@@ -4406,7 +4423,7 @@ function extractDecimatedWindowArrays(anaBufs as Lang.Array, meta as Lang.Array<
             pkIdx = idx;
             prevGMag = -1.0;
             for (g = gStart; g < gEnd; g++) {
-                idx = matchIdx[g];
+                idx = (base + g) % anaSize;
                 bx = (aAx[idx] != null) ? aAx[idx] : 0.0;
                 by = (aAy[idx] != null) ? aAy[idx] : 0.0;
                 bz = (aAz[idx] != null) ? aAz[idx] : 1000.0;

@@ -2452,17 +2452,18 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       fnSlots[fnName] = pCount + vCount + cCount + 3;
     }
     const criticalChains = [
-      ["onSensorTick", "finalizeAnalysisWindow", "extractDecimatedWindowArrays"],
-      ["onSensorTick", "finalizeAnalysisWindow", "findReleaseEffectiveCount", "findStillnessPlateau"],
-      ["onSensorTick", "finalizeAnalysisWindow", "findReleaseEffectiveCount", "resolveReleaseIndexAfterPlateau"],
-      ["onSensorTick", "finalizeAnalysisWindow", "runSixAxisFusionLoop", "fastEmaAlpha", "clampF"],
-      ["onSensorTick", "finalizeAnalysisWindow", "buildTrajectoryPrefixBufs", "computeSettleThresholdsFromBase", "clampF"],
-      ["onSensorTick", "finalizeAnalysisWindow", "findSettleIndexWithMask"],
-      ["onSensorTick", "finalizeAnalysisWindow", "findPrepStartIndexSliding"],
-      ["onSensorTick", "finalizeAnalysisWindow", "computeWeightedAimSwayAndMoa", "computeSliceWeightedRms", "clampF"],
-      ["onSensorTick", "finalizeAnalysisWindow", "computePostReleaseAndBreakMetrics", "clampF"],
-      ["onSensorTick", "finalizeAnalysisWindow", "emitAnalysisShotPayload", "fmtTenths1"],
-      ["onSensorTick", "finalizeAnalysisWindow", "enqueueWatchCommand", "flushNextQueuedCommand", "buildTelemetryDocFields"]
+      ["onSensorTick", "stepAnalysisJob", "extractDecimatedWindowArrays"],
+      ["onSensorTick", "stepAnalysisJob", "buildImuPrefixBufs"],
+      ["onSensorTick", "stepAnalysisJob", "findStillnessPlateau"],
+      ["onSensorTick", "stepAnalysisJob", "resolveReleaseIndexAfterPlateau"],
+      ["onSensorTick", "stepAnalysisJob", "runSixAxisFusionLoop", "fastEmaAlpha", "clampF"],
+      ["onSensorTick", "stepAnalysisJob", "buildTrajectoryPrefixBufs", "computeSettleThresholdsFromBase", "clampF"],
+      ["onSensorTick", "stepAnalysisJob", "findSettleIndexWithMask"],
+      ["onSensorTick", "stepAnalysisJob", "findPrepStartIndexSliding"],
+      ["onSensorTick", "stepAnalysisJob", "computeWeightedAimSwayAndMoa", "computeSliceWeightedRms", "clampF"],
+      ["onSensorTick", "stepAnalysisJob", "computePostReleaseAndBreakMetrics", "clampF"],
+      ["onSensorTick", "stepAnalysisJob", "emitAnalysisShotPayload", "fmtTenths1"],
+      ["onSensorTick", "stepAnalysisJob", "enqueueWatchCommand", "flushNextQueuedCommand", "buildTelemetryDocFields"]
     ];
     for (const chain of criticalChains) {
       const sumSlots = chain.reduce((acc, fn) => acc + (fnSlots[fn] ?? 999), 0);
@@ -2471,6 +2472,15 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
         `TVM 128-slot stack budget exceeded on ${chain.join(" -> ")}: ${sumSlots} slots (must stay <= 80)`
       );
     }
+    const onTickMatch = ciqSrc.match(/function\s+onSensorTick\s*\(\)\s*as\s*Void\s*\{[\s\S]*?\n\s{4}\}/);
+    assert.ok(
+      onTickMatch &&
+        onTickMatch[0].indexOf("stepAnalysisJob();") > -1 &&
+        onTickMatch[0].indexOf("stepAnalysisJob();") < onTickMatch[0].indexOf("finalizeAnalysisWindow(") &&
+        ciqSrc.includes("mAnaJobCtx = [0, startTimer, endTimer, notifyPhoneStopFallback, isAutoShot, winStart") &&
+        !/function\s+finalizeAnalysisWindow[\s\S]{0,1200}\$\.runSixAxisFusionLoop/.test(ciqSrc),
+      "Garmin Analysis must run as a watchdog-safe staged job (one bounded stage per 200ms onSensorTick) instead of one monolithic finalizeAnalysisWindow callback"
+    );
 
     const iqPath = path.resolve(process.cwd(), "public/Archery101010.iq");
     assert.ok(fs.existsSync(iqPath), "Compiled public/Archery101010.iq must exist");
