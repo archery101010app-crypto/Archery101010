@@ -247,64 +247,31 @@ export default function AnalysisDianaSvg({
         <line x1="64.2" y1="23.4" x2="61.7" y2="19.1" />
       </g>
 
-      {/* 3 Ultra-Clean Titanium Guide Rings */}
-      <circle
-        cx="120"
-        cy="120"
-        r="86.0"
-        fill="none"
-        stroke="rgba(184,196,216,0.18)"
-        strokeWidth="1.1"
-        strokeDasharray="3 4"
-      />
-      <circle
-        cx="120"
-        cy="120"
-        r="62.0"
-        fill="none"
-        stroke="rgba(184,196,216,0.24)"
-        strokeWidth="1.15"
-      />
-      <circle
-        cx="120"
-        cy="120"
-        r="40.0"
-        fill="rgba(255,255,255,0.015)"
-        stroke="rgba(184,196,216,0.32)"
-        strokeWidth="1.2"
-      />
-
-      {/* Precision Scope Reticle Hairlines (Broken Around Gold Core) */}
-      <line x1="120" y1="12" x2="120" y2="94" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
-      <line x1="120" y1="146" x2="120" y2="228" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
-      <line x1="12" y1="120" x2="94" y2="120" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
-      <line x1="146" y1="120" x2="228" y2="120" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
+      {/* Precision Scope Reticle Axes Only (Vertical & Horizontal, Zero Inner Circles) */}
+      <line x1="120" y1="12" x2="120" y2="110" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
+      <line x1="120" y1="130" x2="120" y2="228" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
+      <line x1="12" y1="120" x2="110" y2="120" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
+      <line x1="130" y1="120" x2="228" y2="120" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
 
       {/* Micrometric Reticle Hash Ticks */}
-      <g stroke="rgba(255,255,255,0.30)" strokeWidth="1.1">
+      <g stroke="rgba(255,255,255,0.34)" strokeWidth="1.1">
         <line x1="48" y1="117.2" x2="48" y2="122.8" />
         <line x1="72" y1="117.6" x2="72" y2="122.4" />
+        <line x1="96" y1="118.0" x2="96" y2="122.0" />
+        <line x1="144" y1="118.0" x2="144" y2="122.0" />
         <line x1="168" y1="117.6" x2="168" y2="122.4" />
         <line x1="192" y1="117.2" x2="192" y2="122.8" />
         <line x1="117.2" y1="48" x2="122.8" y2="48" />
         <line x1="117.6" y1="72" x2="122.4" y2="72" />
+        <line x1="118.0" y1="96" x2="122.0" y2="96" />
+        <line x1="118.0" y1="144" x2="122.0" y2="144" />
         <line x1="117.6" y1="168" x2="122.4" y2="168" />
         <line x1="117.2" y1="192" x2="122.8" y2="192" />
       </g>
 
-      {/* Official ARCHERY 101010 Yellow Outer Focal Ring Only (#FFE500) */}
-      <circle
-        cx="120"
-        cy="120"
-        r="23.0"
-        fill="rgba(255,229,0,0.10)"
-        stroke="#FFE500"
-        strokeWidth="2.5"
-      />
-
-      {/* Precision Center Crosshair (+) */}
-      <line x1="116.2" y1="120" x2="123.8" y2="120" stroke="#FFE500" strokeWidth="1.4" />
-      <line x1="120" y1="116.2" x2="120" y2="123.8" stroke="#FFE500" strokeWidth="1.4" />
+      {/* Precision Center Focal Crosshair (+) in Official ARCHERY 101010 Yellow */}
+      <line x1="113.5" y1="120" x2="126.5" y2="120" stroke="#FFE500" strokeWidth="1.8" strokeLinecap="round" />
+      <line x1="120" y1="113.5" x2="120" y2="126.5" stroke="#FFE500" strokeWidth="1.8" strokeLinecap="round" />
 
       {/* Preparatory Phase (White Dashed Path Over Dark Halo) */}
       {renderedTrace && renderedTrace.prepPath && (
