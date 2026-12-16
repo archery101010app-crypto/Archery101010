@@ -1876,7 +1876,7 @@ export default function AnalysisView({
                   liveBpmDisplay >= 30 ? "animate-pulse" : "opacity-50"
                 }`}
               />
-              <span className="text-[10.5px] font-extrabold uppercase tracking-[0.11em] text-white leading-tight break-words">
+              <span className="text-[12.1px] font-extrabold uppercase tracking-[0.10em] text-white leading-tight break-words">
                 {t("bleHrTitle")}
               </span>
             </div>
@@ -1927,7 +1927,7 @@ export default function AnalysisView({
 
       {/* MÉTRICAS · TIRO X */}
       <div className="flex items-center justify-between px-1 pt-0.5">
-        <span className="text-[11px] font-black uppercase tracking-[0.10em] text-white tabular-nums">
+        <span className="text-[12.7px] font-black uppercase tracking-[0.09em] text-white tabular-nums">
           {activeShot
             ? `${tx("Métricas · Tiro", "Metrics · Shot")} ${activeShot.shotNumber}`
             : tx("Métricas en vivo", "Live metrics")}
@@ -1942,7 +1942,7 @@ export default function AnalysisView({
       {/* Ritmo Split Card: Preparatorio (s) + Apuntado (s) */}
       <div className="bg-[#0D1017] border border-white/[0.08] rounded-[20px] p-3.5 flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
-          <span className="text-[10.5px] font-extrabold uppercase tracking-[0.09em] text-white">
+          <span className="text-[12.1px] font-extrabold uppercase tracking-[0.08em] text-white">
             {tx("Ritmo del Tiro", "Shot Rhythm")}
           </span>
           <span className="bg-[#141925] border border-white/[0.10] rounded-[8px] px-2.5 py-0.5 text-[11.5px] font-extrabold text-white tabular-nums">
@@ -1952,7 +1952,7 @@ export default function AnalysisView({
 
         <div className="grid grid-cols-[1fr_1px_1fr] items-center gap-3.5 tabular-nums">
           <div className="flex flex-col gap-0.5">
-            <div className="flex items-center gap-1.5 text-[10.5px] font-extrabold uppercase tracking-[0.08em] text-white">
+            <div className="flex items-center gap-1.5 text-[12.1px] font-extrabold uppercase tracking-[0.07em] text-white">
               <span className="w-[11px] border-t-2 border-dashed border-white inline-block" />
               <span>{tx("Subida", "Raise")}</span>
             </div>
@@ -1965,7 +1965,7 @@ export default function AnalysisView({
           <span className="w-[1px] h-[36px] bg-white/[0.10]" />
 
           <div className="flex flex-col gap-0.5">
-            <div className="flex items-center gap-1.5 text-[10.5px] font-extrabold uppercase tracking-[0.08em] text-white">
+            <div className="flex items-center gap-1.5 text-[12.1px] font-extrabold uppercase tracking-[0.07em] text-white">
               <span className="w-[11px] h-[2.8px] rounded-full bg-[#00BFFF] inline-block" />
               <span>{tx("Apuntado", "Aiming")}</span>
             </div>
@@ -1997,7 +1997,7 @@ export default function AnalysisView({
       {/* 3-Column Objective Telemetry Row */}
       <div className="grid grid-cols-3 gap-2 tabular-nums">
         <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1 min-w-0">
-          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.05em] text-white break-words leading-tight">
+          <span className="text-[11.3px] font-extrabold uppercase tracking-[0.03em] text-white break-words leading-tight">
             {tx("Estabilidad", "Stability")}
           </span>
           <span className="text-[23px] font-black text-white leading-none">
@@ -2027,7 +2027,7 @@ export default function AnalysisView({
         </div>
 
         <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1 min-w-0">
-          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.05em] text-white break-words leading-tight">
+          <span className="text-[11.3px] font-extrabold uppercase tracking-[0.03em] text-white break-words leading-tight">
             {tx("Suelta", "Release")}
           </span>
           <span className="text-[23px] font-black text-white leading-none">
@@ -2050,7 +2050,7 @@ export default function AnalysisView({
         </div>
 
         <div className="bg-[#0D1017] border border-white/[0.08] rounded-[18px] p-3 flex flex-col justify-between gap-1 min-w-0">
-          <span className="text-[9.8px] font-extrabold uppercase tracking-[0.05em] text-white break-words leading-tight">
+          <span className="text-[11.3px] font-extrabold uppercase tracking-[0.03em] text-white break-words leading-tight">
             {shots.length >= 2
               ? tx("Ritmo", "Rhythm")
               : activeShot && typeof activeShot.followThroughPct === "number"
