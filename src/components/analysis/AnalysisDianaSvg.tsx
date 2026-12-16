@@ -213,44 +213,94 @@ export default function AnalysisDianaSvg({
         markMode ? "cursor-crosshair ring-2 ring-[#FFE500]/70 rounded-full" : ""
       }`}
     >
-      {/* Pure Pitch-Black OLED Instrument Base */}
+      {/* Machined Titanium Outer Bezel & Pure Pitch-Black OLED Optical Lens */}
       <circle
         cx="120"
         cy="120"
-        r="115"
-        fill="#020306"
-        stroke="rgba(255,255,255,0.90)"
-        strokeWidth="2.1"
+        r="118.5"
+        fill="#121620"
+        stroke="rgba(255,255,255,0.22)"
+        strokeWidth="1.4"
+      />
+      <circle
+        cx="120"
+        cy="120"
+        r="109.5"
+        fill="#020305"
+        stroke="rgba(255,255,255,0.28)"
+        strokeWidth="1.35"
       />
 
-      {/* Precision Cardinal Axis Lines (Sunlight Visible, Broken Around Gold Core) */}
-      <line x1="120" y1="5" x2="120" y2="92" stroke="rgba(255,255,255,0.20)" strokeWidth="1.0" />
-      <line x1="120" y1="148" x2="120" y2="235" stroke="rgba(255,255,255,0.20)" strokeWidth="1.0" />
-      <line x1="5" y1="120" x2="92" y2="120" stroke="rgba(255,255,255,0.20)" strokeWidth="1.0" />
-      <line x1="148" y1="120" x2="235" y2="120" stroke="rgba(255,255,255,0.20)" strokeWidth="1.0" />
+      {/* Bezel Degree Marks (Cardinals + 30/60 Degree Ticks) */}
+      <g stroke="rgba(255,255,255,0.42)" strokeWidth="1.25" strokeLinecap="round">
+        <line x1="120" y1="3.5" x2="120" y2="9.0" stroke="#FFFFFF" strokeWidth="2.1" />
+        <line x1="120" y1="231.0" x2="120" y2="236.5" stroke="#FFFFFF" strokeWidth="2.1" />
+        <line x1="3.5" y1="120" x2="9.0" y2="120" stroke="#FFFFFF" strokeWidth="2.1" />
+        <line x1="231.0" y1="120" x2="236.5" y2="120" stroke="#FFFFFF" strokeWidth="2.1" />
+        <line x1="175.8" y1="23.4" x2="178.3" y2="19.1" />
+        <line x1="216.6" y1="64.2" x2="220.9" y2="61.8" />
+        <line x1="216.6" y1="175.8" x2="220.9" y2="178.2" />
+        <line x1="175.8" y1="216.6" x2="178.3" y2="220.9" />
+        <line x1="64.2" y1="216.6" x2="61.7" y2="220.9" />
+        <line x1="23.4" y1="175.8" x2="19.1" y2="178.2" />
+        <line x1="23.4" y1="64.2" x2="19.1" y2="61.8" />
+        <line x1="64.2" y1="23.4" x2="61.7" y2="19.1" />
+      </g>
 
-      {/* Cardinal Outer Ticks */}
-      <line x1="120" y1="5" x2="120" y2="12" stroke="#FFFFFF" strokeWidth="1.9" />
-      <line x1="120" y1="228" x2="120" y2="235" stroke="#FFFFFF" strokeWidth="1.9" />
-      <line x1="5" y1="120" x2="12" y2="120" stroke="#FFFFFF" strokeWidth="1.9" />
-      <line x1="228" y1="120" x2="235" y2="120" stroke="#FFFFFF" strokeWidth="1.9" />
+      {/* 3 Ultra-Clean Titanium Guide Rings */}
+      <circle
+        cx="120"
+        cy="120"
+        r="86.0"
+        fill="none"
+        stroke="rgba(184,196,216,0.18)"
+        strokeWidth="1.1"
+        strokeDasharray="3 4"
+      />
+      <circle
+        cx="120"
+        cy="120"
+        r="62.0"
+        fill="none"
+        stroke="rgba(184,196,216,0.24)"
+        strokeWidth="1.15"
+      />
+      <circle
+        cx="120"
+        cy="120"
+        r="40.0"
+        fill="rgba(255,255,255,0.015)"
+        stroke="rgba(184,196,216,0.32)"
+        strokeWidth="1.2"
+      />
 
-      {/* White & Platinum Outer Rings (Zones 2, 3, 4 — Outdoor Sunlight Contrast) */}
-      <circle cx="120" cy="120" r="103.5" fill="none" stroke="rgba(255,255,255,0.54)" strokeWidth="1.45" />
-      <circle cx="120" cy="120" r="92.0" fill="none" stroke="#B8C4D8" strokeOpacity="0.72" strokeWidth="1.7" />
-      <circle cx="120" cy="120" r="80.5" fill="none" stroke="#9AA8C0" strokeOpacity="0.50" strokeWidth="1.35" />
+      {/* Precision Scope Reticle Hairlines (Broken Around Gold Core) */}
+      <line x1="120" y1="12" x2="120" y2="94" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
+      <line x1="120" y1="146" x2="120" y2="228" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
+      <line x1="12" y1="120" x2="94" y2="120" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
+      <line x1="146" y1="120" x2="228" y2="120" stroke="rgba(255,255,255,0.18)" strokeWidth="1.0" />
 
-      {/* Official ARCHERY 101010 Cyan Rings (#00BFFF — Zones 5 & 6) */}
-      <circle cx="120" cy="120" r="69.0" fill="rgba(0,191,255,0.05)" stroke="#00BFFF" strokeWidth="2.3" />
-      <circle cx="120" cy="120" r="57.5" fill="none" stroke="#00BFFF" strokeOpacity="0.74" strokeWidth="1.5" />
+      {/* Micrometric Reticle Hash Ticks */}
+      <g stroke="rgba(255,255,255,0.30)" strokeWidth="1.1">
+        <line x1="48" y1="117.2" x2="48" y2="122.8" />
+        <line x1="72" y1="117.6" x2="72" y2="122.4" />
+        <line x1="168" y1="117.6" x2="168" y2="122.4" />
+        <line x1="192" y1="117.2" x2="192" y2="122.8" />
+        <line x1="117.2" y1="48" x2="122.8" y2="48" />
+        <line x1="117.6" y1="72" x2="122.4" y2="72" />
+        <line x1="117.6" y1="168" x2="122.4" y2="168" />
+        <line x1="117.2" y1="192" x2="122.8" y2="192" />
+      </g>
 
-      {/* Official ARCHERY 101010 Red Rings (#FF1E1E — Zones 7 & 8) */}
-      <circle cx="120" cy="120" r="46.0" fill="rgba(255,30,30,0.06)" stroke="#FF1E1E" strokeWidth="2.4" />
-      <circle cx="120" cy="120" r="34.5" fill="none" stroke="#FF1E1E" strokeOpacity="0.76" strokeWidth="1.55" />
-
-      {/* Official ARCHERY 101010 Yellow Rings (#FFE500 — Zones 9, 10 & X) */}
-      <circle cx="120" cy="120" r="23.0" fill="rgba(255,229,0,0.09)" stroke="#FFE500" strokeWidth="2.6" />
-      <circle cx="120" cy="120" r="11.5" fill="none" stroke="#FFE500" strokeOpacity="0.94" strokeWidth="1.7" />
+      {/* Official ARCHERY 101010 Yellow Outer Focal Ring Only (#FFE500) */}
+      <circle
+        cx="120"
+        cy="120"
+        r="23.0"
+        fill="rgba(255,229,0,0.10)"
+        stroke="#FFE500"
+        strokeWidth="2.5"
+      />
 
       {/* Precision Center Crosshair (+) */}
       <line x1="116.2" y1="120" x2="123.8" y2="120" stroke="#FFE500" strokeWidth="1.4" />
