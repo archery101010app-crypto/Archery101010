@@ -1011,10 +1011,35 @@ export default function MatchplayLobbyView({ user, onBack, onStartDuel }: Matchp
     e.preventDefault();
 
     if (duelMode === "FRIEND") {
-      const codeSuffix = Math.random().toString(36).substring(2, 7).toUpperCase();
-      const bowCode = customBow === "Compound" ? "C" : customBow === "Recurve" ? "R" : "B";
-      const generatedCode = `INV-${bowCode}${customDistance}-${codeSuffix}`;
+      if (!user?.uid || user.uid === "USR-GUEST-OFFLINE") {
+        void showOledAlert(
+          tx(
+            "Inicia sesión con tu cuenta para crear una sala en línea con código de invitación.",
+            "Sign in to your account to create an online room with an invite code."
+          )
+        );
+        return;
+      }
+
       const resolvedSystem = customBow === "Compound" ? "cumulative" : "set";
+
+      // Pick a free 3-digit numeric room code (100-999) that does not collide with an existing room
+      let generatedCode = "";
+      for (let attempt = 0; attempt < 15; attempt++) {
+        const candidate = String(Math.floor(100 + Math.random() * 900));
+        try {
+          const existingSnap = await getDoc(doc(db, "active_duels", candidate));
+          if (!existingSnap.exists()) {
+            generatedCode = candidate;
+            break;
+          }
+        } catch {
+          // Occupied non-waiting room owned by another player -> try another 3-digit code
+        }
+      }
+      if (!generatedCode) {
+        generatedCode = String(Math.floor(100 + Math.random() * 900));
+      }
 
       const isLocalDev =
         typeof window === "undefined" ||
@@ -1029,16 +1054,6 @@ export default function MatchplayLobbyView({ user, onBack, onStartDuel }: Matchp
         `¡Te desafío a una Eliminatoria Online 1 vs 1 en Archery 101010!\n\nFormato: ${formatBowLabel(customBow)} a ${customDistance}m\nCódigo de Sala: ${generatedCode}\n\nEntra al duelo en vivo aquí:\n${shareUrl}`,
         `I challenge you to a Live 1 vs 1 Match on Archery 101010!\n\nFormat: ${formatBowLabel(customBow)} at ${customDistance}m\nRoom Code: ${generatedCode}\n\nJoin the live match here:\n${shareUrl}`
       );
-
-      if (!user?.uid || user.uid === "USR-GUEST-OFFLINE") {
-        void showOledAlert(
-          tx(
-            "Inicia sesión con tu cuenta para crear una sala en línea con código de invitación.",
-            "Sign in to your account to create an online room with an invite code."
-          )
-        );
-        return;
-      }
 
       // Await duel room creation in Firestore BEFORE displaying the room code so guests never hit NOT_FOUND (`AUD-WEB-13`)
       const nowTs = Date.now();
@@ -1557,9 +1572,10 @@ export default function MatchplayLobbyView({ user, onBack, onStartDuel }: Matchp
               <form onSubmit={handleJoinRoomSubmit} className="flex gap-2 items-center w-full min-w-0">
                 <input
                   type="text"
+                  inputMode="numeric"
                   value={joinCode}
                   onChange={(e) => setJoinCode(e.target.value)}
-                  placeholder={tx("Ej. INV-R70-X9A", "e.g. INV-R70-X9A")}
+                  placeholder={tx("Ej. 482", "e.g. 482")}
                   className="flex-1 min-w-0 h-10 bg-[#080A0F] border border-white/[0.1] focus:border-cyan-neon text-white text-xs px-3 rounded-xl outline-none transition uppercase text-center tabular-nums font-bold select-text"
                 />
                 <button
@@ -1928,10 +1944,10 @@ export default function MatchplayLobbyView({ user, onBack, onStartDuel }: Matchp
                 <span className="text-[11.6px] text-emerald-400 font-black tracking-widest uppercase block mb-1">
                   {tx("Sala Online Creada", "Online Room Created")}
                 </span>
-                <h3 className="text-white text-base font-black uppercase tracking-wide">
+                <h3 className="text-white text-[18.4px] leading-tight font-black uppercase tracking-wide">
                   {tx("Eliminatoria 1 vs 1 en Vivo", "Live 1 vs 1 Match")}
                 </h3>
-                <p className="text-xs text-white mt-1 leading-snug">
+                <p className="text-[13.8px] text-white mt-1.5 leading-snug">
                   {tx(
                     "Comparte este código o enlace con tu rival para que se una a la sala.",
                     "Share this code or link with your opponent to join the room."
@@ -1943,7 +1959,7 @@ export default function MatchplayLobbyView({ user, onBack, onStartDuel }: Matchp
                   <span className="text-[10.5px] text-white font-bold uppercase tracking-widest">
                     {tx("Código Oficial de Sala", "Official Room Code")}
                   </span>
-                  <span className="text-white text-lg tabular-nums font-black tracking-widest uppercase select-text">
+                  <span className="text-white text-3xl tabular-nums font-black tracking-[0.26em] uppercase select-text">
                     {generatedInvite.code}
                   </span>
                   <span className="text-[11.6px] text-cyan-neon font-bold tabular-nums">
@@ -2014,7 +2030,7 @@ export default function MatchplayLobbyView({ user, onBack, onStartDuel }: Matchp
                   }}
                   className="w-full h-11 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider cursor-pointer active:scale-98 transition flex items-center justify-center whitespace-nowrap"
                 >
-                  {tx("Entrar a la Sala de Duelo", "Enter Match Room")}
+                  {tx("Entrar a la Sala", "Enter Room")}
                 </button>
 
                 <button

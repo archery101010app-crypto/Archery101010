@@ -1,4 +1,4 @@
-const CACHE_NAME = "archery-101010-cache-v2.222";
+const CACHE_NAME = "archery-101010-cache-v2.223";
 
 // Install event - pre-warm offline root shell bypassing HTTP disk cache
 self.addEventListener("install", (event) => {
