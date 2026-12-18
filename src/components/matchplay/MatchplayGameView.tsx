@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { UserProfile } from "@/lib/authService";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowLeft, RotateCcw, HelpCircle, Sparkles, Trophy, Mic, MicOff, Volume2, Phone, AlertTriangle, RefreshCw, Share2 } from "lucide-react";
+import { ArrowLeft, Check, RotateCcw, HelpCircle, Sparkles, Trophy, Mic, MicOff, Volume2, Phone, AlertTriangle, RefreshCw, Share2 } from "lucide-react";
 import { saveLocalSession, generateResilientId, addToSyncQueue, sanitizeForFirestore } from "@/lib/db/indexedDB";
 import { showOledAlert, showOledConfirm } from "@/lib/oledDialog";
 import { db } from "@/lib/firebase";
@@ -105,6 +105,10 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
   const [duelFinished, setDuelFinished] = useState<boolean>(config.duelFinished ?? false);
   const [winner, setWinner] = useState<"USER" | "RIVAL" | "TIE" | null>(config.winner ?? null);
   const [impacts, setImpacts] = useState<ShotImpact[]>(config.impacts ?? []);
+  const [confirmedEndIdx, setConfirmedEndIdx] = useState<number>(-1);
+  const [isConnectingVoiceCall, setIsConnectingVoiceCall] = useState<boolean>(false);
+  const pendingVoiceDialRef = useRef<boolean>(false);
+  const pendingVoiceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Scoring input mode: TARGET (diana) vs KEYBOARD (teclado)
   const [mode, setMode] = useState<"TARGET" | "KEYBOARD">("TARGET");
@@ -976,7 +980,13 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     logger.debug("[WebRTC DataChannel] Open! Sending sync-state...");
     setIsP2PActive(true);
     setIsRivalConnected(true);
-    
+    setIsConnectingVoiceCall(false);
+
+    if (pendingVoiceTimeoutRef.current) {
+      clearTimeout(pendingVoiceTimeoutRef.current);
+      pendingVoiceTimeoutRef.current = null;
+    }
+
     const state = gameStateRef.current;
     sendDataMessage({
       type: "sync-state",
@@ -992,6 +1002,12 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
       userShootOffShot: state.userShootOffShot !== null ? state.userShootOffShot : undefined,
       shootOffDistCm: state.userShootOffDistCm !== null ? state.userShootOffDistCm : undefined
     });
+
+    if (pendingVoiceDialRef.current && callStateRef.current === "IDLE") {
+      pendingVoiceDialRef.current = false;
+      setCallState("DIALING");
+      sendDataMessage({ type: "dial" });
+    }
   };
 
   // WebRTC initialization (P2P Connection)
@@ -1000,27 +1016,45 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     try {
       if (peerConnectionRef.current) return;
 
+      const customTurnServers: RTCIceServer[] = process.env.NEXT_PUBLIC_TURN_URL
+        ? [
+            {
+              urls: process.env.NEXT_PUBLIC_TURN_URL.split(",")
+                .map((u) => u.trim())
+                .filter(Boolean),
+              ...(process.env.NEXT_PUBLIC_TURN_USERNAME
+                ? { username: process.env.NEXT_PUBLIC_TURN_USERNAME }
+                : {}),
+              ...(process.env.NEXT_PUBLIC_TURN_CREDENTIAL
+                ? { credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL }
+                : {})
+            }
+          ]
+        : [
+            {
+              urls: [
+                "turn:standard.relay.metered.ca:80",
+                "turn:standard.relay.metered.ca:80?transport=tcp",
+                "turn:standard.relay.metered.ca:443",
+                "turns:standard.relay.metered.ca:443?transport=tcp"
+              ],
+              username: "openrelayproject",
+              credential: "openrelayproject"
+            }
+          ];
+
       const iceServers: RTCIceServer[] = [
-        ...(process.env.NEXT_PUBLIC_TURN_URL
-          ? [
-              {
-                urls: process.env.NEXT_PUBLIC_TURN_URL.split(",")
-                  .map((u) => u.trim())
-                  .filter(Boolean),
-                ...(process.env.NEXT_PUBLIC_TURN_USERNAME
-                  ? { username: process.env.NEXT_PUBLIC_TURN_USERNAME }
-                  : {}),
-                ...(process.env.NEXT_PUBLIC_TURN_CREDENTIAL
-                  ? { credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL }
-                  : {})
-              }
-            ]
-          : []),
         { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun1.l.google.com:19302" }
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" },
+        { urls: "stun:stun.relay.metered.ca:80" },
+        ...customTurnServers
       ];
 
-      const pc = new RTCPeerConnection({ iceServers });
+      const pc = new RTCPeerConnection({
+        iceServers,
+        iceCandidatePoolSize: 4
+      });
       peerConnectionRef.current = pc;
       candidatesHandledRef.current = 0;
       remoteCandidatesQueue.current = [];
@@ -1375,6 +1409,22 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     };
   }, [isRivalConnected, isFriendDuel, duelFinished]);
 
+  // Background P2P recovery when opponent IS connected via Firestore Relay (4G/5G CGNAT) but WebRTC hasn't opened yet
+  useEffect(() => {
+    if (!isFriendDuel || duelFinished || !isRivalConnected || isP2PActive) return;
+
+    const retryTimer = setInterval(() => {
+      const pc = peerConnectionRef.current;
+      const state = pc?.connectionState;
+      if (!pc || state === "failed" || state === "disconnected" || state === "closed" || state === "new") {
+        logger.debug("[WebRTC] Opponent online via relay; retrying P2P negotiation for VoIP...");
+        void triggerAutoReconnect();
+      }
+    }, 10000);
+
+    return () => clearInterval(retryTimer);
+  }, [isFriendDuel, duelFinished, isRivalConnected, isP2PActive]);
+
   // VoIP call controls
   const dialCall = () => {
     if (!isFriendDuel) {
@@ -1386,25 +1436,54 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
       );
       return;
     }
-    if (!isP2PActive) {
+    if (!isRivalConnected) {
       void showOledAlert(
         tx(
-          "Conexión directa P2P no activa aún. Por favor espera a que el oponente esté conectado.",
-          "Direct P2P connection is not active yet. Please wait for your opponent to connect."
+          "Espera a que tu rival entre a la sala para iniciar la llamada.",
+          "Wait for your opponent to join the room to start the call."
         )
       );
       return;
     }
-    if (callStateRef.current !== "IDLE") return;
-    setCallState("DIALING");
-    sendDataMessage({ type: "dial" });
 
-    // Unlock remote audio element on caller side during this click interaction
+    // Unlock remote audio element on caller side inside this direct user click gesture
     if (remoteAudioRef.current) {
       remoteAudioRef.current.muted = false;
       remoteAudioRef.current.volume = 1.0;
       remoteAudioRef.current.play().catch(e => logger.debug("[WebRTC] Unlocking remote audio on dial:", e));
     }
+
+    if (!isP2PActive) {
+      if (isConnectingVoiceCall) return;
+      pendingVoiceDialRef.current = true;
+      setIsConnectingVoiceCall(true);
+      setConnectionBanner(
+        tx("Conectando canal de voz con tu rival...", "Connecting voice channel with your opponent...")
+      );
+      void triggerAutoReconnect();
+
+      if (pendingVoiceTimeoutRef.current) {
+        clearTimeout(pendingVoiceTimeoutRef.current);
+      }
+      pendingVoiceTimeoutRef.current = setTimeout(() => {
+        pendingVoiceTimeoutRef.current = null;
+        if (pendingVoiceDialRef.current) {
+          pendingVoiceDialRef.current = false;
+          setIsConnectingVoiceCall(false);
+          void showOledAlert(
+            tx(
+              "No se pudo abrir el audio directo en esta red móvil. Intenta de nuevo en unos segundos.",
+              "Could not open direct audio on this mobile network. Please try again in a few seconds."
+            )
+          );
+        }
+      }, 12000);
+      return;
+    }
+
+    if (callStateRef.current !== "IDLE") return;
+    setCallState("DIALING");
+    sendDataMessage({ type: "dial" });
   };
 
   const cancelCall = () => {
@@ -1978,6 +2057,11 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
       stopMicrophoneAnalysis();
       closeWebRTC();
       stopRingingSound();
+      if (pendingVoiceTimeoutRef.current) {
+        clearTimeout(pendingVoiceTimeoutRef.current);
+        pendingVoiceTimeoutRef.current = null;
+      }
+      pendingVoiceDialRef.current = false;
     };
   }, [isFriendDuel, config.id]);
 
@@ -2344,10 +2428,6 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
       updatedRival[currentEnd] = [...(updatedRival[currentEnd] || []), rivalScore];
       setRivalTiros(updatedRival);
       setRivalThinking(false);
-
-      if (nextArrow === 3) {
-        evaluateEndCompletion(userEndShots, updatedRival[currentEnd]);
-      }
     }, delay);
   };
 
@@ -2410,15 +2490,18 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     }
 
     if (isFriendDuel) {
-      sendDataMessage({
-        type: "shot",
-        value,
-        x,
-        y,
-        arrowIdx: arrowIndexForShot,
-        mode
-      });
-      void syncLocalShotsToFirestore(updatedTiros, nextImpacts);
+      // Arrows 1 & 2 sync live; arrow 3 waits for explicit "Confirmar Ronda" so the archer can review or undo first
+      if (currentEndShots.length < 3) {
+        sendDataMessage({
+          type: "shot",
+          value,
+          x,
+          y,
+          arrowIdx: arrowIndexForShot,
+          mode
+        });
+        void syncLocalShotsToFirestore(updatedTiros, nextImpacts);
+      }
     } else {
       simulateRivalShot(nextArrow, currentEndShots);
     }
@@ -2575,9 +2658,39 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     registerShot(coords.x, coords.y, value);
   };
 
+  // Explicit Round Confirmation button ("Confirmar Ronda")
+  const handleConfirmRound = () => {
+    if (rivalThinking || duelFinished || validationPhase !== "IDLE" || isShootOff) return;
+    const endShots = userTiros[currentEnd] || [];
+    if (endShots.length < 3 || confirmedEndIdx === currentEnd) return;
+
+    if (typeof navigator !== "undefined" && navigator.vibrate) {
+      navigator.vibrate([25, 35, 25]);
+    }
+
+    setConfirmedEndIdx(currentEnd);
+
+    if (isFriendDuel) {
+      const thirdImpact = impacts.find(
+        (imp) => imp.endIdx === currentEnd && imp.arrowIdx === 2
+      );
+      const thirdValue = String(endShots[2] ?? "0");
+      sendDataMessage({
+        type: "shot",
+        value: thirdValue,
+        x: thirdImpact?.x ?? 50,
+        y: thirdImpact?.y ?? 50,
+        arrowIdx: 2,
+        mode
+      });
+      void syncLocalShotsToFirestore(userTiros, impacts);
+    }
+  };
+
   // Undo button / backspace key handler
   const handleUndo = () => {
     if (rivalThinking || duelFinished || validationPhase !== "IDLE") return;
+    if (!isShootOff && confirmedEndIdx === currentEnd) return;
 
     if (typeof navigator !== "undefined" && navigator.vibrate) {
       navigator.vibrate(30);
@@ -2756,10 +2869,10 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     }
   }, [isShootOff, userShootOffShot, rivalShootOffShot, userShootOffDistCm, rivalShootOffDistCm]);
 
-  // Trigger end completion evaluation in a friend duel when both players have finished their 3 arrows
+  // Trigger end completion evaluation once the user explicitly confirms their 3-arrow round AND rival has 3 arrows
   useEffect(() => {
-    if (!isFriendDuel) return;
-    if (validationPhase !== "IDLE" || endSummary !== null || duelFinished) return;
+    if (validationPhase !== "IDLE" || endSummary !== null || duelFinished || isShootOff) return;
+    if (confirmedEndIdx !== currentEnd) return;
 
     const userEndShots = userTiros[currentEnd] || [];
     const rivalEndShots = rivalTiros[currentEnd] || [];
@@ -2767,7 +2880,7 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     if (userEndShots.length === 3 && rivalEndShots.length === 3) {
       evaluateEndCompletion(userEndShots, rivalEndShots);
     }
-  }, [userTiros, rivalTiros, currentEnd, isFriendDuel, validationPhase, endSummary, duelFinished]);
+  }, [userTiros, rivalTiros, currentEnd, confirmedEndIdx, isShootOff, validationPhase, endSummary, duelFinished]);
 
   // Simulate rival upload delay
   const simulateRivalUpload = () => {
@@ -2849,6 +2962,7 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
     setRivalInputMode("TARGET");
     setCurrentEnd((prev) => Math.max(prev, targetNextEnd));
     setCurrentArrow(0);
+    setConfirmedEndIdx(-1);
     setIsUserPresent(false);
     setIsRivalPresent(false);
     setIsUserReady(false);
@@ -3899,24 +4013,72 @@ export default function MatchplayGameView({ user, config, onBack, onDuelSaved }:
         </div>
       )}
 
-      {/* Action Buttons (Undo only, Confirm is automatic) */}
-      {!duelFinished && mode === "TARGET" && (
-        <div className="flex px-1 z-10 mt-auto">
-          <button
-            onClick={handleUndo}
-            disabled={
-              rivalThinking || 
-              (isShootOff && userShootOffShot === null) || 
-              (!isShootOff && (userTiros[currentEnd]?.length ?? 0) === 0)
-            }
-            className="w-full h-12 rounded-2xl bg-neutral-900 border border-white/5 text-white hover:text-red-rival flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-20 disabled:cursor-not-allowed text-xs font-black uppercase tracking-wider"
-            title={tx("Deshacer Tiro", "Undo Shot")}
-          >
-            <RotateCcw size={14} />
-            <span>{tx("Deshacer Último Tiro", "Undo Last Shot")}</span>
-          </button>
-        </div>
-      )}
+      {/* Action Buttons: Confirm Round (3 States) above Undo Last Shot */}
+      {!duelFinished && (() => {
+        const endArrows = userTiros[currentEnd] || [];
+        const arrowsCount = endArrows.length;
+        const endPointsSum = endArrows.reduce((sum: number, val) => sum + getValNumeric(val), 0);
+        const isEndConfirmed = !isShootOff && confirmedEndIdx === currentEnd;
+        const canConfirmEnd = !isShootOff && arrowsCount === 3 && !isEndConfirmed && !rivalThinking && validationPhase === "IDLE";
+
+        return (
+          <div className="flex flex-col gap-2 px-1 z-10 mt-auto">
+            {!isShootOff && (
+              <button
+                type="button"
+                onClick={handleConfirmRound}
+                disabled={!canConfirmEnd}
+                className={`w-full h-12 rounded-2xl flex items-center justify-center gap-2 text-[13px] font-black uppercase tracking-wider transition tabular-nums ${
+                  isEndConfirmed
+                    ? "bg-[#071912] border border-emerald-400/50 text-emerald-400 cursor-default"
+                    : canConfirmEnd
+                    ? "bg-cyan-neon hover:bg-[#19c8ff] text-black border border-white/20 cursor-pointer active:scale-[0.98]"
+                    : "bg-[#111520] border border-white/[0.08] text-white/45 cursor-not-allowed"
+                }`}
+              >
+                {isEndConfirmed ? (
+                  <>
+                    <Check size={16} strokeWidth={3} aria-hidden="true" />
+                    <span>
+                      {isFriendDuel
+                        ? tx("Ronda Enviada · Esperando Rival", "Round Sent · Waiting for Opponent")
+                        : tx("Ronda Confirmada", "Round Confirmed")}
+                    </span>
+                  </>
+                ) : arrowsCount === 3 ? (
+                  <>
+                    <Check size={16} strokeWidth={3} aria-hidden="true" />
+                    <span>{tx(`Confirmar Ronda · ${endPointsSum} pts`, `Confirm Round · ${endPointsSum} pts`)}</span>
+                  </>
+                ) : (
+                  <span>
+                    {tx(
+                      `Confirmar Ronda · ${arrowsCount} / 3 Flechas`,
+                      `Confirm Round · ${arrowsCount} / 3 Arrows`
+                    )}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={
+                rivalThinking ||
+                isEndConfirmed ||
+                (isShootOff && userShootOffShot === null) ||
+                (!isShootOff && arrowsCount === 0)
+              }
+              className="w-full h-12 rounded-2xl bg-neutral-900 border border-white/5 text-white hover:text-red-rival flex items-center justify-center gap-1.5 cursor-pointer transition disabled:opacity-25 disabled:cursor-not-allowed text-xs font-black uppercase tracking-wider"
+              title={tx("Deshacer Tiro", "Undo Shot")}
+            >
+              <RotateCcw size={14} />
+              <span>{tx("Deshacer Último Tiro", "Undo Last Shot")}</span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Target Zoom Lupa Hovering box (clamped inside viewport bounds) */}
       {lupaState.active && (() => {
