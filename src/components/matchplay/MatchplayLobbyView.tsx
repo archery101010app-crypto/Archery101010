@@ -1041,18 +1041,12 @@ export default function MatchplayLobbyView({ user, onBack, onStartDuel }: Matchp
         generatedCode = String(Math.floor(100 + Math.random() * 900));
       }
 
-      const isLocalDev =
-        typeof window === "undefined" ||
-        window.location.origin.includes("localhost") ||
-        window.location.origin.includes("127.0.0.1") ||
-        window.location.protocol === "file:";
-      const shareUrl = !isLocalDev
-        ? `${window.location.origin}?join=${generatedCode}`
-        : `https://archery101010-c0bb4.web.app?join=${generatedCode}`;
+      // Always use the verified Android App Links / Universal Link host so tapping opens the installed app directly
+      const shareUrl = `https://archery101010-c0bb4.web.app?join=${generatedCode}`;
 
       const shareText = tx(
-        `¡Te desafío a una Eliminatoria Online 1 vs 1 en Archery 101010!\n\nFormato: ${formatBowLabel(customBow)} a ${customDistance}m\nCódigo de Sala: ${generatedCode}\n\nEntra al duelo en vivo aquí:\n${shareUrl}`,
-        `I challenge you to a Live 1 vs 1 Match on Archery 101010!\n\nFormat: ${formatBowLabel(customBow)} at ${customDistance}m\nRoom Code: ${generatedCode}\n\nJoin the live match here:\n${shareUrl}`
+        `¡Te desafío a una Eliminatoria 1 vs 1 en ARCHERY 101010!\n\nFormato: ${formatBowLabel(customBow)} · ${customDistance}m\nCódigo de Sala: ${generatedCode}\n\nAbre directo en el App:\n${shareUrl}`,
+        `I challenge you to a Live 1 vs 1 Match on ARCHERY 101010!\n\nFormat: ${formatBowLabel(customBow)} · ${customDistance}m\nRoom Code: ${generatedCode}\n\nOpen directly in the App:\n${shareUrl}`
       );
 
       // Await duel room creation in Firestore BEFORE displaying the room code so guests never hit NOT_FOUND (`AUD-WEB-13`)

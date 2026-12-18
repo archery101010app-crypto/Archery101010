@@ -12,20 +12,26 @@ export const metadata: Metadata = {
     apple: "/images/logo_final.png",
   },
   openGraph: {
-    title: "Archery 101010 · The App",
-    description: "Plataforma de rendimiento para tiro con arco olímpico y compuesto: diana interactiva, eliminatorias en vivo y portal de entrenadores.",
+    title: "ARCHERY 101010 · Abrir en el App",
+    description: "Toca para entrar directo en el App a la eliminatoria 1 vs 1 en vivo.",
     url: "https://archery101010-c0bb4.web.app",
-    siteName: "Archery 101010",
+    siteName: "ARCHERY 101010",
     images: [
       {
-        url: "https://archery101010-c0bb4.web.app/images/logo_final.png",
-        width: 800,
-        height: 200,
-        alt: "Archery 101010 Logo",
+        url: "https://archery101010-c0bb4.web.app/images/og-share-card.png?v=2",
+        width: 1200,
+        height: 630,
+        alt: "ARCHERY 101010 · The App",
       }
     ],
     locale: "es_ES",
     type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "ARCHERY 101010 · Abrir en el App",
+    description: "Toca para entrar directo en el App a la eliminatoria 1 vs 1 en vivo.",
+    images: ["https://archery101010-c0bb4.web.app/images/og-share-card.png?v=2"],
   },
   appleWebApp: {
     capable: true,
