@@ -2976,16 +2976,15 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                     />
                   ))}
 
-                  {/* Línea representativa de la agrupación de flechas */}
+                  {/* Línea representativa de la agrupación de flechas (continua, delgada y negra) */}
                   {currentEndImpacts.length === 2 && (
                     <line
                       x1={currentEndImpacts[0].x}
                       y1={currentEndImpacts[0].y}
                       x2={currentEndImpacts[1].x}
                       y2={currentEndImpacts[1].y}
-                      stroke="#00E5FF"
-                      strokeWidth="1.0"
-                      strokeDasharray="2.5 1.5"
+                      stroke="#000000"
+                      strokeWidth="0.45"
                       strokeLinecap="round"
                     />
                   )}
@@ -2993,40 +2992,38 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                   {currentEndImpacts.length >= 3 && groupingHullPoints && (
                     <polygon
                       points={groupingHullPoints}
-                      fill="rgba(0, 229, 255, 0.12)"
-                      stroke="#00E5FF"
-                      strokeWidth="1.0"
-                      strokeDasharray="2.5 1.5"
+                      fill="rgba(0, 0, 0, 0.05)"
+                      stroke="#000000"
+                      strokeWidth="0.45"
                       strokeLinejoin="round"
                     />
                   )}
 
-                  {/* Elipse sutil de dispersión perimetral */}
+                  {/* Elipse continua delgada y negra de dispersión perimetral */}
                   {centroid && dispersion && currentEndImpacts.length >= 3 && (
                     <ellipse
                       cx={centroid.x}
                       cy={centroid.y}
                       rx={dispersion.rx}
                       ry={dispersion.ry}
-                      fill="rgba(0, 229, 255, 0.04)"
-                      stroke="#00E5FF"
-                      strokeWidth="0.4"
-                      strokeDasharray="1.5 1.5"
-                      opacity="0.6"
+                      fill="none"
+                      stroke="#000000"
+                      strokeWidth="0.35"
+                      opacity="0.75"
                     />
                   )}
 
-                  {/* Cruz (+) en el centro de la agrupación de flechas */}
+                  {/* Cruz (+) delgada en el centro de la agrupación de flechas */}
                   {centroid && currentEndImpacts.length >= 1 && (
                     <g className="cursor-default pointer-events-none">
-                      {/* Sombra de contraste negra */}
-                      <line x1={centroid.x - 3.5} y1={centroid.y} x2={centroid.x + 3.5} y2={centroid.y} stroke="#000000" strokeWidth="2.5" strokeLinecap="round" />
-                      <line x1={centroid.x} y1={centroid.y - 3.5} x2={centroid.x} y2={centroid.y + 3.5} stroke="#000000" strokeWidth="2.5" strokeLinecap="round" />
-                      {/* Cruz Neón Cian (+) */}
-                      <line x1={centroid.x - 3.5} y1={centroid.y} x2={centroid.x + 3.5} y2={centroid.y} stroke="#00E5FF" strokeWidth="1.1" strokeLinecap="round" />
-                      <line x1={centroid.x} y1={centroid.y - 3.5} x2={centroid.x} y2={centroid.y + 3.5} stroke="#00E5FF" strokeWidth="1.1" strokeLinecap="round" />
+                      {/* Borde fino de contraste negro */}
+                      <line x1={centroid.x - 3.0} y1={centroid.y} x2={centroid.x + 3.0} y2={centroid.y} stroke="#000000" strokeWidth="1.15" strokeLinecap="round" />
+                      <line x1={centroid.x} y1={centroid.y - 3.0} x2={centroid.x} y2={centroid.y + 3.0} stroke="#000000" strokeWidth="1.15" strokeLinecap="round" />
+                      {/* Cruz Cian delgada (+) */}
+                      <line x1={centroid.x - 3.0} y1={centroid.y} x2={centroid.x + 3.0} y2={centroid.y} stroke="#00E5FF" strokeWidth="0.52" strokeLinecap="round" />
+                      <line x1={centroid.x} y1={centroid.y - 3.0} x2={centroid.x} y2={centroid.y + 3.0} stroke="#00E5FF" strokeWidth="0.52" strokeLinecap="round" />
                       {/* Punto central del centroide */}
-                      <circle cx={centroid.x} cy={centroid.y} r="0.8" fill="#00E5FF" stroke="#000000" strokeWidth="0.35" />
+                      <circle cx={centroid.x} cy={centroid.y} r="0.45" fill="#00E5FF" stroke="#000000" strokeWidth="0.2" />
                     </g>
                   )}
 
@@ -3049,7 +3046,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                         {/* Bullet point */}
                         <circle cx={imp.x} cy={imp.y} r="2.8" fill="rgba(0,0,0,0.55)" />
                         <circle cx={imp.x} cy={imp.y} r="2" className="fill-yellow-gold stroke-black stroke-[0.4px]" />
-                        {/* Show arrow VALUE (X, 10, 9...) on top */}
+                        {/* Show arrow shot order (1..N per end, resets on next end) */}
                         <text
                           x={imp.x}
                           y={imp.y + 0.75}
@@ -3058,7 +3055,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                           fontWeight="bold"
                           fill="black"
                         >
-                          {imp.value}
+                          {imp.arrowIdx + 1}
                         </text>
                       </g>
                     ))}
@@ -4078,34 +4075,32 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               />
             ))}
 
-            {/* Línea representativa de agrupación en Lupa */}
+            {/* Línea representativa de agrupación en Lupa (continua, delgada y negra) */}
             {currentEndImpacts.length === 2 && (
               <line
                 x1={currentEndImpacts[0].x}
                 y1={currentEndImpacts[0].y}
                 x2={currentEndImpacts[1].x}
                 y2={currentEndImpacts[1].y}
-                stroke="#00E5FF"
-                strokeWidth="0.8"
-                strokeDasharray="1.5 1"
+                stroke="#000000"
+                strokeWidth="0.35"
               />
             )}
             {currentEndImpacts.length >= 3 && groupingHullPoints && (
               <polygon
                 points={groupingHullPoints}
-                fill="rgba(0, 229, 255, 0.12)"
-                stroke="#00E5FF"
-                strokeWidth="0.8"
-                strokeDasharray="1.5 1"
+                fill="rgba(0, 0, 0, 0.05)"
+                stroke="#000000"
+                strokeWidth="0.35"
               />
             )}
             {centroid && (
               <g>
-                <line x1={centroid.x - 3} y1={centroid.y} x2={centroid.x + 3} y2={centroid.y} stroke="#000000" strokeWidth="2.2" strokeLinecap="round" />
-                <line x1={centroid.x} y1={centroid.y - 3} x2={centroid.x} y2={centroid.y + 3} stroke="#000000" strokeWidth="2.2" strokeLinecap="round" />
-                <line x1={centroid.x - 3} y1={centroid.y} x2={centroid.x + 3} y2={centroid.y} stroke="#00E5FF" strokeWidth="1.0" strokeLinecap="round" />
-                <line x1={centroid.x} y1={centroid.y - 3} x2={centroid.x} y2={centroid.y + 3} stroke="#00E5FF" strokeWidth="1.0" strokeLinecap="round" />
-                <circle cx={centroid.x} cy={centroid.y} r="0.6" fill="#00E5FF" stroke="#000" strokeWidth="0.3" />
+                <line x1={centroid.x - 2.5} y1={centroid.y} x2={centroid.x + 2.5} y2={centroid.y} stroke="#000000" strokeWidth="0.95" strokeLinecap="round" />
+                <line x1={centroid.x} y1={centroid.y - 2.5} x2={centroid.x} y2={centroid.y + 2.5} stroke="#000000" strokeWidth="0.95" strokeLinecap="round" />
+                <line x1={centroid.x - 2.5} y1={centroid.y} x2={centroid.x + 2.5} y2={centroid.y} stroke="#00E5FF" strokeWidth="0.45" strokeLinecap="round" />
+                <line x1={centroid.x} y1={centroid.y - 2.5} x2={centroid.x} y2={centroid.y + 2.5} stroke="#00E5FF" strokeWidth="0.45" strokeLinecap="round" />
+                <circle cx={centroid.x} cy={centroid.y} r="0.38" fill="#00E5FF" stroke="#000" strokeWidth="0.18" />
               </g>
             )}
             {centroid && dispersion && currentEndImpacts.length >= 3 && (
@@ -4114,10 +4109,10 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 cy={centroid.y}
                 rx={dispersion.rx}
                 ry={dispersion.ry}
-                fill="rgba(0, 229, 255, 0.05)"
-                stroke="#00E5FF"
-                strokeWidth="0.35"
-                strokeDasharray="1.5 1.5"
+                fill="none"
+                stroke="#000000"
+                strokeWidth="0.28"
+                opacity="0.75"
               />
             )}
 
@@ -4135,7 +4130,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                     fontWeight="bold"
                     fill="black"
                   >
-                    {imp.value}
+                    {imp.arrowIdx + 1}
                   </text>
                 </g>
               ))}
