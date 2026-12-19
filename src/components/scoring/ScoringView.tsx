@@ -2999,20 +2999,6 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                     />
                   )}
 
-                  {/* Elipse continua delgada y negra de dispersión perimetral */}
-                  {centroid && dispersion && currentEndImpacts.length >= 3 && (
-                    <ellipse
-                      cx={centroid.x}
-                      cy={centroid.y}
-                      rx={dispersion.rx}
-                      ry={dispersion.ry}
-                      fill="none"
-                      stroke="#000000"
-                      strokeWidth="0.35"
-                      opacity="0.75"
-                    />
-                  )}
-
                   {/* Cruz (+) delgada en el centro de la agrupación de flechas */}
                   {centroid && currentEndImpacts.length >= 1 && (
                     <g className="cursor-default pointer-events-none">
@@ -3032,27 +3018,17 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                     .filter((imp) => imp.endIdx === currentEndIdx)
                     .map((imp, idx) => (
                       <g key={idx}>
-                        {/* Connection line to center */}
-                        <line
-                          x1={imp.x}
-                          y1={imp.y}
-                          x2="50"
-                          y2="50"
-                          stroke="#FFF200"
-                          strokeWidth="0.3"
-                          strokeDasharray="1 1"
-                          opacity="0.5"
-                        />
                         {/* Bullet point */}
-                        <circle cx={imp.x} cy={imp.y} r="2.8" fill="rgba(0,0,0,0.55)" />
-                        <circle cx={imp.x} cy={imp.y} r="2" className="fill-yellow-gold stroke-black stroke-[0.4px]" />
+                        <circle cx={imp.x} cy={imp.y} r="3.2" fill="rgba(0,0,0,0.55)" />
+                        <circle cx={imp.x} cy={imp.y} r="2.6" className="fill-yellow-gold stroke-black stroke-[0.45px]" />
                         {/* Show arrow shot order (1..N per end, resets on next end) */}
                         <text
                           x={imp.x}
-                          y={imp.y + 0.75}
+                          y={imp.y + 0.08}
                           textAnchor="middle"
-                          fontSize="1.8"
-                          fontWeight="bold"
+                          dominantBaseline="central"
+                          fontSize="3.1"
+                          fontWeight="900"
                           fill="black"
                         >
                           {imp.arrowIdx + 1}
@@ -4103,31 +4079,20 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 <circle cx={centroid.x} cy={centroid.y} r="0.38" fill="#00E5FF" stroke="#000" strokeWidth="0.18" />
               </g>
             )}
-            {centroid && dispersion && currentEndImpacts.length >= 3 && (
-              <ellipse
-                cx={centroid.x}
-                cy={centroid.y}
-                rx={dispersion.rx}
-                ry={dispersion.ry}
-                fill="none"
-                stroke="#000000"
-                strokeWidth="0.28"
-                opacity="0.75"
-              />
-            )}
 
             {impacts
               .filter((imp) => imp.endIdx === currentEndIdx)
               .map((imp, idx) => (
                 <g key={idx}>
-                  <circle cx={imp.x} cy={imp.y} r="1.4" fill="rgba(0,0,0,0.6)" />
-                  <circle cx={imp.x} cy={imp.y} r="1.0" className="fill-yellow-gold stroke-black stroke-[0.2px]" />
+                  <circle cx={imp.x} cy={imp.y} r="1.7" fill="rgba(0,0,0,0.6)" />
+                  <circle cx={imp.x} cy={imp.y} r="1.35" className="fill-yellow-gold stroke-black stroke-[0.22px]" />
                   <text
                     x={imp.x}
-                    y={imp.y + 0.35}
+                    y={imp.y + 0.04}
                     textAnchor="middle"
-                    fontSize="0.9"
-                    fontWeight="bold"
+                    dominantBaseline="central"
+                    fontSize="1.55"
+                    fontWeight="900"
                     fill="black"
                   >
                     {imp.arrowIdx + 1}

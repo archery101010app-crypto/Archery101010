@@ -15,8 +15,8 @@ android {
         minSdkVersion 26
         targetSdkVersion rootProject.ext.targetSdkVersion
         // Wear OS form-factor versionCode offset (+100000 over mobile versionCode)
-        versionCode 162600
-        versionName "2.226"
+        versionCode 162700
+        versionName "2.227"
     }
 
     signingConfigs {
