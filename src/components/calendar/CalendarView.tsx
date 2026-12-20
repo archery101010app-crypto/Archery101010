@@ -2167,9 +2167,8 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                   return (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] text-white uppercase font-black tracking-widest flex items-center gap-1.5">
-                      <CalendarIcon size={12} className="text-cyan-neon shrink-0" />
-                      <span>{tx("Actividades de este Día", "Today's Activities")}</span>
+                    <span className="text-[10.5px] text-white uppercase font-black tracking-widest">
+                      {tx("Actividades de este Día", "Today's Activities")}
                     </span>
                     {canModifyAssignment && (
                       <button
@@ -2331,9 +2330,8 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                         return (
                           <div className="flex flex-col gap-2.5 border-t border-white/[0.08] pt-3">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-cyan-neon uppercase font-black tracking-wider flex items-center gap-1.5">
-                                <CheckCircle2 size={13} className="text-cyan-neon shrink-0" />
-                                <span>{tx(`Lo que corresponde este día (Día ${dayNumber})`, `Scheduled tasks (Day ${dayNumber})`)}</span>
+                              <span className="text-[11px] text-cyan-neon uppercase font-black tracking-wider">
+                                {tx(`Lo que corresponde este día (Día ${dayNumber})`, `Scheduled tasks (Day ${dayNumber})`)}
                               </span>
                               <span className="text-[10.5px] text-white font-bold tabular-nums bg-white/5 px-2 py-0.5 rounded-full border border-white/10">
                                 {completedSet.size}/{rawList.length} {rawList.length === 1 ? tx("tarea", "task") : tx("tareas", "tasks")}
@@ -2442,9 +2440,8 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                       {!coachAssignment.isRestDay && coachAssignment.targetArrows && coachAssignment.targetArrows > 0 ? (
                         <div className="bg-neutral-950/70 p-3 rounded-2xl border border-white/5 flex flex-col gap-2">
                           <div className="flex justify-between items-center">
-                            <span className="text-[11.6px] text-white uppercase font-bold flex items-center gap-1">
-                              <Target size={12} className="text-cyan-neon" />
-                              <span>{tx("Flechas del Día", "Daily Arrows")}</span>
+                            <span className="text-[11.6px] text-white uppercase font-bold">
+                              {tx("Flechas del Día", "Daily Arrows")}
                             </span>
                             <span className="text-xs font-black text-cyan-neon tabular-nums">
                               {coachAssignment.targetArrows} {tx("flechas", "arrows")}
@@ -2487,11 +2484,9 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
                             setShowDayModal(false);
                             if (onNavigate) onNavigate("TARGET");
                           }}
-                          className="w-full mt-1 py-3 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer active:scale-98 transition"
+                          className="w-full mt-1 py-3 rounded-xl bg-cyan-neon hover:bg-[#19c8ff] text-black font-black text-xs uppercase tracking-wider flex items-center justify-center cursor-pointer active:scale-98 transition"
                         >
-                          <Target size={14} />
                           <span>{tx("Iniciar Práctica de Hoy", "Start Today's Practice")}</span>
-                          <ArrowRight size={14} className="rtl:rotate-180" />
                         </button>
                       )}
 

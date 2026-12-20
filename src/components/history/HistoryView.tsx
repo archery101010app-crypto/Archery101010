@@ -967,12 +967,9 @@ export default function HistoryView({
             return (
               <div className="bg-[#0D1017] border border-white/[0.08] rounded-2xl p-3.5 flex flex-col gap-2 text-start">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <TrendingUp size={13} className="text-cyan-neon shrink-0" />
-                    <span className="text-[11px] text-white font-black uppercase tracking-wider break-words leading-tight">
-                      {tx("Evolución (últimas sesiones)", "Trend (recent sessions)")}
-                    </span>
-                  </div>
+                  <span className="text-[11px] text-white font-black uppercase tracking-wider break-words leading-tight min-w-0">
+                    {tx("Evolución (últimas sesiones)", "Trend (recent sessions)")}
+                  </span>
                   <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
                     <span className="text-xs font-black text-white">
                       {Math.round(latest.pct * 100)}%
@@ -1533,8 +1530,7 @@ export default function HistoryView({
             {/* Ends breakdown lists (scored sessions only — volume sessions have no real points per arrow) */}
             {!isVolumeSession(selectedSession) && (
             <div className="bg-neutral-900/40 border border-white/5 rounded-2xl overflow-hidden p-4 flex flex-col gap-3">
-              <h4 className="text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5">
-                <FileText size={14} className="text-cyan-neon" />
+              <h4 className="text-white text-xs font-black uppercase tracking-wider">
                 {tx("Desglose de Rondas", "End Breakdown")}
               </h4>
               <div className="flex flex-col gap-2">
@@ -1572,8 +1568,7 @@ export default function HistoryView({
             {/* Target SVG Impact Map (Overlay plots of shots) */}
             {selectedSession.impacts && selectedSession.impacts.length > 0 && (
               <div className="bg-neutral-900/40 border border-white/5 rounded-2xl p-4 flex flex-col gap-3 items-center">
-                <h4 className="text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 self-start">
-                  <Target size={14} className="text-cyan-neon" />
+                <h4 className="text-white text-xs font-black uppercase tracking-wider self-start">
                   {t("impactsMap")}
                 </h4>
                 {(() => {

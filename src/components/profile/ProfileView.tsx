@@ -1391,19 +1391,16 @@ export default function ProfileView({
           {/* SIGHT MARKS NOTEBOOK CARD */}
           <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 md:p-5 flex flex-col gap-3.5">
             <div className="flex items-center justify-between gap-2 border-b border-white/5 pb-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <Crosshair size={18} className="text-[#FFE500] shrink-0" aria-hidden="true" />
-                <div className="flex flex-col min-w-0">
-                  <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider leading-tight break-words">
-                    {tx("Marcas de Mira", "Sight Marks")}
-                  </h4>
-                  <span className="text-[11.5px] font-semibold text-white/80 leading-tight break-words">
-                    {tx(
-                      "Libreta rápida por arco y distancia",
-                      "Quick notebook by bow and distance"
-                    )}
-                  </span>
-                </div>
+              <div className="flex flex-col min-w-0">
+                <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider leading-tight break-words">
+                  {tx("Marcas de Mira", "Sight Marks")}
+                </h4>
+                <span className="text-[11.5px] font-semibold text-white/80 leading-tight break-words">
+                  {tx(
+                    "Libreta rápida por arco y distancia",
+                    "Quick notebook by bow and distance"
+                  )}
+                </span>
               </div>
               <span className="text-[11.5px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-[#141925] border border-white/[0.12] text-white shrink-0 tabular-nums">
                 {sightMarks.length} {tx("marcas", "marks")}
@@ -1651,12 +1648,9 @@ export default function ProfileView({
           <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 md:p-5 flex flex-col gap-4">
             {/* Header */}
             <div className="flex justify-between items-center gap-2 border-b border-white/5 pb-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <Target size={18} className="text-cyan-neon shrink-0" />
-                <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider break-words leading-tight">
-                  {t("bowConfig")}
-                </h4>
-              </div>
+              <h4 className="text-white text-[13.8px] md:text-[16.1px] font-black uppercase tracking-wider break-words leading-tight min-w-0">
+                {t("bowConfig")}
+              </h4>
               <div className="flex items-center gap-1.5 shrink-0">
                 {editBow && (
                   <button
@@ -2667,12 +2661,9 @@ export default function ProfileView({
           {/* Unit System Card (Metric vs Imperial) */}
           <div className="bg-[#0D1017] border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Ruler size={17} className="text-cyan-neon shrink-0" />
-                <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider break-words leading-tight">
-                  {t("unitSystemLabel")}
-                </h4>
-              </div>
+              <h4 className="text-white text-[13.8px] font-black uppercase tracking-wider break-words leading-tight min-w-0">
+                {t("unitSystemLabel")}
+              </h4>
               <span className="text-[12.1px] font-bold text-cyan-neon bg-cyan-neon/10 border border-cyan-neon/25 px-2.5 py-0.5 rounded-full whitespace-nowrap shrink-0">
                 {unitSystem === "imperial" ? "yd · ft/in · lbs" : "m · cm · kg"}
               </span>
