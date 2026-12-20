@@ -2691,7 +2691,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       <div className="grid grid-cols-[1fr_1fr_1fr_1.15fr] gap-1.5 sm:gap-2 w-full">
         {/* 1. Cuadro Distancia */}
         <div className="bg-[#080B11] border border-white/[0.11] rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-2 flex flex-col items-center justify-center text-center gap-1 min-w-0">
-          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-[#94A3B8] flex items-center justify-center gap-1 leading-tight break-words max-w-full">
+          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-white flex items-center justify-center gap-1 leading-tight break-words max-w-full">
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 gpsActive ? "bg-[#00A8F3]" : "bg-[#FFF200]"
@@ -2707,11 +2707,11 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
 
         {/* 2. Cuadro Kcal */}
         <div className="bg-[#080B11] border border-white/[0.11] rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-2 flex flex-col items-center justify-center text-center gap-1 min-w-0">
-          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-[#94A3B8] leading-tight">
+          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-white leading-tight">
             KCAL
           </span>
           <span className="text-[14.5px] sm:text-[16.5px] font-black text-white tabular-nums leading-tight whitespace-nowrap">
-            {activeKcal} <span className="text-[11.5px] sm:text-[13px] font-extrabold text-[#CBD5E1]">kcal</span>
+            {activeKcal} <span className="text-[11.5px] sm:text-[13px] font-extrabold text-white">kcal</span>
           </span>
         </div>
 
@@ -2722,7 +2722,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
           aria-label={t("bleHrTitle")}
           className="bg-[#080B11] border border-white/[0.11] hover:border-white/25 rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-2 flex flex-col items-center justify-center text-center gap-1 min-w-0 cursor-pointer active:scale-95 transition"
         >
-          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-[#94A3B8] flex items-center justify-center gap-1 leading-tight break-words max-w-full">
+          <span className="text-[9.5px] sm:text-[11px] font-extrabold uppercase tracking-wide text-white flex items-center justify-center gap-1 leading-tight break-words max-w-full">
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 (bleHrStatus.state === "connected" && bleHrStatus.currentBpm >= 30) ||
@@ -3045,7 +3045,6 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               onClick={() => setShowDispersionDrawer(true)}
               className="w-full min-h-[38px] py-2 px-3.5 rounded-xl bg-[#0B0E15] border border-cyan-neon/35 hover:border-cyan-neon/65 text-white font-black text-[12px] uppercase tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition cursor-pointer z-10"
             >
-              <Crosshair size={14} className="text-cyan-neon shrink-0" />
               <span>{tx("Ajuste de Mira", "Sight Adjust")}</span>
               {activeAnalysis && activeAnalysis.count > 0 && (
                 <span className="text-[10.5px] px-1.5 py-0.5 rounded-md bg-cyan-neon/15 text-cyan-neon tabular-nums">
@@ -3054,31 +3053,11 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               )}
             </button>
 
-            {/* End complete banner so full target never feels silently frozen */}
-            {isCurrentEndComplete && (
-              <div
-                role="status"
-                className="w-full rounded-xl bg-[#041B2D] border border-cyan-neon/50 px-3 py-2 flex items-center justify-between gap-2 z-10"
-              >
-                <span className="text-[12px] font-extrabold text-cyan-neon leading-tight break-words">
-                  {editingArrowSlot !== null
-                    ? tx(
-                        `Editando flecha ${editingArrowSlot + 1} · Toca la diana o Confirmar`,
-                        `Editing arrow ${editingArrowSlot + 1} · Tap target or Confirm`
-                      )
-                    : tx("✓ Tanda completa · Toca Confirmar", "✓ End complete · Tap Confirm")}
-                </span>
-                <span className="text-[11.5px] font-black text-white shrink-0 tabular-nums">
-                  {calculateEndTotal(currentEndIdx)} pts
-                </span>
-              </div>
-            )}
-
             {/* Puntuación por Ends Scrollable en Diana */}
-            <div className="w-full flex flex-col gap-1 z-10">
-              <div className="flex justify-between items-center text-[11px] font-black uppercase text-white tracking-widest px-1">
+            <div className="w-full flex flex-col gap-1.5 z-10">
+              <div className="flex justify-between items-center text-[13.5px] font-black uppercase text-white tracking-[0.08em] px-1">
                 <span>{tx("Puntuación", "Score")}</span>
-                <span className="text-cyan-neon font-bold">Total: {calculateTotalScore()} pts</span>
+                <span className="text-[14px] text-cyan-neon font-black tabular-nums">Total: {calculateTotalScore()} pts</span>
               </div>
               <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
                 {ends.map((e, idx) => {
@@ -3132,14 +3111,13 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
               <button
                 onClick={handleConfirmEnd}
                 disabled={!isCurrentEndComplete}
-                className={`flex-1.5 py-3 rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 whitespace-nowrap transition active:scale-95 ${
+                className={`flex-1 py-3 px-2 rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center text-center whitespace-nowrap transition active:scale-95 ${
                   isCurrentEndComplete
                     ? "bg-cyan-neon hover:bg-[#19c8ff] text-black cursor-pointer"
                     : "bg-neutral-900 border border-white/5 text-white opacity-40 cursor-not-allowed pointer-events-none shadow-none"
                 }`}
               >
                 <span>{tx("Confirmar", "Confirm")}</span>
-                <ArrowRight size={13} className="rtl:rotate-180" />
               </button>
             </div>
           </div>
