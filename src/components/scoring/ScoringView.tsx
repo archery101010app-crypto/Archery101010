@@ -2747,10 +2747,9 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
           type="button"
           onClick={() => setIsWatchModalOpen(true)}
           aria-label="Smartwatch"
-          className="bg-[#FFF200] hover:brightness-105 border border-[#FFF200] rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-1.5 text-[#020305] font-black flex flex-col items-center justify-center gap-1 min-w-0 cursor-pointer active:scale-95 transition"
+          className="bg-[#FFF200] hover:brightness-105 border border-[#FFF200] rounded-[13px] min-h-[54px] px-1.5 sm:px-2.5 py-2 text-[#020305] font-black flex items-center justify-center text-center min-w-0 cursor-pointer active:scale-95 transition"
         >
-          <Watch size={15} aria-hidden="true" className="shrink-0" />
-          <span className="text-[9.5px] sm:text-[11px] font-black uppercase tracking-wide leading-none">
+          <span className="text-[10.5px] sm:text-[12px] font-black uppercase tracking-wide leading-tight">
             Smartwatch
           </span>
         </button>
@@ -2951,8 +2950,7 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
                 "Generate and share target image with 101010 THE APP stamp"
               )}
             >
-              <Camera size={14} className="shrink-0" />
-              <span>{isGeneratingImage ? tx("Generando", "Generating") : tx("Foto Diana", "Target Photo")}</span>
+              <span>{isGeneratingImage ? tx("Generando", "Generating") : tx("Compartir Diana", "Share Target")}</span>
             </button>
             
             {/* Diana Central (+10% adicional: 344px, centrada y armónica) */}
