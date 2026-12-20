@@ -765,13 +765,7 @@ export default function AnalysisView({
           return;
         }
         if (msg.type === "TOGGLE_AUTO_DETECT" && typeof msg.enabled === "boolean") {
-          if (msg.enabled) {
-            setIsManualRecording(false);
-            setManualStartAt(0);
-            setManualStopAt(0);
-            setManualStartSource(null);
-          }
-          setCaptureMode(msg.enabled ? "AUTO" : "MANUAL");
+          setCaptureMode("MANUAL");
           return;
         }
         if (msg.type === "ANALYSIS_MANUAL_START") {
@@ -1577,37 +1571,6 @@ export default function AnalysisView({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="min-h-[40px] bg-[#0D1017] border border-white/[0.10] rounded-[12px] p-[3px] flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setCaptureMode("MANUAL");
-                sendWatchCommand({ type: "TOGGLE_AUTO_DETECT", enabled: false, source: "phone_manual" });
-              }}
-              className={`min-h-[36px] px-3 rounded-[9px] text-[11px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
-                captureMode === "MANUAL" ? "bg-[#00BFFF] text-black font-black" : "text-white"
-              }`}
-            >
-              MANUAL
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIsManualRecording(false);
-                setManualStartAt(0);
-                setManualStopAt(0);
-                setManualStartSource(null);
-                setCaptureMode("AUTO");
-                sendWatchCommand({ type: "TOGGLE_AUTO_DETECT", enabled: true, source: "phone_manual" });
-              }}
-              className={`min-h-[36px] px-3 rounded-[9px] text-[11px] font-extrabold tracking-[0.03em] cursor-pointer transition ${
-                captureMode === "AUTO" ? "bg-[#00BFFF] text-black font-black" : "text-white"
-              }`}
-            >
-              AUTO
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={handleResetSession}
