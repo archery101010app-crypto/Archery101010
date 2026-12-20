@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import {
   AnalysisMarkedImpact,
@@ -21,11 +21,12 @@ interface AnalysisDianaSvgProps {
 const CX = 120;
 const CY = 120;
 const OUTER_R = 115;
+const TRACE_VISUAL_ZOOM = 2.0;
 
 function toSvgCoord(pt: NormalizedTargetPoint): { x: number; y: number } {
   return {
-    x: Number((CX + pt.x * OUTER_R).toFixed(2)),
-    y: Number((CY + pt.y * OUTER_R).toFixed(2))
+    x: Number((CX + pt.x * OUTER_R * TRACE_VISUAL_ZOOM).toFixed(2)),
+    y: Number((CY + pt.y * OUTER_R * TRACE_VISUAL_ZOOM).toFixed(2))
   };
 }
 
@@ -81,6 +82,7 @@ export default function AnalysisDianaSvg({
   compactWatchMode = false
 }: AnalysisDianaSvgProps) {
   const { tx } = useLanguage();
+  const clipId = useId();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const lastReplayTriggerRef = useRef<number>(replayTrigger);
   const doneTimeoutRef = useRef<number | null>(null);
@@ -179,8 +181,8 @@ export default function AnalysisDianaSvg({
 
     const svgX = ((e.clientX - rect.left) / rect.width) * 240;
     const svgY = ((e.clientY - rect.top) / rect.height) * 240;
-    const nx = (svgX - CX) / OUTER_R;
-    const ny = (svgY - CY) / OUTER_R;
+    const nx = (svgX - CX) / (OUTER_R * TRACE_VISUAL_ZOOM);
+    const ny = (svgY - CY) / (OUTER_R * TRACE_VISUAL_ZOOM);
     onMarkImpact(evaluateNormalizedTargetImpact(nx, ny));
   };
 
@@ -210,48 +212,33 @@ export default function AnalysisDianaSvg({
       role="img"
       aria-label={tx("Diana de análisis biomecánico", "Biomechanical analysis target")}
       className={`select-none max-w-full h-auto ${
-        markMode ? "cursor-crosshair ring-2 ring-[#FFE500]/70 rounded-full" : ""
+        markMode ? "cursor-crosshair ring-2 ring-[#FFE500]/70 rounded-[24px]" : ""
       }`}
     >
-      {/* Machined Titanium Outer Bezel & Pure Pitch-Black OLED Optical Lens */}
-      <circle
-        cx="120"
-        cy="120"
-        r="118.5"
-        fill="#121620"
-        stroke="rgba(255,255,255,0.22)"
-        strokeWidth="1.4"
-      />
-      <circle
-        cx="120"
-        cy="120"
-        r="109.5"
-        fill="#020305"
-        stroke="rgba(255,255,255,0.28)"
-        strokeWidth="1.35"
-      />
+      <defs>
+        <clipPath id={clipId}>
+          <rect x="7" y="7" width="226" height="226" rx="23" ry="23" />
+        </clipPath>
+      </defs>
 
-      {/* Bezel Degree Marks (Cardinals + 30/60 Degree Ticks) */}
-      <g stroke="rgba(255,255,255,0.42)" strokeWidth="1.25" strokeLinecap="round">
-        <line x1="120" y1="3.5" x2="120" y2="9.0" stroke="#FFFFFF" strokeWidth="2.1" />
-        <line x1="120" y1="231.0" x2="120" y2="236.5" stroke="#FFFFFF" strokeWidth="2.1" />
-        <line x1="3.5" y1="120" x2="9.0" y2="120" stroke="#FFFFFF" strokeWidth="2.1" />
-        <line x1="231.0" y1="120" x2="236.5" y2="120" stroke="#FFFFFF" strokeWidth="2.1" />
-        <line x1="175.8" y1="23.4" x2="178.3" y2="19.1" />
-        <line x1="216.6" y1="64.2" x2="220.9" y2="61.8" />
-        <line x1="216.6" y1="175.8" x2="220.9" y2="178.2" />
-        <line x1="175.8" y1="216.6" x2="178.3" y2="220.9" />
-        <line x1="64.2" y1="216.6" x2="61.7" y2="220.9" />
-        <line x1="23.4" y1="175.8" x2="19.1" y2="178.2" />
-        <line x1="23.4" y1="64.2" x2="19.1" y2="61.8" />
-        <line x1="64.2" y1="23.4" x2="61.7" y2="19.1" />
-      </g>
+      {/* Pure Pitch-Black OLED Rounded Square with Solid White Border */}
+      <rect
+        x="6"
+        y="6"
+        width="228"
+        height="228"
+        rx="24"
+        ry="24"
+        fill="#020305"
+        stroke="#FFFFFF"
+        strokeWidth="1.8"
+      />
 
       {/* Precision Scope Reticle Axes Only (Vertical & Horizontal, Zero Inner Circles) */}
-      <line x1="120" y1="12" x2="120" y2="110" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
-      <line x1="120" y1="130" x2="120" y2="228" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
-      <line x1="12" y1="120" x2="110" y2="120" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
-      <line x1="130" y1="120" x2="228" y2="120" stroke="rgba(255,255,255,0.24)" strokeWidth="1.15" />
+      <line x1="120" y1="8" x2="120" y2="110" stroke="rgba(255,255,255,0.24)" strokeWidth="1.1" />
+      <line x1="120" y1="130" x2="120" y2="232" stroke="rgba(255,255,255,0.24)" strokeWidth="1.1" />
+      <line x1="8" y1="120" x2="110" y2="120" stroke="rgba(255,255,255,0.24)" strokeWidth="1.1" />
+      <line x1="130" y1="120" x2="232" y2="120" stroke="rgba(255,255,255,0.24)" strokeWidth="1.1" />
 
       {/* Micrometric Reticle Hash Ticks */}
       <g stroke="rgba(255,255,255,0.34)" strokeWidth="1.1">
@@ -273,98 +260,101 @@ export default function AnalysisDianaSvg({
       <line x1="113.5" y1="120" x2="126.5" y2="120" stroke="#FFE500" strokeWidth="1.8" strokeLinecap="round" />
       <line x1="120" y1="113.5" x2="120" y2="126.5" stroke="#FFE500" strokeWidth="1.8" strokeLinecap="round" />
 
-      {/* Preparatory Phase (White Dashed Path Over Dark Halo) */}
-      {renderedTrace && renderedTrace.prepPath && (
-        <>
-          <path
-            d={renderedTrace.prepPath}
-            fill="none"
-            stroke="#020306"
-            strokeWidth="5.0"
-            strokeLinecap="round"
-          />
-          <path
-            d={renderedTrace.prepPath}
-            fill="none"
-            stroke="#FFFFFF"
-            strokeOpacity="0.94"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeDasharray="3.8 4.0"
-          />
-        </>
-      )}
+      {/* Clipped 2x Visual Zoom Movement Trace & Markers */}
+      <g clipPath={`url(#${clipId})`}>
+        {/* Preparatory Phase (Crisp White Dashed Path Over Dark Halo) */}
+        {renderedTrace && renderedTrace.prepPath && (
+          <>
+            <path
+              d={renderedTrace.prepPath}
+              fill="none"
+              stroke="#020306"
+              strokeWidth="3.6"
+              strokeLinecap="round"
+            />
+            <path
+              d={renderedTrace.prepPath}
+              fill="none"
+              stroke="#FFFFFF"
+              strokeOpacity="0.94"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeDasharray="3.6 3.8"
+            />
+          </>
+        )}
 
-      {/* Aiming Phase (Cyan Solid Path Over Dark Halo) */}
-      {renderedTrace && renderedTrace.aimPath && (
-        <>
-          <path
-            d={renderedTrace.aimPath}
-            fill="none"
-            stroke="#020306"
-            strokeWidth="5.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d={renderedTrace.aimPath}
-            fill="none"
-            stroke="#00BFFF"
-            strokeWidth="3.0"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </>
-      )}
+        {/* Aiming Phase (50% Thinner Cyan Solid Path Over Dark Halo) */}
+        {renderedTrace && renderedTrace.aimPath && (
+          <>
+            <path
+              d={renderedTrace.aimPath}
+              fill="none"
+              stroke="#020306"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={renderedTrace.aimPath}
+              fill="none"
+              stroke="#00BFFF"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
 
-      {/* Live Replay Sight Cursor */}
-      {renderedTrace?.cursor && (
-        <circle
-          cx={renderedTrace.cursor.x}
-          cy={renderedTrace.cursor.y}
-          r="5.2"
-          fill={renderedTrace.cursor.inAim ? "#00BFFF" : "#FFFFFF"}
-          stroke="#020306"
-          strokeWidth="2.1"
-        />
-      )}
-
-      {/* Crisp Release Point (#FFFFFF) */}
-      {relSvg && renderedTrace?.showRelease && (
-        <circle
-          cx={relSvg.x}
-          cy={relSvg.y}
-          r="5.0"
-          fill="#FFFFFF"
-          stroke="#020306"
-          strokeWidth="2.1"
-        />
-      )}
-
-      {/* Real Marked Impact Pin (Only on Phone / Coach Views) */}
-      {!compactWatchMode && impact && impactSvg && renderedTrace?.showRelease && (
-        <g>
+        {/* Live Replay Sight Cursor */}
+        {renderedTrace?.cursor && (
           <circle
-            cx={impactSvg.x}
-            cy={impactSvg.y}
-            r="7.8"
-            fill={impactFill}
+            cx={renderedTrace.cursor.x}
+            cy={renderedTrace.cursor.y}
+            r="4.0"
+            fill={renderedTrace.cursor.inAim ? "#00BFFF" : "#FFFFFF"}
             stroke="#020306"
-            strokeWidth="2.0"
+            strokeWidth="1.6"
           />
-          <text
-            x={impactSvg.x}
-            y={impactSvg.y + 3.3}
-            textAnchor="middle"
-            fontSize="9.6"
-            fontWeight="900"
-            fill={impactTextFill}
-            fontFamily="Outfit, sans-serif"
-          >
-            {shot?.shotNumber || 1}
-          </text>
-        </g>
-      )}
+        )}
+
+        {/* Crisp Release Point (#FFFFFF) */}
+        {relSvg && renderedTrace?.showRelease && (
+          <circle
+            cx={relSvg.x}
+            cy={relSvg.y}
+            r="3.8"
+            fill="#FFFFFF"
+            stroke="#020306"
+            strokeWidth="1.6"
+          />
+        )}
+
+        {/* Real Marked Impact Pin (Only on Phone / Coach Views) */}
+        {!compactWatchMode && impact && impactSvg && renderedTrace?.showRelease && (
+          <g>
+            <circle
+              cx={impactSvg.x}
+              cy={impactSvg.y}
+              r="7.4"
+              fill={impactFill}
+              stroke="#020306"
+              strokeWidth="1.8"
+            />
+            <text
+              x={impactSvg.x}
+              y={impactSvg.y + 3.2}
+              textAnchor="middle"
+              fontSize="9.4"
+              fontWeight="900"
+              fill={impactTextFill}
+              fontFamily="Outfit, sans-serif"
+            >
+              {shot?.shotNumber || 1}
+            </text>
+          </g>
+        )}
+      </g>
     </svg>
   );
 }
