@@ -11,14 +11,23 @@ if (!fs.existsSync(packageJsonPath)) {
 const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
 const currentVersion = packageJson.version;
 
-// 2. Bump minor version (e.g., from 2.0.0 to 2.1.0)
-const parts = currentVersion.split('.').map(Number);
-if (parts.length === 3) {
+// 2. Bump minor version (e.g., from 3.0.0 to 3.1.0) or apply explicit --set=X.Y.Z
+const setArg = process.argv.find((arg) => arg.startsWith('--set='));
+let parts = currentVersion.split('.').map(Number);
+if (setArg) {
+  const targetParts = setArg.slice('--set='.length).split('.').map(Number);
+  if (targetParts.length === 3 && targetParts.every((n) => Number.isInteger(n) && n >= 0)) {
+    parts = targetParts;
+  } else {
+    console.error(`Invalid --set version format: ${setArg}. Expected --set=X.Y.Z`);
+    process.exit(1);
+  }
+} else if (parts.length === 3) {
   parts[1] += 1; // Increment minor
   parts[2] = 0;   // Reset patch
 } else {
-  console.warn("Invalid version format, defaulting to 2.0.0");
-  parts[0] = 2;
+  console.warn("Invalid version format, defaulting to 3.0.0");
+  parts[0] = 3;
   parts[1] = 0;
   parts[2] = 0;
 }
@@ -57,7 +66,11 @@ if (fs.existsSync(swPath)) {
 
 // 5. Update android/app/build.gradle and android/wear/build.gradle versionCode and versionName
 const gradlePath = path.join(__dirname, '../android/app/build.gradle');
-const vCode = 40000 + parts[1] * 100 + parts[2];
+// Monotonic Android versionCode across major releases (v2.233 = 63300 -> v3.0 = 70000, v3.1 = 70100, ...)
+const vCode =
+  parts[0] >= 3
+    ? 70000 + (parts[0] - 3) * 30000 + parts[1] * 100 + parts[2]
+    : 40000 + parts[1] * 100 + parts[2];
 if (fs.existsSync(gradlePath)) {
   let gradleContent = fs.readFileSync(gradlePath, 'utf8');
   // Base 40000 ensures monotonic Android versionCode increase after resetting visible version to 2.0
