@@ -50,8 +50,77 @@ export const COACH_STORE_PRODUCTS: StoreProduct[] = [
   }
 ];
 
-// Launch phase status
+// Launch phase status (all PRO features open free for mass adoption; flip to false when store paywalls go live)
 export const IS_LAUNCH_PROMO_FREE = true;
+
+export const ATHLETE_STORE_PRODUCTS: StoreProduct[] = [
+  {
+    id: "athlete_pro_monthly",
+    sku: "archery101010_athlete_pro_monthly",
+    title: "ATLETA PRO Mensual",
+    description: "Análisis biomecánico completo con reloj inteligente y planificación personal.",
+    regularPrice: "$1.99 USD",
+    promoPrice: "$0.00 USD",
+    period: "monthly",
+    features: [
+      "Análisis biomecánico en vivo con trazo 2x desde smartwatch",
+      "Métricas de estabilidad, suelta, ritmo y seguimiento",
+      "Planificación y calendario personal de entrenamientos",
+      "Historial completo de tiros analizados en la nube"
+    ]
+  },
+  {
+    id: "athlete_pro_annual",
+    sku: "archery101010_athlete_pro_annual",
+    title: "ATLETA PRO Anual (-25%)",
+    description: "Todo el año de análisis biomecánico y planificación con 25% de ahorro.",
+    regularPrice: "$17.99 USD",
+    promoPrice: "$0.00 USD",
+    period: "annual",
+    savingsBadge: "-25%",
+    features: [
+      "Todo lo incluido en Atleta PRO Mensual con 25% de descuento",
+      "Análisis biomecánico ilimitado y planificación anual",
+      "Respaldo completo de sesiones en la nube"
+    ]
+  }
+];
+
+export interface RegionalPricingTier {
+  region: "LATAM" | "US_EU_DEV_ASIA" | "EMERGING_ASIA";
+  label: string;
+  athleteMonthlyUsd: string;
+  athleteAnnualUsd: string;
+  coachMonthlyUsd: string;
+  coachAnnualUsd: string;
+}
+
+export const REGIONAL_PRICING_TIERS: RegionalPricingTier[] = [
+  {
+    region: "LATAM",
+    label: "Latinoamérica",
+    athleteMonthlyUsd: "$1.99",
+    athleteAnnualUsd: "$17.99",
+    coachMonthlyUsd: "$9.99",
+    coachAnnualUsd: "$89.91"
+  },
+  {
+    region: "US_EU_DEV_ASIA",
+    label: "EE. UU., Canadá, Europa, Australia, Corea, Japón y Taiwán",
+    athleteMonthlyUsd: "$3.99",
+    athleteAnnualUsd: "$34.99",
+    coachMonthlyUsd: "$14.99",
+    coachAnnualUsd: "$129.99"
+  },
+  {
+    region: "EMERGING_ASIA",
+    label: "Asia Emergente (India y Sudeste Asiático)",
+    athleteMonthlyUsd: "$1.49",
+    athleteAnnualUsd: "$14.99",
+    coachMonthlyUsd: "$6.99",
+    coachAnnualUsd: "$69.99"
+  }
+];
 
 /** Monthly Coach PRO period (30 days) and Annual Coach PRO period (365 days). */
 export const COACH_PRO_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;

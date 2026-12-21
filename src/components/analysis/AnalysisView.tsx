@@ -58,6 +58,7 @@ import {
   refineShotWithPersonalCycle,
   saveAnalysisCalibration
 } from "@/lib/scoring/shotAnalysisEngine";
+import { IS_LAUNCH_PROMO_FREE } from "@/lib/billingService";
 import AnalysisDianaSvg from "./AnalysisDianaSvg";
 import AnalysisCalibrationModal from "./AnalysisCalibrationModal";
 import SmartwatchMiniApp from "@/components/watch/SmartwatchMiniApp";
@@ -1546,9 +1547,16 @@ export default function AnalysisView({
       {/* Top Context & Hardware Controls Bar */}
       <div className="flex items-start justify-between gap-2 px-0.5">
         <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-          <h1 className="text-[21px] sm:text-[23.5px] font-black uppercase tracking-wide text-white leading-tight">
-            {tx("Análisis", "Analysis")}
-          </h1>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-[21px] sm:text-[23.5px] font-black uppercase tracking-wide text-white leading-tight">
+              {tx("Análisis", "Analysis")}
+            </h1>
+            {IS_LAUNCH_PROMO_FREE && (
+              <span className="text-[9.5px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#141207] border border-[#FFE500]/40 text-[#FFE500] leading-tight">
+                {tx("PRO · Gratis por lanzamiento", "PRO · Free for launch")}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setIsWatchModalOpen(true)}

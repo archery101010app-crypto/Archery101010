@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { IS_LAUNCH_PROMO_FREE } from "@/lib/billingService";
 import { useLanguage } from "@/lib/contexts/LanguageContext";
 import {
   getLocalISODate,
@@ -1255,15 +1256,19 @@ export default function CalendarView({ user, onBack, onNavigate, coachViewMode =
               <ArrowLeft size={16} aria-hidden="true" className="rtl:rotate-180" />
             </button>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-white text-[18px] sm:text-[20px] font-black uppercase tracking-wide leading-tight">
                   {language === "es" ? "Calendario" : "Calendar"}
                 </h2>
-                {isCoach && (
+                {isCoach ? (
                   <span className="text-[9.5px] bg-yellow-gold/15 text-yellow-gold font-black uppercase px-2 py-0.5 rounded-full border border-yellow-gold/30 shrink-0 whitespace-nowrap">
                     Coach
                   </span>
-                )}
+                ) : IS_LAUNCH_PROMO_FREE ? (
+                  <span className="text-[9.5px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#141207] border border-[#FFE500]/40 text-[#FFE500] leading-tight">
+                    {tx("PRO · Gratis por lanzamiento", "PRO · Free for launch")}
+                  </span>
+                ) : null}
               </div>
               <p className="text-[11px] text-white/70 font-semibold uppercase tracking-wider leading-tight mt-0.5">
                 {language === "es" ? "Planificación y Tareas" : "Planning & Tasks"}
