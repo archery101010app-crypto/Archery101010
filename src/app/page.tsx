@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import dynamic from "next/dynamic";
+import type { AnalysisLiveSnapshot } from "@/components/analysis/AnalysisView";
 import { getLoggedUser, UserProfile, isLinkedToExternalCoach, CoachLinkNotification, markLocalUserWrite, hasRecentLocalUserWrite } from "@/lib/authService";
 import LoginView from "@/components/auth/LoginView";
 import RegisterView from "@/components/auth/RegisterView";
@@ -119,9 +120,40 @@ export default function Home() {
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authScreen, setAuthScreen] = useState<"LOGIN" | "REGISTER">("LOGIN");
-  const [currentScreen, setCurrentScreen] = useState<Screen>("HOME");
+  const [currentScreen, setCurrentScreenState] = useState<Screen>("HOME");
+  const currentScreenRef = useRef<Screen>("HOME");
+  const setCurrentScreen = useCallback((next: Screen | ((prev: Screen) => Screen)) => {
+    if (typeof next === "function") {
+      setCurrentScreenState((prev) => {
+        const resolved = next(prev);
+        currentScreenRef.current = resolved;
+        return resolved;
+      });
+    } else {
+      currentScreenRef.current = next;
+      setCurrentScreenState(next);
+    }
+  }, []);
   const [coachViewMode, setCoachViewMode] = useState(false);
-  const [sessionConfig, setSessionConfig] = useState<any | null>(null);
+  const [sessionConfig, setSessionConfigState] = useState<any | null>(null);
+  const sessionConfigRef = useRef<any | null>(null);
+  const setSessionConfig = useCallback((next: any | null | ((prev: any | null) => any | null)) => {
+    if (typeof next === "function") {
+      setSessionConfigState((prev: any | null) => {
+        const resolved = next(prev);
+        sessionConfigRef.current = resolved;
+        return resolved;
+      });
+    } else {
+      sessionConfigRef.current = next;
+      setSessionConfigState(next);
+    }
+  }, []);
+  const [analysisSnapshot, setAnalysisSnapshot] = useState<AnalysisLiveSnapshot | null>(null);
+  const shouldPreserveWatchOnAnalysisUnmount = useCallback(
+    () => currentScreenRef.current === "TARGET" && Boolean(sessionConfigRef.current),
+    []
+  );
   const [presetSessionConfig, setPresetSessionConfig] = useState<Partial<{
     practiceType: "Control" | "Práctica" | "Volumen";
     format: string;
@@ -176,7 +208,6 @@ export default function Home() {
   }, []);
 
   const mainRef = React.useRef<HTMLElement | null>(null);
-  const currentScreenRef = React.useRef<Screen>(currentScreen);
 
   useEffect(() => {
     currentScreenRef.current = currentScreen;
@@ -1339,7 +1370,8 @@ export default function Home() {
     const syncBusyFlag = () => {
       const wasBusy = Boolean(winAny.__archeryBusySession);
       const nextBusy =
-        (currentScreen === "TARGET" && Boolean(sessionConfig)) ||
+        Boolean(sessionConfig) ||
+        Boolean(analysisSnapshot && analysisSnapshot.shots.length > 0) ||
         (currentScreen === "ANALYSIS" && Boolean(winAny.__archeryAnalysisActive)) ||
         currentScreen === "MATCHPLAY_ARENA";
       winAny.__archeryBusySession = nextBusy;
@@ -1352,7 +1384,7 @@ export default function Home() {
     return () => {
       window.removeEventListener("archery-analysis-busy-changed", syncBusyFlag);
     };
-  }, [currentScreen, sessionConfig]);
+  }, [currentScreen, sessionConfig, analysisSnapshot]);
 
   // Offline-first storage (IndexedDB + Firestore sync) persists changes immediately;
   // never block reloads or in-app updates with browser beforeunload confirmation dialogs.
@@ -1385,6 +1417,7 @@ export default function Home() {
     setUser(null);
     setAuthScreen("LOGIN");
     setSessionConfig(null);
+    setAnalysisSnapshot(null);
     setDismissedProfileModal(false);
 
     if (outgoingUid && outgoingUid !== "USR-GUEST-OFFLINE") {
@@ -1474,6 +1507,14 @@ export default function Home() {
       });
       console.log("[Persistence] Draft discarded:", activeDraft.id);
       setActiveDraft(null);
+      if (
+        sessionConfigRef.current &&
+        (sessionConfigRef.current.draftId === activeDraft.id ||
+          sessionConfigRef.current.id === activeDraft.id ||
+          (user?.uid && activeDraft.id === `SES-DRAFT-${user.uid}`))
+      ) {
+        setSessionConfig(null);
+      }
     } catch (err) {
       console.error("Error discarding draft:", err);
     }
@@ -1716,6 +1757,7 @@ export default function Home() {
               <ScoringView
                 user={user}
                 config={sessionConfig}
+                onPreserveSnapshot={setSessionConfig}
                 onBack={() => {
                   setSessionConfig(null);
                   setCurrentScreen("HOME");
@@ -1734,6 +1776,9 @@ export default function Home() {
           <ErrorBoundary sectionName="Análisis">
             <AnalysisView
               user={user}
+              initialSnapshot={analysisSnapshot}
+              onPreserveSnapshot={setAnalysisSnapshot}
+              shouldPreserveWatchSessionOnUnmount={shouldPreserveWatchOnAnalysisUnmount}
               onNavigateHistoryAnalysis={() => {
                 setInitialHistoryTab("ANALYSIS");
                 setCurrentScreen("HISTORY");

@@ -67,6 +67,7 @@ interface ScoringViewProps {
   config: any; // configurations from SessionConfigView
   onBack: () => void;
   onSessionSaved: () => void;
+  onPreserveSnapshot?: (snapshot: any | null) => void;
 }
 
 interface EndData {
@@ -200,7 +201,55 @@ export function getDianaPresetKey(
   return "WA_10_122";
 }
 
-export default function ScoringView({ user, config, onBack, onSessionSaved }: ScoringViewProps) {
+function buildInitialScoringEnds(cfg: any): EndData[] {
+  const endsCount = Math.max(1, Number(cfg?.endsCount) || 10);
+  const arrowsPerEnd = Math.max(1, Number(cfg?.arrowsPerEnd) || 3);
+  if (cfg?.isDraft && Array.isArray(cfg.ends) && cfg.ends.length > 0) {
+    return cfg.ends.map((e: any) => ({
+      arrows: Array.isArray(e?.arrows)
+        ? e.arrows.map((a: any) => (typeof a === "string" ? a : a ? String(a) : ""))
+        : Array.from({ length: arrowsPerEnd }, () => ""),
+      note: typeof e?.note === "string" ? e.note : ""
+    }));
+  }
+  return Array.from({ length: endsCount }, () => ({
+    arrows: Array.from({ length: arrowsPerEnd }, () => ""),
+    note: ""
+  }));
+}
+
+function resolveInitialScoringCursor(cfg: any, initialEnds: EndData[]): { endIdx: number; arrowIdx: number } {
+  const endsCount = Math.max(1, initialEnds.length || Number(cfg?.endsCount) || 1);
+  const arrowsPerEnd = Math.max(1, Number(cfg?.arrowsPerEnd) || 3);
+  if (
+    cfg?.isDraft &&
+    typeof cfg.currentEndIdx === "number" &&
+    Number.isFinite(cfg.currentEndIdx) &&
+    cfg.currentEndIdx >= 0 &&
+    cfg.currentEndIdx < endsCount
+  ) {
+    const safeEnd = Math.floor(cfg.currentEndIdx);
+    const safeArrow =
+      typeof cfg.currentArrowIdx === "number" && Number.isFinite(cfg.currentArrowIdx)
+        ? Math.max(0, Math.min(arrowsPerEnd - 1, Math.floor(cfg.currentArrowIdx)))
+        : 0;
+    return { endIdx: safeEnd, arrowIdx: safeArrow };
+  }
+  if (cfg?.isDraft && initialEnds.length > 0) {
+    for (let e = 0; e < endsCount; e++) {
+      const arr = initialEnds[e]?.arrows || [];
+      for (let a = 0; a < arrowsPerEnd; a++) {
+        if (arr[a] === "" || arr[a] === undefined) {
+          return { endIdx: e, arrowIdx: a };
+        }
+      }
+    }
+    return { endIdx: endsCount - 1, arrowIdx: arrowsPerEnd - 1 };
+  }
+  return { endIdx: 0, arrowIdx: 0 };
+}
+
+export default function ScoringView({ user, config, onBack, onSessionSaved, onPreserveSnapshot }: ScoringViewProps) {
   const { language, unitSystem, t, tx } = useLanguage();
   const isEs = language === "es";
   useWakeLock(true); // Keep display awake during active shooting session
@@ -252,7 +301,9 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   const estaScrolleandoRef = useRef(false);
 
   // Mode state: Target (Diana) vs Keyboard (Teclado)
-  const [mode, setMode] = useState<"TARGET" | "KEYBOARD">("TARGET");
+  const [mode, setMode] = useState<"TARGET" | "KEYBOARD">(() =>
+    config?.mode === "KEYBOARD" ? "KEYBOARD" : "TARGET"
+  );
   
   // Floating clock synchronization states
   const [clockDisabled, setClockDisabled] = useState(false);
@@ -261,12 +312,22 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   const [clockIsOver, setClockIsOver] = useState(false);
   const [clockIsWarn, setClockIsWarn] = useState(false);
 
-  // Scoring data states
-  const [ends, setEnds] = useState<EndData[]>([]);
-  const [currentEndIdx, setCurrentEndIdx] = useState(0);
-  const [currentArrowIdx, setCurrentArrowIdx] = useState(0);
+  // Scoring data states (initialized synchronously from draft/live snapshot so tab switches have 0ms flash)
+  const [ends, setEnds] = useState<EndData[]>(() => buildInitialScoringEnds(config));
+  const [currentEndIdx, setCurrentEndIdx] = useState<number>(() => {
+    const initialEnds = buildInitialScoringEnds(config);
+    return resolveInitialScoringCursor(config, initialEnds).endIdx;
+  });
+  const [currentArrowIdx, setCurrentArrowIdx] = useState<number>(() => {
+    const initialEnds = buildInitialScoringEnds(config);
+    return resolveInitialScoringCursor(config, initialEnds).arrowIdx;
+  });
   const [editingArrowSlot, setEditingArrowSlot] = useState<number | null>(null);
-  const [impacts, setImpacts] = useState<ShotImpact[]>([]);
+  const [impacts, setImpacts] = useState<ShotImpact[]>(() =>
+    config?.isDraft && Array.isArray(config.impacts)
+      ? config.impacts.map((imp: any) => ({ ...imp }))
+      : []
+  );
 
   // Exit states
   const [isExitModalOpen, setIsExitModalOpen] = useState(false);
@@ -278,7 +339,15 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   const [saveType, setSaveType] = useState<"full" | "partial">("full");
 
   // Tally Counter State for Volume session
-  const [tallyCount, setTallyCount] = useState(0);
+  const [tallyCount, setTallyCount] = useState<number>(() => {
+    if (typeof config?.tallyCount === "number" && Number.isFinite(config.tallyCount)) {
+      return Math.max(0, Math.floor(config.tallyCount));
+    }
+    if (config?.isDraft && config?.practiceType === "Volumen") {
+      return Math.max(0, Number(config?.totalArrowsVolume) || 0);
+    }
+    return 0;
+  });
 
   // Synchronous refs so rapid or queued watch commands in the same JS tick never read stale state
   const endsRef = useRef<EndData[]>(ends);
@@ -291,10 +360,20 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   editingArrowSlotRef.current = editingArrowSlot;
   const tallyCountRef = useRef<number>(tallyCount);
   tallyCountRef.current = tallyCount;
+  const sessionTimestampRef = useRef<number>(Number(config?.timestamp) || Date.now());
+  const onPreserveSnapshotRef = useRef(onPreserveSnapshot);
+  onPreserveSnapshotRef.current = onPreserveSnapshot;
+  const latestLiveSnapshotRef = useRef<any | null>(null);
 
   // Notes & Sight Mark state
-  const [endNote, setEndNote] = useState("");
-  const [sessionNote, setSessionNote] = useState("");
+  const [endNote, setEndNote] = useState<string>(() => {
+    const initialEnds = buildInitialScoringEnds(config);
+    const { endIdx } = resolveInitialScoringCursor(config, initialEnds);
+    return initialEnds[endIdx]?.note || "";
+  });
+  const [sessionNote, setSessionNote] = useState<string>(() =>
+    typeof config?.sessionNote === "string" ? config.sessionNote : ""
+  );
   const [sightMarkInput, setSightMarkInput] = useState<string>(
     config?.sightMark !== undefined && config?.sightMark !== null ? String(config.sightMark) : ""
   );
@@ -324,7 +403,17 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   const bleTrackerRef = useRef<BleHeartRateSessionTracker>(new BleHeartRateSessionTracker());
   const lastBleSampleAtRef = useRef<number>(0);
   const lastWatchArrowSeqRef = useRef<number>(0);
-  const [watchVolumeScore, setWatchVolumeScore] = useState<number>(0);
+  const [watchPhysicalArrows, setWatchPhysicalArrows] = useState<number>(() =>
+    typeof config?.watchPhysicalArrows === "number" && Number.isFinite(config.watchPhysicalArrows)
+      ? Math.max(0, Math.floor(config.watchPhysicalArrows))
+      : 0
+  );
+  const watchPhysicalArrowsRef = useRef<number>(watchPhysicalArrows);
+  const [watchVolumeScore, setWatchVolumeScore] = useState<number>(() =>
+    typeof config?.watchVolumeScore === "number" && Number.isFinite(config.watchVolumeScore)
+      ? Math.max(0, Math.floor(config.watchVolumeScore))
+      : 0
+  );
   const watchFinishedSessionRef = useRef<boolean>(false);
   const lastGpsCoordRef = useRef<{ lat: number; lon: number; time: number } | null>(null);
   const gpsDistanceAccumRef = useRef<number>(
@@ -345,8 +434,14 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
   const [maxHeartRateBpm, setMaxHeartRateBpm] = useState<number>(
     () => Number(config?.maxHeartRateBpm) || Number(config?.biometrics?.maxHeartRateBpm) || 0
   );
-  const hrSumRef = useRef<number>(0);
-  const hrSamplesCountRef = useRef<number>(0);
+  const hrSumRef = useRef<number>(
+    typeof config?._hrSum === "number" && Number.isFinite(config._hrSum) ? config._hrSum : 0
+  );
+  const hrSamplesCountRef = useRef<number>(
+    typeof config?._hrSamplesCount === "number" && Number.isFinite(config._hrSamplesCount)
+      ? config._hrSamplesCount
+      : 0
+  );
   const avgHeartRateRef = useRef<number>(
     Number(config?.avgHeartRateBpm) || Number(config?.biometrics?.avgHeartRateBpm) || 0
   );
@@ -628,9 +723,34 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     loadInitialSettings();
 
     if (config.isDraft) {
-      setEnds(config.ends);
-      setImpacts(config.impacts || []);
+      const clonedEnds = buildInitialScoringEnds(config);
+      const clonedImpacts: ShotImpact[] = Array.isArray(config.impacts)
+        ? config.impacts.map((imp: any) => ({ ...imp }))
+        : [];
+      endsRef.current = clonedEnds;
+      setEnds(clonedEnds);
+      setImpacts(clonedImpacts);
       setSessionNote(config.sessionNote || "");
+      if (config.mode === "TARGET" || config.mode === "KEYBOARD") {
+        setMode(config.mode);
+      }
+      if (typeof config.tallyCount === "number" && Number.isFinite(config.tallyCount)) {
+        const nextTally = Math.max(0, Math.floor(config.tallyCount));
+        tallyCountRef.current = nextTally;
+        setTallyCount(nextTally);
+      } else if (config.practiceType === "Volumen" && typeof config.totalArrowsVolume === "number") {
+        const nextTally = Math.max(0, Math.floor(config.totalArrowsVolume));
+        tallyCountRef.current = nextTally;
+        setTallyCount(nextTally);
+      }
+      if (typeof config.watchPhysicalArrows === "number" && Number.isFinite(config.watchPhysicalArrows)) {
+        const nextWatchArrows = Math.max(0, Math.floor(config.watchPhysicalArrows));
+        watchPhysicalArrowsRef.current = nextWatchArrows;
+        setWatchPhysicalArrows(nextWatchArrows);
+      }
+      if (typeof config.watchVolumeScore === "number" && Number.isFinite(config.watchVolumeScore)) {
+        setWatchVolumeScore(Math.max(0, Math.floor(config.watchVolumeScore)));
+      }
       if (config.sightMark !== undefined && config.sightMark !== null) {
         setSightMarkInput(String(config.sightMark));
       }
@@ -650,38 +770,23 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
         gpsDistanceAccumRef.current = Math.max(gpsDistanceAccumRef.current, savedDist);
         setGpsDistanceM(savedDist);
       }
-      
-      // Calculate first empty cell to focus on
-      let targetEnd = 0;
-      let targetArrow = 0;
-      let foundEmpty = false;
-      
-      for (let e = 0; e < config.endsCount; e++) {
-        const arr = config.ends[e]?.arrows || [];
-        for (let a = 0; a < config.arrowsPerEnd; a++) {
-          if (arr[a] === "" || arr[a] === undefined) {
-            targetEnd = e;
-            targetArrow = a;
-            foundEmpty = true;
-            break;
-          }
-        }
-        if (foundEmpty) break;
-      }
-      
-      if (!foundEmpty) {
-        targetEnd = config.endsCount - 1;
-        targetArrow = config.arrowsPerEnd - 1;
-      }
-      
+
+      const { endIdx: targetEnd, arrowIdx: targetArrow } = resolveInitialScoringCursor(config, clonedEnds);
+      currentEndIdxRef.current = targetEnd;
+      currentArrowIdxRef.current = targetArrow;
       setCurrentEndIdx(targetEnd);
       setCurrentArrowIdx(targetArrow);
+      setEndNote(clonedEnds[targetEnd]?.note || "");
     } else {
-      const initialEnds = Array.from({ length: config.endsCount }, () => ({
-        arrows: Array.from({ length: config.arrowsPerEnd }, () => ""),
-        note: ""
-      }));
+      const initialEnds = buildInitialScoringEnds(config);
+      endsRef.current = initialEnds;
       setEnds(initialEnds);
+      setImpacts([]);
+      currentEndIdxRef.current = 0;
+      currentArrowIdxRef.current = 0;
+      setCurrentEndIdx(0);
+      setCurrentArrowIdx(0);
+      setEndNote("");
     }
   }, [config]);
 
@@ -792,8 +897,6 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     [config.draftId, config.isDraft, config.id, user.uid]
   );
   const activeSessionIdRef = useRef<string>(canonicalDraftId);
-  const [watchPhysicalArrows, setWatchPhysicalArrows] = useState<number>(0);
-  const watchPhysicalArrowsRef = useRef<number>(0);
   const endNoteRef = useRef<string>(endNote);
   useEffect(() => {
     endNoteRef.current = endNote;
@@ -1065,6 +1168,71 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     canonicalDraftId
   ]);
 
+  // Keep an always-fresh in-memory snapshot of the live scoring session so switching tabs
+  // (e.g. Sesión <-> Análisis) restores every arrow, impact, end cursor, note & biometric instantly
+  useEffect(() => {
+    if (isClosingSessionRef.current || ends.length === 0) return;
+    const nowTs = Date.now();
+    latestLiveSnapshotRef.current = {
+      ...config,
+      id: canonicalDraftId,
+      draftId: canonicalDraftId,
+      isDraft: true,
+      timestamp: sessionTimestampRef.current,
+      updatedAt: nowTs,
+      ends: ends.map((e) => ({ arrows: [...e.arrows], note: e.note || "" })),
+      impacts: impacts.map((imp) => ({ ...imp })),
+      currentEndIdx,
+      currentArrowIdx,
+      mode,
+      sessionNote,
+      ...(normalizedSightMark !== undefined
+        ? { sightMark: normalizedSightMark }
+        : sightMarkInput.trim()
+          ? { sightMark: sightMarkInput.trim() }
+          : {}),
+      tallyCount,
+      totalArrowsVolume: config.practiceType === "Volumen" ? tallyCount : totalShotArrows,
+      watchPhysicalArrows,
+      watchVolumeScore,
+      distanceWalkedM,
+      gpsDistanceM: Math.round(gpsDistanceM),
+      stepsCount: stepsCountRef.current,
+      activeKcal,
+      ...(avgHeartRateRef.current >= 30 ? { avgHeartRateBpm: avgHeartRateRef.current } : {}),
+      ...(maxHeartRateRef.current >= 30 ? { maxHeartRateBpm: maxHeartRateRef.current } : {}),
+      _hrSum: hrSumRef.current,
+      _hrSamplesCount: hrSamplesCountRef.current,
+      biometrics: {
+        activeKcal,
+        distanceWalkedM,
+        stepsCount: stepsCountRef.current,
+        ...(avgHeartRateRef.current >= 30 ? { avgHeartRateBpm: avgHeartRateRef.current } : {}),
+        ...(maxHeartRateRef.current >= 30 ? { maxHeartRateBpm: maxHeartRateRef.current } : {})
+      }
+    };
+  }, [
+    config,
+    canonicalDraftId,
+    ends,
+    impacts,
+    currentEndIdx,
+    currentArrowIdx,
+    mode,
+    sessionNote,
+    normalizedSightMark,
+    sightMarkInput,
+    tallyCount,
+    totalShotArrows,
+    watchPhysicalArrows,
+    watchVolumeScore,
+    distanceWalkedM,
+    gpsDistanceM,
+    activeKcal,
+    avgHeartRateBpm,
+    maxHeartRateBpm
+  ]);
+
   useEffect(() => {
     const handleVisibilityFlush = () => {
       if (
@@ -1085,6 +1253,9 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
+      }
+      if (!isClosingSessionRef.current && latestLiveSnapshotRef.current) {
+        onPreserveSnapshotRef.current?.(latestLiveSnapshotRef.current);
       }
       if (hasPendingAutoSaveRef.current && !isClosingSessionRef.current) {
         void flushDraftSaveRef.current?.();
@@ -1705,6 +1876,8 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
         timestamp: nowTs
       });
       runSync().catch(() => {});
+      latestLiveSnapshotRef.current = null;
+      onPreserveSnapshotRef.current?.(null);
       onBack(); // returns to Home
     } catch (err) {
       isClosingSessionRef.current = false;
@@ -1743,6 +1916,8 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
     publishResetWatchState();
     stopNativeLocationTracking();
     await cleanupLiveDrafts();
+    latestLiveSnapshotRef.current = null;
+    onPreserveSnapshotRef.current?.(null);
     onBack(); // exits to Home
   };
 
@@ -1914,6 +2089,8 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       }
 
       runSync();
+      latestLiveSnapshotRef.current = null;
+      onPreserveSnapshotRef.current?.(null);
       onSessionSaved();
     } catch (err) {
       console.error("Failed to save partial block session", err);
@@ -2075,6 +2252,8 @@ export default function ScoringView({ user, config, onBack, onSessionSaved }: Sc
       }
 
       runSync();
+      latestLiveSnapshotRef.current = null;
+      onPreserveSnapshotRef.current?.(null);
       onSessionSaved();
     } catch (err) {
       console.error("Failed to save session", err);

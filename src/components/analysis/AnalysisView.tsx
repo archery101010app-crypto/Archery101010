@@ -64,10 +64,22 @@ import AnalysisCalibrationModal from "./AnalysisCalibrationModal";
 import SmartwatchMiniApp from "@/components/watch/SmartwatchMiniApp";
 import BleHeartRateModal from "@/components/watch/BleHeartRateModal";
 
+export interface AnalysisLiveSnapshot {
+  sessionId: string;
+  sessionStartTs: number;
+  shots: AnalysisShotRecord[];
+  selectedShotIdx: number;
+  hidePrevShotForNext: boolean;
+  previewLivePanel: boolean;
+}
+
 interface AnalysisViewProps {
   user: UserProfile;
   onNavigateHistoryAnalysis: () => void;
   onOpenHistorySession?: (sessionId: string) => void;
+  initialSnapshot?: AnalysisLiveSnapshot | null;
+  onPreserveSnapshot?: (snapshot: AnalysisLiveSnapshot | null) => void;
+  shouldPreserveWatchSessionOnUnmount?: () => boolean;
 }
 
 function computeEcgWaveY(phase01: number): number {
@@ -158,7 +170,10 @@ function LiveHeartRateEcgGraph({ bpm }: { bpm: number }) {
 export default function AnalysisView({
   user,
   onNavigateHistoryAnalysis,
-  onOpenHistorySession
+  onOpenHistorySession,
+  initialSnapshot,
+  onPreserveSnapshot,
+  shouldPreserveWatchSessionOnUnmount
 }: AnalysisViewProps) {
   const { language, t, tx } = useLanguage();
   const isEs = language === "es";
@@ -226,22 +241,33 @@ export default function AnalysisView({
   const [captureMode, setCaptureMode] = useState<"AUTO" | "MANUAL">("MANUAL");
   const captureModeRef = useRef<"AUTO" | "MANUAL">("MANUAL");
   captureModeRef.current = captureMode;
-  const [shots, setShots] = useState<AnalysisShotRecord[]>([]);
-  const shotsRef = useRef<AnalysisShotRecord[]>([]);
+  const [shots, setShots] = useState<AnalysisShotRecord[]>(() =>
+    initialSnapshot?.shots ? [...initialSnapshot.shots] : []
+  );
+  const shotsRef = useRef<AnalysisShotRecord[]>(shots);
   shotsRef.current = shots;
 
-  const [selectedShotIdx, setSelectedShotIdx] = useState<number>(0);
+  const [selectedShotIdx, setSelectedShotIdx] = useState<number>(() => {
+    if (initialSnapshot && initialSnapshot.shots.length > 0) {
+      return Math.max(0, Math.min(initialSnapshot.shots.length - 1, initialSnapshot.selectedShotIdx));
+    }
+    return 0;
+  });
   const [isMarkMode, setIsMarkMode] = useState<boolean>(false);
   const [replayNonce, setReplayNonce] = useState<number>(0);
   const [isAnalyzingReplay, setIsAnalyzingReplay] = useState<boolean>(false);
   const replayTimerRef = useRef<number | null>(null);
-  const [hidePrevShotForNext, setHidePrevShotForNext] = useState<boolean>(false);
+  const [hidePrevShotForNext, setHidePrevShotForNext] = useState<boolean>(
+    () => Boolean(initialSnapshot?.hidePrevShotForNext)
+  );
   const [savedPastSessions, setSavedPastSessions] = useState<any[]>([]);
 
   const [isCalibrationOpen, setIsCalibrationOpen] = useState<boolean>(false);
   const [isWatchModalOpen, setIsWatchModalOpen] = useState<boolean>(false);
   const [isBleHrModalOpen, setIsBleHrModalOpen] = useState<boolean>(false);
-  const [previewLivePanel, setPreviewLivePanel] = useState<boolean>(false);
+  const [previewLivePanel, setPreviewLivePanel] = useState<boolean>(
+    () => Boolean(initialSnapshot?.previewLivePanel)
+  );
   const [manualStartAt, setManualStartAt] = useState<number>(0);
   const [manualStopAt, setManualStopAt] = useState<number>(0);
   const [manualStartSource, setManualStartSource] = useState<"phone" | "watch" | null>(null);
@@ -254,11 +280,31 @@ export default function AnalysisView({
     Array<{ id: string; date: number; content: string }>
   >([]);
 
-  const sessionIdRef = useRef<string>(generateResilientId("SES"));
-  const sessionStartTsRef = useRef<number>(Date.now());
+  const sessionIdRef = useRef<string>(initialSnapshot?.sessionId || generateResilientId("SES"));
+  const sessionStartTsRef = useRef<number>(initialSnapshot?.sessionStartTs || Date.now());
   const promptedCalibrationOnceRef = useRef<boolean>(false);
   const prevWatchConnectedRef = useRef<boolean>(false);
-  const seenShotKeysRef = useRef<Set<string>>(new Set());
+  const seenShotKeysRef = useRef<Set<string>>(
+    (() => {
+      const keys = new Set<string>();
+      if (initialSnapshot?.shots) {
+        for (const rs of initialSnapshot.shots) {
+          if (rs.sourceId) {
+            keys.add(rs.sourceId);
+            keys.add(`${rs.sourceId}|${rs.timestamp}`);
+          }
+          keys.add(rs.id);
+          keys.add(`${rs.id}|${rs.timestamp}`);
+        }
+      }
+      return keys;
+    })()
+  );
+  const onPreserveSnapshotRef = useRef(onPreserveSnapshot);
+  onPreserveSnapshotRef.current = onPreserveSnapshot;
+  const shouldPreserveWatchSessionOnUnmountRef = useRef(shouldPreserveWatchSessionOnUnmount);
+  shouldPreserveWatchSessionOnUnmountRef.current = shouldPreserveWatchSessionOnUnmount;
+  const latestAnalysisSnapshotRef = useRef<AnalysisLiveSnapshot | null>(initialSnapshot || null);
   const lastShotRecvTsRef = useRef<{ ts: number; shotTs: number; sig: string; platform: string }>({
     ts: 0,
     shotTs: 0,
@@ -371,11 +417,9 @@ export default function AnalysisView({
             shotsRef.current = restoredShots;
             setShots(restoredShots);
             setSelectedShotIdx(restoredShots.length - 1);
-            resetBleHeartRateSessionStats(0, 0);
             return;
           }
         }
-        resetBleHeartRateSessionStats(0, 0);
       }
     } catch {}
   }, [user.uid]);
@@ -684,6 +728,31 @@ export default function AnalysisView({
     publishWatchState(liveWatchSnapshot);
   }, [liveWatchSnapshot]);
 
+  // Keep an always-fresh in-memory Analysis snapshot so alternating Sesión <-> Análisis restores in 0ms
+  useEffect(() => {
+    if (isFinishingRef.current) return;
+    if (shots.length > 0 || previewLivePanel) {
+      latestAnalysisSnapshotRef.current = {
+        sessionId: sessionIdRef.current,
+        sessionStartTs: sessionStartTsRef.current,
+        shots: [...shots],
+        selectedShotIdx,
+        hidePrevShotForNext,
+        previewLivePanel
+      };
+    } else {
+      latestAnalysisSnapshotRef.current = null;
+    }
+  }, [shots, selectedShotIdx, hidePrevShotForNext, previewLivePanel]);
+
+  useEffect(() => {
+    return () => {
+      if (!isFinishingRef.current) {
+        onPreserveSnapshotRef.current?.(latestAnalysisSnapshotRef.current);
+      }
+    };
+  }, []);
+
   // Initialize 6-digit Cloud Pairing Code AFTER publishing analysisMode:true & reset watch mode cleanly on unmount
   useEffect(() => {
     let cancelled = false;
@@ -719,15 +788,17 @@ export default function AnalysisView({
       cancelled = true;
       window.clearInterval(watchHrKeepalive);
       unsubAuth();
-      publishWatchState({
-        ...latestWatchSnapshotRef.current,
-        sessionId: "",
-        sessionActive: false,
-        analysisMode: false,
-        practiceType: "Práctica",
-        arrowsCount: 0,
-        updatedAt: Date.now()
-      });
+      if (!shouldPreserveWatchSessionOnUnmountRef.current?.()) {
+        publishWatchState({
+          ...latestWatchSnapshotRef.current,
+          sessionId: "",
+          sessionActive: false,
+          analysisMode: false,
+          practiceType: "Práctica",
+          arrowsCount: 0,
+          updatedAt: Date.now()
+        });
+      }
     };
   }, [user?.uid]);
 
@@ -986,6 +1057,8 @@ export default function AnalysisView({
     sessionIdRef.current = generateResilientId("SES");
     sessionStartTsRef.current = Date.now();
     shotsRef.current = [];
+    latestAnalysisSnapshotRef.current = null;
+    onPreserveSnapshotRef.current?.(null);
     setShots([]);
     setSelectedShotIdx(0);
     setIsMarkMode(false);
@@ -1063,6 +1136,8 @@ export default function AnalysisView({
       sessionIdRef.current = generateResilientId("SES");
       sessionStartTsRef.current = Date.now();
       shotsRef.current = [];
+      latestAnalysisSnapshotRef.current = null;
+      onPreserveSnapshotRef.current?.(null);
       setShots([]);
       setSelectedShotIdx(0);
       setIsMarkMode(false);

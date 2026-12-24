@@ -143,7 +143,7 @@
           },
           {
             "key": "Content-Disposition",
-            "value": "attachment; filename=\"Archery101010-v3.0.iq\""
+            "value": "attachment; filename=\"Archery101010-v3.1.iq\""
           },
           {
             "key": "Cache-Control",
@@ -152,7 +152,7 @@
         ]
       },
       {
-        "source": "/Archery101010-v3.0.iq",
+        "source": "/Archery101010-v3.1.iq",
         "headers": [
           {
             "key": "Content-Type",
@@ -160,7 +160,7 @@
           },
           {
             "key": "Content-Disposition",
-            "value": "attachment; filename=\"Archery101010-v3.0.iq\""
+            "value": "attachment; filename=\"Archery101010-v3.1.iq\""
           },
           {
             "key": "Cache-Control",
@@ -237,7 +237,7 @@
         ]
       },
       {
-        "source": "/Archery101010-Mobile-v3.0.aab",
+        "source": "/Archery101010-Mobile-v3.1.aab",
         "headers": [
           {
             "key": "Content-Type",
@@ -245,7 +245,7 @@
           },
           {
             "key": "Content-Disposition",
-            "value": "attachment; filename=\"Archery101010-Mobile-v3.0.aab\""
+            "value": "attachment; filename=\"Archery101010-Mobile-v3.1.aab\""
           },
           {
             "key": "Cache-Control",
@@ -254,7 +254,7 @@
         ]
       },
       {
-        "source": "/Archery101010-WearOS-v3.0.aab",
+        "source": "/Archery101010-WearOS-v3.1.aab",
         "headers": [
           {
             "key": "Content-Type",
@@ -262,7 +262,7 @@
           },
           {
             "key": "Content-Disposition",
-            "value": "attachment; filename=\"Archery101010-WearOS-v3.0.aab\""
+            "value": "attachment; filename=\"Archery101010-WearOS-v3.1.aab\""
           },
           {
             "key": "Cache-Control",
@@ -408,17 +408,17 @@
       },
       {
         "source": "/download-aab",
-        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-Mobile-v3.0.aab",
+        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-Mobile-v3.1.aab",
         "type": 302
       },
       {
         "source": "/download-wear-aab",
-        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-WearOS-v3.0.aab",
+        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-WearOS-v3.1.aab",
         "type": 302
       },
       {
         "source": "/download-iq",
-        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-v3.0.iq",
+        "destination": "https://archery101010-c0bb4.firebaseapp.com/Archery101010-v3.1.iq",
         "type": 302
       }
     ],

@@ -2858,4 +2858,44 @@ describe("Cross-Platform Smartwatch <-> Analysis Parity & Reliability Audit", ()
       "AnalysisView.tsx must never animate saved draft shot BPM on the live ECG pulse module when no sensor or watch is actively connected"
     );
   });
+
+  it("preserves both Sesión (ScoringView) and Análisis (AnalysisView) live state simultaneously across tab switches", () => {
+    const pageSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/app/page.tsx"),
+      "utf8"
+    );
+    const scoringSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/scoring/ScoringView.tsx"),
+      "utf8"
+    );
+    const analysisSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/analysis/AnalysisView.tsx"),
+      "utf8"
+    );
+
+    assert.ok(
+      scoringSrc.includes("onPreserveSnapshot?: (snapshot: any | null) => void;") &&
+        scoringSrc.includes("function buildInitialScoringEnds(") &&
+        scoringSrc.includes("function resolveInitialScoringCursor(") &&
+        scoringSrc.includes("onPreserveSnapshotRef.current?.(latestLiveSnapshotRef.current);"),
+      "ScoringView.tsx must preserve live ends, impacts, cursor, mode, notes & biometrics across tab unmounts and restore synchronously on remount"
+    );
+    assert.ok(
+      analysisSrc.includes("export interface AnalysisLiveSnapshot") &&
+        analysisSrc.includes("initialSnapshot?: AnalysisLiveSnapshot | null;") &&
+        analysisSrc.includes("onPreserveSnapshot?: (snapshot: AnalysisLiveSnapshot | null) => void;") &&
+        analysisSrc.includes("shouldPreserveWatchSessionOnUnmount?: () => boolean;") &&
+        analysisSrc.includes("if (!shouldPreserveWatchSessionOnUnmountRef.current?.())"),
+      "AnalysisView.tsx must preserve live shots/selection synchronously across tab switches and skip destructive watch session resets when switching directly to an active ScoringView"
+    );
+    assert.ok(
+      pageSrc.includes("onPreserveSnapshot={setSessionConfig}") &&
+        pageSrc.includes("initialSnapshot={analysisSnapshot}") &&
+        pageSrc.includes("onPreserveSnapshot={setAnalysisSnapshot}") &&
+        pageSrc.includes("shouldPreserveWatchSessionOnUnmount={shouldPreserveWatchOnAnalysisUnmount}") &&
+        pageSrc.includes("Boolean(sessionConfig) ||") &&
+        pageSrc.includes("Boolean(analysisSnapshot && analysisSnapshot.shots.length > 0)"),
+      "page.tsx must wire simultaneous snapshot preservation for both ScoringView and AnalysisView and keep OTA busy guard active across tab switches"
+    );
+  });
 });
